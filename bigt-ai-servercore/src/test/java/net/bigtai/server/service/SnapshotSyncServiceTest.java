@@ -172,8 +172,16 @@ class SnapshotSyncServiceTest {
                     HIGHEST_FINALIZED, true);
             LookbackCodec.HdrchainEntry hdr = new LookbackCodec.HdrchainEntry(headerAnchorCl,
                     HEADER_DIGEST);
-            LookbackCodec.CkptEntry ckpt = new LookbackCodec.CkptEntry(epoch - 1,
-                    HIGHEST_FINALIZED, CL - slotsPerEpoch, true, true);
+            // The authenticated checkpoint-epoch ckpt entry binds the floor
+            // checkpoint's own logical epoch to its epoch boundary position.
+            long ckptBoundaryChainlength = Math.min(CL, epoch * slotsPerEpoch);
+            byte[] ckptBoundaryHash = ckptBoundaryChainlength == CL
+                    ? CHECKPOINT
+                    : HIGHEST_FINALIZED;
+            // Not finalized: the checkpoint's own epoch boundary is above the
+            // finalized epoch (epoch - 1) this fixture reports.
+            LookbackCodec.CkptEntry ckpt = new LookbackCodec.CkptEntry(epoch, ckptBoundaryHash,
+                    ckptBoundaryChainlength, true, false);
             LookbackCodec.FloorTermEntry floorTerm = new LookbackCodec.FloorTermEntry(
                     List.of(new SnapshotRecords.FloorTerminator.BeaconRow(CHECKPOINT, CL, epoch,
                             true)),

@@ -380,6 +380,16 @@ public final class SnapshotRootCache {
      */
     public byte[] snapshotCommitment(BlockStoreInterface store, NetworkParameters params,
             Sha256Hash checkpoint, long chainlength, long slot, long epoch) throws Exception {
+        return snapshotCommitment(store, params, checkpoint, chainlength, slot, epoch, null);
+    }
+
+    /**
+     * Same cache-aware commitment with the reward-ancestry witness that proves a
+     * missed-slot logical checkpoint epoch boundary.
+     */
+    public byte[] snapshotCommitment(BlockStoreInterface store, NetworkParameters params,
+            Sha256Hash checkpoint, long chainlength, long slot, long epoch,
+            net.bigtai.state.SnapshotSelector.Witness witness) throws Exception {
         if (!(store instanceof PostgreSQLFullBlockStore pg)) {
             throw new TransientCheckException(
                     "snapshot commitment requires a PostgreSQLFullBlockStore state source");
@@ -404,7 +414,8 @@ public final class SnapshotRootCache {
         try {
             SnapshotComputation.Result result = getOrCompute(key,
                     () -> SnapshotComputation.compute(pg, params, checkpoint, 0L, genesisHash,
-                            SnapshotFloor.FLOOR_SOURCE_LOCAL, epoch, moduleBodyBuilder()));
+                            SnapshotFloor.FLOOR_SOURCE_LOCAL, epoch, witness,
+                            moduleBodyBuilder()));
             byte[] commitment = result.body().body().snapshotCommitment();
             if (commitment == null || commitment.length != 32 || allZero(commitment)) {
                 throw new TransientCheckException(

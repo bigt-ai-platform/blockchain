@@ -220,7 +220,26 @@ public final class SnapshotStateCollector {
      */
     public Result collect(Sha256Hash checkpoint, long logicalEpoch)
             throws BlockStoreException {
-        CheckpointContext cp = resolveContext(checkpoint, logicalEpoch);
+        return collect(checkpoint, logicalEpoch, null);
+    }
+
+    /**
+     * Collects the Include leaves at checkpoint C with an explicit canonical
+     * checkpoint epoch and the reward-ancestry {@code witness} that proves it.
+     *
+     * <p>A negative {@code logicalEpoch} derives the epoch from
+     * {@code chainlength / slotsPerEpoch}. A non-negative value must be the
+     * canonical boundary epoch of {@code checkpoint}: either the exact
+     * chainlength boundary ({@code chainlength == epoch * slots}) or the
+     * bounded missed-slot boundary ({@code epoch == derivedEpoch + 1} with the
+     * checkpoint below {@code epoch * slots}), which additionally requires a
+     * witness tip at or above the epoch boundary whose canonical boundary walk
+     * lands on {@code checkpoint}. Without that witness the missed-slot claim
+     * is refused, never accepted on a vacuous self-comparison.</p>
+     */
+    public Result collect(Sha256Hash checkpoint, long logicalEpoch,
+            net.bigtai.state.SnapshotSelector.Witness witness) throws BlockStoreException {
+        CheckpointContext cp = resolveContext(checkpoint, logicalEpoch, witness);
         long windowStart = SnapshotSelector.confirmedWindowStart(cp.chainlength(),
                 cp.slotsPerEpoch());
         FloorView floor = FloorView.load(store, cp, windowStart);
@@ -316,7 +335,8 @@ public final class SnapshotStateCollector {
         return builder.build();
     }
 
-    private CheckpointContext resolveContext(Sha256Hash checkpoint, long logicalEpoch)
+    private CheckpointContext resolveContext(Sha256Hash checkpoint, long logicalEpoch,
+            net.bigtai.state.SnapshotSelector.Witness witness)
             throws BlockStoreException {
         if (checkpoint == null) {
             throw new TransientCheckException("checkpoint hash is missing");
@@ -339,12 +359,6 @@ public final class SnapshotStateCollector {
                 throw new TransientCheckException("logical checkpoint epoch " + logicalEpoch
                         + " disagrees with chainlength epoch " + epoch + " for " + checkpoint);
             }
-            if (logicalEpoch == epoch + 1L
-                    && chainlength == epoch * slots) {
-                throw new TransientCheckException("logical checkpoint epoch " + logicalEpoch
-                        + " is not a missed-slot boundary for chainlength " + chainlength
-                        + " at " + checkpoint);
-            }
             long boundaryChainlength;
             try {
                 boundaryChainlength = Math.multiplyExact(logicalEpoch, slots);
@@ -353,18 +367,70 @@ public final class SnapshotStateCollector {
                         "checkpoint epoch overflows its chainlength boundary for " + checkpoint,
                         overflow);
             }
-            if (chainlength <= boundaryChainlength) {
-                Sha256Hash boundary = CasperService.canonicalEpochBoundaryHash(logicalEpoch,
-                        checkpoint, boundaryChainlength + 1L, store, params);
-                if (!checkpoint.equals(boundary)) {
-                    throw new TransientCheckException("checkpoint " + checkpoint
-                            + " is not the canonical boundary of logical epoch " + logicalEpoch);
-                }
+            if (chainlength == boundaryChainlength) {
+                // Exact chainlength boundary: the reward chain reaches
+                // chainlength == logicalEpoch * slots exactly here, so this
+                // block is the canonical epoch boundary by construction.
+            } else if (logicalEpoch == epoch) {
+                // Ordinary mid-epoch checkpoint: the claimed epoch is the
+                // chainlength-derived epoch, so nothing is asserted about a
+                // boundary above the checkpoint and the epoch's boundary is an
+                // ancestor at chainlength == logicalEpoch * slots.
+            } else if (logicalEpoch == epoch + 1L && chainlength < boundaryChainlength
+                    && chainlength > epoch * slots) {
+                // Missed-slot boundary: the checkpoint sits below its logical
+                // epoch's chainlength boundary, so it is only canonical when a
+                // reward-ancestry witness above the boundary walks back to it.
+                // The checkpoint's own hash can never witness itself.
+                requireMissedSlotBoundary(checkpoint, logicalEpoch, boundaryChainlength, witness);
+            } else {
+                throw new TransientCheckException("checkpoint " + checkpoint
+                        + " at chainlength " + chainlength
+                        + " is not the canonical boundary of logical epoch " + logicalEpoch);
             }
             epoch = logicalEpoch;
         }
         return new CheckpointContext(checkpoint, chainlength, slot, epoch, slots);
     }
+
+    /**
+     * Proves a missed-slot logical epoch boundary: the witness tip must lie
+     * above the epoch's chainlength boundary and the canonical boundary walk
+     * from it ({@link CasperService#epochBoundaryHash}) must land on
+     * {@code checkpoint}. Anything else (no witness, a witness that has not
+     * crossed the boundary, or a different canonical boundary) defers.
+     */
+    private void requireMissedSlotBoundary(Sha256Hash checkpoint, long logicalEpoch,
+            long boundaryChainlength, net.bigtai.state.SnapshotSelector.Witness witness)
+            throws BlockStoreException {
+        if (witness == null) {
+            throw new TransientCheckException("checkpoint " + checkpoint
+                    + " claims missed-slot logical epoch " + logicalEpoch + " at chainlength "
+                    + "below " + boundaryChainlength
+                    + " but no reward-ancestry witness proves the epoch boundary");
+        }
+        if (witness.chainlength() <= boundaryChainlength) {
+            throw new TransientCheckException("witness chainlength " + witness.chainlength()
+                    + " does not cross the logical epoch " + logicalEpoch + " boundary at "
+                    + boundaryChainlength + " for " + checkpoint);
+        }
+        Sha256Hash boundary;
+        try {
+            boundary = CasperService.canonicalEpochBoundaryHash(logicalEpoch,
+                    Sha256Hash.wrap(witness.hash()), witness.chainlength(), store, params);
+        } catch (TransientCheckException e) {
+            throw e;
+        } catch (RuntimeException e) {
+            throw new TransientCheckException("canonical epoch boundary of logical epoch "
+                    + logicalEpoch + " is unavailable for " + checkpoint, e);
+        }
+        if (boundary == null || !checkpoint.equals(boundary)) {
+            throw new TransientCheckException("checkpoint " + checkpoint
+                    + " is not the canonical boundary of logical epoch " + logicalEpoch
+                    + " on the witness ancestry at chainlength " + witness.chainlength());
+        }
+    }
+
 
     private boolean isModuleSelected(String module) {
         return BUILT_IN_MODULES.contains(module) || selectedModules.contains(module);

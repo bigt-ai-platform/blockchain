@@ -61,7 +61,11 @@ class SnapshotServingSourceRebuilderTest {
                         StateTree.keyMaterial("outputs",
                                 new StateCodec.Writer().u64(0).toBytes()),
                         ("value-" + fill).getBytes(StandardCharsets.UTF_8)));
+        // Authenticated lookback evidence bound to this checkpoint: CL is an
+        // exact epoch boundary, so the ckpt entry binds the checkpoint itself.
         List<StateTree.Leaf> lookback = List.of(
+                new LookbackCodec.FinalityEntry(EPOCH - 1L, filled(12, 32), true).toLeaf(),
+                new LookbackCodec.CkptEntry(EPOCH, checkpoint, CL, true, false).toLeaf(),
                 new LookbackCodec.FloorTermEntry(List.of(), List.of(), List.of()).toLeaf());
         StateSnapshotBuilder builder = new StateSnapshotBuilder("rebuild-test", 0L,
                 genesis, checkpoint, CL, SLOT, EPOCH, parametersDigest, 2, coverage);

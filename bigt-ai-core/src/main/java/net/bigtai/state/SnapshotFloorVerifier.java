@@ -48,15 +48,39 @@ public final class SnapshotFloorVerifier {
     }
 
     /**
+     * Authenticated A.9 {@code lookback} module entries that bind a floor to
+     * the module image it commits to: the {@code lookback:finality}
+     * singleton, the {@code lookback:floorterm} windowed terminator rows and
+     * the {@code lookback:ckpt} entry for the floor's own checkpoint epoch.
+     *
+     * <p>The membership images are leaf-only ({@code keyMaterial} +
+     * {@code valueHash}), so the caller must supply the decoded entries; the
+     * verifier recomputes their canonical value hashes and requires the exact
+     * matching leaf in the module image. A floor without this evidence cannot
+     * be verified (fail closed).</p>
+     */
+    public record LookbackEvidence(LookbackCodec.FinalityEntry finality,
+            LookbackCodec.FloorTermEntry floorTerm,
+            LookbackCodec.CkptEntry checkpointEpoch) {
+    }
+
+    /**
      * Verifies the bundle. {@code expectedHighestFinalizedEpoch} and
      * {@code expectedFinalityComplete} come from the canonical A.9
      * {@code lookback:finality} leaf and are required: a caller that has not
      * verified that leaf must fail closed instead of delegating the check.
+     *
+     * <p>{@code evidence} supplies the decoded lookback entries whose value
+     * hashes must be present in the authenticated {@code lookback} module
+     * image (exactly one leaf each). This binds the floor, the
+     * {@code floor_<C>} terminator rows and the finality expectations to the
+     * state the floor's {@code stateRoot} commits to.</p>
      */
     public static void verify(SnapshotFloor floor, FloorMembership membership,
             Map<String, FloorMembershipImage> images, HeaderChainAnchor anchor,
             SnapshotRecords.FloorTerminator terminator, ChainIdentity identity,
-            Long expectedHighestFinalizedEpoch, Boolean expectedFinalityComplete) {
+            Long expectedHighestFinalizedEpoch, Boolean expectedFinalityComplete,
+            LookbackEvidence evidence) {
         if (floor == null || membership == null || images == null || anchor == null
                 || terminator == null || identity == null) {
             throw new CorruptFloorException("missing floor bundle record");
@@ -64,6 +88,11 @@ public final class SnapshotFloorVerifier {
         if (expectedHighestFinalizedEpoch == null || expectedFinalityComplete == null) {
             throw new CorruptFloorException(
                     "lookback:finality expectations are required for floor verification");
+        }
+        if (evidence == null || evidence.finality() == null || evidence.floorTerm() == null
+                || evidence.checkpointEpoch() == null) {
+            throw new CorruptFloorException(
+                    "authenticated lookback evidence is required for floor verification");
         }
         // Trigger the floor's structural validation.
         try {
@@ -199,7 +228,126 @@ public final class SnapshotFloorVerifier {
                 || !Arrays.equals(d.coverageDigest, floor.stateCoverageDigest)) {
             throw new CorruptFloorException("floor terminator D| binding disagrees with the floor");
         }
-        verifyTerminatorRows(terminator, floor, identity.slotsPerEpoch());
+        verifyTerminator(terminator, identity.slotsPerEpoch());
+        verifyLookbackEvidence(floor, terminator, images, expectedHighestFinalizedEpoch,
+                expectedFinalityComplete, evidence, identity.slotsPerEpoch());
+    }
+
+    /**
+     * Verifies the authenticated {@code lookback} module entries against the
+     * leaf-only membership image the floor's {@code stateRoot} commits to.
+     *
+     * <p>Exactly one leaf must exist for {@code lookback:finality},
+     * {@code lookback:floorterm} and the checkpoint-epoch
+     * {@code lookback:ckpt} entry, each with the value hash recomputed from the
+     * decoded entry. The {@code floor_<C>} terminator rows must equal the
+     * authenticated {@code lookback:floorterm} rows, the finality expectations
+     * must equal the authenticated {@code lookback:finality} entry, and the
+     * checkpoint epoch entry must bind the floor's checkpoint hash and
+     * chainlength to its logical epoch.</p>
+     */
+    private static void verifyLookbackEvidence(SnapshotFloor floor,
+            SnapshotRecords.FloorTerminator terminator,
+            Map<String, FloorMembershipImage> images, long expectedHighestFinalizedEpoch,
+            boolean expectedFinalityComplete, LookbackEvidence evidence,
+            long slotsPerEpoch) {
+        FloorMembershipImage lookback = images.get("lookback");
+        if (lookback == null) {
+            throw new CorruptFloorException(
+                    "floor membership images lack the authenticated lookback module");
+        }
+        LookbackCodec.FinalityEntry finality = evidence.finality();
+        if (finality.highestFinalizedEpoch != expectedHighestFinalizedEpoch
+                || finality.finalityComplete != expectedFinalityComplete) {
+            throw new CorruptFloorException("lookback:finality disagrees with the verified "
+                    + "finality expectations");
+        }
+        requireLookbackLeaf("lookback", lookback,
+                LookbackCodec.DOMAIN_FINALITY, new byte[0], finality.valueBytes());
+
+        byte[] terminatorRows;
+        try {
+            terminatorRows = new LookbackCodec.FloorTermEntry(terminator.beacons,
+                    terminator.confirmed, terminator.events).valueBytes();
+        } catch (RuntimeException e) {
+            throw new CorruptFloorException("floor terminator rows are not canonical lookback "
+                    + "rows: " + e.getMessage());
+        }
+        if (!Arrays.equals(terminatorRows, evidence.floorTerm().valueBytes())) {
+            throw new CorruptFloorException("floor terminator rows disagree with the "
+                    + "authenticated lookback:floorterm entry");
+        }
+        requireLookbackLeaf("lookback", lookback,
+                LookbackCodec.DOMAIN_FLOORTERM, new byte[0], evidence.floorTerm().valueBytes());
+
+        LookbackCodec.CkptEntry ckpt = evidence.checkpointEpoch();
+        long boundaryChainlength;
+        try {
+            boundaryChainlength = Math.multiplyExact(floor.checkpointEpoch, slotsPerEpoch);
+        } catch (ArithmeticException overflow) {
+            throw new CorruptFloorException("floor checkpointEpoch " + floor.checkpointEpoch
+                    + " overflows its chainlength boundary");
+        }
+        // The floor checkpoint's logical epoch boundary is the checkpoint
+        // itself at an exact chainlength boundary and at a witnessed
+        // missed-slot boundary, and the ancestor at epoch * slotsPerEpoch for
+        // an ordinary mid-epoch checkpoint (which asserts no boundary above
+        // itself and must not be confused with the checkpoint hash).
+        long expectedBoundaryChainlength = Math.min(floor.checkpointChainlength,
+                boundaryChainlength);
+        if (ckpt.epoch != floor.checkpointEpoch
+                || ckpt.boundaryChainlength != expectedBoundaryChainlength) {
+            throw new CorruptFloorException("authenticated lookback:ckpt entry does not bind "
+                    + "logical epoch " + floor.checkpointEpoch + " boundary to the floor "
+                    + "checkpoint position");
+        }
+        if (floor.checkpointChainlength <= boundaryChainlength) {
+            if (!Arrays.equals(ckpt.checkpointHash, floor.checkpointHash)) {
+                throw new CorruptFloorException("authenticated lookback:ckpt entry does not bind "
+                        + "the floor checkpoint to logical epoch " + floor.checkpointEpoch);
+            }
+        } else if (Arrays.equals(ckpt.checkpointHash, floor.checkpointHash)) {
+            throw new CorruptFloorException("authenticated lookback:ckpt entry claims the "
+                    + "mid-epoch floor checkpoint is its own epoch boundary for logical epoch "
+                    + floor.checkpointEpoch);
+        }
+        if (ckpt.finalized != (floor.checkpointEpoch <= expectedHighestFinalizedEpoch)) {
+            throw new CorruptFloorException("authenticated lookback:ckpt finality flag "
+                    + "disagrees with the verified finality epoch");
+        }
+        requireLookbackLeaf("lookback", lookback, LookbackCodec.DOMAIN_CKPT,
+                new LookbackCodec.CkptEntry(ckpt.epoch, ckpt.checkpointHash,
+                        ckpt.boundaryChainlength, ckpt.justified, ckpt.finalized).keyBytes(),
+                ckpt.valueBytes());
+    }
+
+    private static void requireLookbackLeaf(String moduleName, FloorMembershipImage image,
+            String domainTag, byte[] keyBytes, byte[] valueBytes) {
+        byte[] keyMaterial = StateTree.keyMaterial(domainTag, keyBytes);
+        byte[] expectedValueHash = StateTree.valueHash(valueBytes);
+        int matches = 0;
+        for (FloorMembershipImage.ImageLeaf leaf : image.leaves) {
+            if (leaf == null || leaf.keyMaterial == null) {
+                throw new CorruptFloorException("malformed floor membership leaf for "
+                        + moduleName);
+            }
+            if (!Arrays.equals(leaf.keyMaterial, keyMaterial)) {
+                continue;
+            }
+            matches++;
+            if (!Arrays.equals(leaf.valueHash, expectedValueHash)) {
+                throw new CorruptFloorException("authenticated " + domainTag + " leaf value "
+                        + "hash disagrees with the verified entry");
+            }
+        }
+        if (matches == 0) {
+            throw new CorruptFloorException("missing authenticated " + domainTag
+                    + " leaf in the " + moduleName + " membership image");
+        }
+        if (matches > 1) {
+            throw new CorruptFloorException("duplicate authenticated " + domainTag
+                    + " leaf in the " + moduleName + " membership image");
+        }
     }
 
     private static void verifyFloorSource(SnapshotFloor floor) {
@@ -250,12 +398,50 @@ public final class SnapshotFloorVerifier {
     }
 
     /**
-     * Validates the R17 windowed B|/C|/E| rows: exact R15 window bounds
-     * relative to the floor checkpoint and verified slotsPerEpoch, canonical
-     * strict ordering, and no duplicate beacon/confirmed identities.
+     * Canonical {@code floor_<C>} terminator validation shared by floor-bundle
+     * verification, the durable terminator loader and ancestry finality: R17
+     * round-trip encoding, non-null mandatory fields and hashes, header ranges,
+     * exact R15 window bounds and canonical row ordering with no duplicate
+     * identity.
+     *
+     * <p>{@code slotsPerEpoch <= 0} validates every slots-independent rule
+     * (round-trip, nullability, ordering, ranges and C|/B| linkage) and skips
+     * only the slots-derived window lower bound and the B| epoch derivation.</p>
      */
-    private static void verifyTerminatorRows(SnapshotRecords.FloorTerminator terminator,
-            SnapshotFloor floor, long slotsPerEpoch) {
+    public static void verifyTerminator(SnapshotRecords.FloorTerminator terminator,
+            long slotsPerEpoch) {
+        if (terminator == null || terminator.header == null || terminator.digest == null
+                || terminator.beacons == null || terminator.confirmed == null
+                || terminator.events == null) {
+            throw new CorruptFloorException(
+                    "floor terminator is missing its header, rows or digest");
+        }
+        SnapshotRecords.FloorTerminator.Header header = terminator.header;
+        if (header.checkpointHash == null || header.checkpointHash.length != 32) {
+            throw new CorruptFloorException(
+                    "floor terminator H| checkpointHash must be 32 bytes");
+        }
+        if (header.chainlength < 0 || header.epoch < 0 || header.slot < 0) {
+            throw new CorruptFloorException(
+                    "floor terminator H| chainlength/epoch/slot must be >= 0");
+        }
+        if (header.highestFinalizedEpoch < -1L
+                || header.highestFinalizedEpoch > header.epoch - 1L) {
+            throw new CorruptFloorException(
+                    "floor terminator highestFinalizedEpoch out of range");
+        }
+        if (!header.finalityComplete) {
+            throw new CorruptFloorException(
+                    "floor terminator H| finality flag must be verified");
+        }
+        SnapshotRecords.FloorTerminator.DigestRow digest = terminator.digest;
+        if (digest.stateRoot == null || digest.stateRoot.length != 32
+                || digest.snapshotId == null || digest.snapshotId.length != 32
+                || digest.snapshotCommitment == null || digest.snapshotCommitment.length != 32
+                || digest.coverageDigest == null || digest.coverageDigest.length != 32) {
+            throw new CorruptFloorException(
+                    "floor terminator D| digest fields must be 32 bytes");
+        }
         byte[] encoded;
         try {
             encoded = terminator.toBytes();
@@ -274,12 +460,10 @@ public final class SnapshotFloorVerifier {
                 || !sameTerminator(terminator, reparsed)) {
             throw new CorruptFloorException("floor terminator does not round-trip canonically");
         }
-        if (slotsPerEpoch <= 0) {
-            throw new CorruptFloorException("floor verification requires positive slotsPerEpoch");
-        }
-        long checkpointCl = floor.checkpointChainlength;
-        long windowStart = Math.max(0L,
-                checkpointCl - SnapshotConstants.wConfirmed(slotsPerEpoch));
+        long checkpointCl = header.chainlength;
+        long windowStart = slotsPerEpoch > 0
+                ? Math.max(0L, checkpointCl - SnapshotConstants.wConfirmed(slotsPerEpoch))
+                : 0L;
         Set<String> beaconHashes = new HashSet<>();
         Map<String, Long> beaconPositions = new TreeMap<>();
         SnapshotRecords.FloorTerminator.BeaconRow previousBeacon = null;
@@ -287,12 +471,20 @@ public final class SnapshotFloorVerifier {
             if (row == null) {
                 throw new CorruptFloorException("null floor terminator B| row");
             }
+            if (row.beaconHash == null || row.beaconHash.length != 32) {
+                throw new CorruptFloorException(
+                        "floor terminator B| row beaconHash must be 32 bytes");
+            }
             if (row.chainlength < windowStart || row.chainlength > checkpointCl) {
                 throw new CorruptFloorException("floor terminator B| row chainlength "
                         + row.chainlength + " outside window [" + windowStart + ", "
                         + checkpointCl + "]");
             }
-            if (row.epoch != row.chainlength / slotsPerEpoch) {
+            if (row.epoch < 0) {
+                throw new CorruptFloorException("floor terminator B| row epoch " + row.epoch
+                        + " must be >= 0 at " + row.chainlength);
+            }
+            if (slotsPerEpoch > 0 && row.epoch != row.chainlength / slotsPerEpoch) {
                 throw new CorruptFloorException("floor terminator B| row epoch " + row.epoch
                         + " != chainlength/slotsPerEpoch at " + row.chainlength);
             }
@@ -316,7 +508,12 @@ public final class SnapshotFloorVerifier {
             if (row == null) {
                 throw new CorruptFloorException("null floor terminator C| row");
             }
-            if (row.confirmingChainlength < windowStart || row.confirmingChainlength > checkpointCl) {
+            if (row.blockHash == null || row.blockHash.length != 32) {
+                throw new CorruptFloorException(
+                        "floor terminator C| row blockHash must be 32 bytes");
+            }
+            if (row.confirmingChainlength < windowStart
+                    || row.confirmingChainlength > checkpointCl) {
                 throw new CorruptFloorException("floor terminator C| row confirmingChainlength "
                         + row.confirmingChainlength + " outside window [" + windowStart + ", "
                         + checkpointCl + "]");
@@ -332,7 +529,7 @@ public final class SnapshotFloorVerifier {
                 throw new CorruptFloorException("duplicate floor terminator C| block "
                         + blockHex);
             }
-            if (row.confirmingBeacon == null) {
+            if (row.confirmingBeacon == null || row.confirmingBeacon.length != 32) {
                 throw new CorruptFloorException("floor terminator C| row lacks a confirming "
                         + "beacon");
             }
@@ -348,6 +545,13 @@ public final class SnapshotFloorVerifier {
         for (SnapshotRecords.FloorTerminator.EventRow row : terminator.events) {
             if (row == null) {
                 throw new CorruptFloorException("null floor terminator E| row");
+            }
+            if (row.blockHash == null || row.blockHash.length != 32) {
+                throw new CorruptFloorException(
+                        "floor terminator E| row blockHash must be 32 bytes");
+            }
+            if (row.amount == null) {
+                throw new CorruptFloorException("floor terminator E| row amount is null");
             }
             if (row.position < windowStart || row.position > checkpointCl) {
                 throw new CorruptFloorException("floor terminator E| row position "

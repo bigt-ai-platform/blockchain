@@ -89,11 +89,17 @@ class LocalFloorServiceTest {
                 StateTree.keyMaterial("outputs", new StateCodec.Writer().u64(1).toBytes()),
                 ("core-" + chainlength).getBytes(StandardCharsets.UTF_8)));
         modules.put("core", core);
+        long highestFinalized = Math.max(-1L, epoch - 1L);
         List<StateTree.Leaf> lookback = new ArrayList<>();
-        lookback.add(new StateTree.Leaf(
-                StateTree.keyMaterial("lookback:finality",
-                        new StateCodec.Writer().u64(0).toBytes()),
-                ("lookback-" + chainlength).getBytes(StandardCharsets.UTF_8)));
+        // Authenticated lookback entries: the finality singleton, the
+        // checkpoint-epoch ckpt binding and the windowed floorterm rows.
+        lookback.add(new LookbackCodec.FinalityEntry(highestFinalized, h(6), true).toLeaf());
+        // The authenticated ckpt entry binds the epoch boundary: the checkpoint
+        // itself at an exact boundary, otherwise the ancestor at epoch * SLOTS.
+        long boundaryChainlength = Math.min(chainlength, epoch * SLOTS);
+        byte[] boundaryHash = boundaryChainlength == chainlength ? checkpointHash : h(9);
+        lookback.add(new LookbackCodec.CkptEntry(epoch, boundaryHash, boundaryChainlength, true,
+                false).toLeaf());
         lookback.add(new LookbackCodec.FloorTermEntry(List.of(), List.of(), List.of()).toLeaf());
         modules.put("lookback", lookback);
 
@@ -108,6 +114,7 @@ class LocalFloorServiceTest {
                 CoverageManifest.SCHEMA_VERSION, 2, h(5), 0L, "bigt-test", h(3),
                 checkpointHash, chainlength, slot, epoch, SLOTS, floorSource, h(6), modules,
                 built, Math.max(-1L, epoch - 1L), true, List.of(), List.of(), List.of());
+        // The assembler binds the finality expectations to the lookback leaves.
         return SnapshotFloorAssembler.assemble(inputs);
     }
 

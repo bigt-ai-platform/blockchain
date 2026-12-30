@@ -558,15 +558,21 @@ public final class AncestryFold {
         if (checkpoint != null) {
             return fromCheckpoint(checkpoint, positionBound, params, anchor, includeFactEvents);
         }
-        AncestryCheckpointIndex.FloorTerminator floor =
-                AncestryCheckpointIndex.loadFloor(store, cursor);
-        if (floor == null) {
-            return null;
-        }
         long slots = params != null ? params.getSlotsPerEpoch() : 0L;
         if (slots <= 0) {
+            // The canonical floor terminator window bounds and B| epoch
+            // derivation need the chain slotsPerEpoch: fail closed rather than
+            // loading a terminator that cannot be validated.
+            if (AncestryCheckpointIndex.loadFloor(store, cursor) == null) {
+                return null;
+            }
             throw new TransientCheckException(
                     "snapshot floor terminator requires slotsPerEpoch at " + cursor);
+        }
+        AncestryCheckpointIndex.FloorTerminator floor =
+                AncestryCheckpointIndex.loadFloor(store, cursor, slots);
+        if (floor == null) {
+            return null;
         }
         // R17/§5.2: a position bound below the floor's window boundary is a
         // deterministic pruned/deferred result, never a silent partial fold.

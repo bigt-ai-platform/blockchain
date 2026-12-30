@@ -55,8 +55,15 @@ public class SnapshotCommitmentService {
     /** Derives the snapshot body commitment at the selected checkpoint C. */
     @FunctionalInterface
     public interface CommitmentProvider {
+        /**
+         * @param witness the reward-ancestry witness the selector used to
+         *        resolve {@code checkpoint} as the canonical boundary of
+         *        {@code epoch}; required when {@code epoch} is a missed-slot
+         *        boundary (may be {@code null} for an exact chainlength boundary)
+         */
         byte[] snapshotCommitment(BlockStoreInterface store, NetworkParameters params,
-                Sha256Hash checkpoint, long chainlength, long slot, long epoch) throws Exception;
+                Sha256Hash checkpoint, long chainlength, long slot, long epoch,
+                SnapshotSelector.Witness witness) throws Exception;
     }
 
     /** Resolves a finalized checkpoint anchor on an ancestry. */
@@ -206,7 +213,7 @@ public class SnapshotCommitmentService {
         try {
             computed = provider.snapshotCommitment(store, params,
                     Sha256Hash.wrap(selection.checkpointHash()), selection.chainlength(),
-                    selection.slot(), selection.epoch());
+                    selection.slot(), selection.epoch(), selection.witness());
         } catch (TransientCheckException e) {
             throw e;
         } catch (SnapshotSelector.DeferredSelectionException e) {
@@ -242,6 +249,17 @@ public class SnapshotCommitmentService {
     public static byte[] computePostgreSqlSnapshotCommitment(BlockStoreInterface store,
             NetworkParameters params, Sha256Hash checkpoint, long chainlength, long slot,
             long epoch) throws Exception {
+        return computePostgreSqlSnapshotCommitment(store, params, checkpoint, chainlength, slot,
+                epoch, null);
+    }
+
+    /**
+     * Same provider with the reward-ancestry {@code witness} that proves a
+     * missed-slot logical checkpoint epoch boundary.
+     */
+    public static byte[] computePostgreSqlSnapshotCommitment(BlockStoreInterface store,
+            NetworkParameters params, Sha256Hash checkpoint, long chainlength, long slot,
+            long epoch, SnapshotSelector.Witness witness) throws Exception {
         if (!(store instanceof PostgreSQLFullBlockStore pg)) {
             throw new TransientCheckException(
                     "snapshot commitment requires a PostgreSQLFullBlockStore state source");
@@ -252,7 +270,8 @@ public class SnapshotCommitmentService {
         }
         try {
             SnapshotComputation.Result result = SnapshotComputation.compute(pg, params,
-                    checkpoint, 0L, genesisHash, SnapshotFloor.FLOOR_SOURCE_LOCAL, epoch);
+                    checkpoint, 0L, genesisHash, SnapshotFloor.FLOOR_SOURCE_LOCAL, epoch,
+                    witness);
             byte[] commitment = result.body().body().snapshotCommitment();
             if (commitment == null || commitment.length != 32 || allZero(commitment)) {
                 throw new TransientCheckException(
@@ -350,12 +369,13 @@ public class SnapshotCommitmentService {
             }
             SnapshotSelector.Anchor anchor = ancestry.finalizedAtOrBelow(store, params,
                     ancestryTip, beaconChainlength, maxFinalizedEpoch);
-            return toSelection(anchor, epoch);
+            return toSelection(anchor, epoch,
+                    new SnapshotSelector.Witness(ancestryTip.getBytes(), beaconChainlength));
         };
     }
 
     private static SnapshotSelector.Selection toSelection(SnapshotSelector.Anchor anchor,
-            long beaconEpoch) {
+            long beaconEpoch, SnapshotSelector.Witness witness) {
         if (anchor == null) {
             return null;
         }
@@ -373,7 +393,7 @@ public class SnapshotCommitmentService {
                     "checkpoint chainlength is not retained");
         }
         return new SnapshotSelector.Selection(anchor.checkpointHash(), anchor.chainlength(),
-                anchor.slot(), anchor.epoch());
+                anchor.slot(), anchor.epoch(), witness);
     }
 
     /** Default ancestry reader backed by {@link CasperService} + retained slots. */

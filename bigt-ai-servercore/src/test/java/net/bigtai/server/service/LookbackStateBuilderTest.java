@@ -28,6 +28,7 @@ import net.bigtai.params.NetworkParameters;
 import net.bigtai.params.TestParams;
 import net.bigtai.server.data.TransientCheckException;
 import net.bigtai.state.LookbackCodec;
+import net.bigtai.state.SnapshotSelector;
 import net.bigtai.state.LookbackCodec.CkptEntry;
 import net.bigtai.state.LookbackCodec.EqEntry;
 import net.bigtai.state.LookbackCodec.FinalityEntry;
@@ -287,6 +288,20 @@ class LookbackStateBuilderTest {
             this.params = params;
         }
 
+        /**
+         * Adds a successor block above the head that skips the intermediate
+         * chainlengths (a missed-slot witness): its reward parent is the block
+         * at {@code prevChainlength}.
+         */
+        Sha256Hash addSuccessor(long chainlength, long prevChainlength) {
+            Sha256Hash hash = Sha256Hash.of(("lookback-header-" + chainlength)
+                    .getBytes(StandardCharsets.UTF_8));
+            chain.put(chainlength, hash);
+            chainlengthByHash.put(hash, chainlength);
+            putFact(hash, chainlength, hashAt(prevChainlength), List.of());
+            return hash;
+        }
+
         void buildChain(long maxChainlength, Map<Long, List<AttestationData>> votesByChainlength) {
             Sha256Hash prev = null;
             for (long cl = 0; cl <= maxChainlength; cl++) {
@@ -410,5 +425,56 @@ class LookbackStateBuilderTest {
                     return null;
             }
         }
+    }
+
+    // ------------------------------------------------------------------
+    // Finding 8: the lookback builder resolves the missed-slot logical
+    // checkpoint epoch boundary deterministically and only with a proof.
+    // ------------------------------------------------------------------
+
+    @Test
+    void missedSlotCheckpointEpochCkptRequiresAWitness() {
+        NetworkParameters params = paramsWithSlots(8);
+        FakeChainStore store = new FakeChainStore(params);
+        // The reward chain is contiguous up to chainlength 103 (epoch 12's
+        // range) and its next block skips the epoch-13 boundary at chainlength
+        // 104: block 103 is therefore the first block at/below that boundary
+        // and the canonical logical epoch-13 boundary, while chainlength/8 is
+        // only 12.
+        store.buildChain(103L, Map.of());
+        Sha256Hash successor = store.addSuccessor(105L, 103L);
+        Sha256Hash checkpoint = store.hashAt(103);
+        SnapshotSelector.Witness witness = new SnapshotSelector.Witness(
+                successor.getBytes(), 105L);
+
+        // Without a witness the missed-slot epoch cannot be proven: the builder
+        // defers instead of omitting the checkpoint-epoch ckpt leaf or guessing.
+        assertThrows(TransientCheckException.class, () -> LookbackStateBuilder.build(
+                store.proxy(), params, checkpoint, 103L, 103L, 13L));
+        // A witness that has not crossed the boundary proves nothing.
+        assertThrows(TransientCheckException.class, () -> LookbackStateBuilder.build(
+                store.proxy(), params, checkpoint, 103L, 103L, 13L,
+                new SnapshotSelector.Witness(checkpoint.getBytes(), 103L)));
+
+        LookbackStateBuilder.Result result = LookbackStateBuilder.build(store.proxy(), params,
+                checkpoint, 103L, 103L, 13L, witness);
+        CkptEntry own = null;
+        CkptEntry derived = null;
+        for (CkptEntry entry : entries(result.entries(), CkptEntry.class)) {
+            if (entry.epoch == 13L) {
+                own = entry;
+            } else if (entry.epoch == 12L) {
+                derived = entry;
+            }
+        }
+        assertNotNull(own, "the checkpoint's own logical epoch must carry a ckpt entry");
+        assertArrayEquals(checkpoint.getBytes(), own.checkpointHash,
+                "the ckpt entry must bind the checkpoint hash");
+        assertEquals(103L, own.boundaryChainlength,
+                "the missed-slot boundary chainlength is the checkpoint's own chainlength");
+        assertNotNull(derived);
+        assertArrayEquals(store.hashAt(96).getBytes(), derived.checkpointHash,
+                "the derived epoch's boundary is its exact chainlength block");
+        assertEquals(96L, derived.boundaryChainlength);
     }
 }

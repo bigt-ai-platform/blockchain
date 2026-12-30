@@ -21,6 +21,8 @@ public class SnapshotFloorVerifierTest {
     private static final long EPOCH = CL / SLOTS;
     private static final long SLOT = CL * SLOTS;
     private static final long ANCHOR_CL = CL - SnapshotConstants.wConfirmed(SLOTS) - 1;
+    /** Finalized-anchor hash carried by the {@code lookback:finality} singleton. */
+    private static final byte[] FINALITY_HASH = bytes(21);
 
     private static byte[] bytes(int fill) {
         byte[] b = new byte[32];
@@ -35,6 +37,57 @@ public class SnapshotFloorVerifierTest {
         SnapshotRecords.HeaderChainAnchor anchor;
         SnapshotRecords.FloorTerminator terminator;
         SnapshotFloorVerifier.ChainIdentity identity;
+        SnapshotFloorVerifier.LookbackEvidence evidence;
+    }
+
+    private static SnapshotFloorVerifier.LookbackEvidence evidence(long epoch, long chainlength,
+            byte[] checkpointHash) {
+        return new SnapshotFloorVerifier.LookbackEvidence(
+                new LookbackCodec.FinalityEntry(epoch - 1L, FINALITY_HASH, true),
+                new LookbackCodec.FloorTermEntry(List.of(), List.of(), List.of()),
+                new LookbackCodec.CkptEntry(epoch, checkpointHash, chainlength, true, false));
+    }
+
+    private static List<StateTree.Leaf> lookbackLeaves(
+            SnapshotFloorVerifier.LookbackEvidence evidence) {
+        return lookbackLeaves(evidence, true, true, true);
+    }
+
+    private static List<StateTree.Leaf> lookbackLeaves(
+            SnapshotFloorVerifier.LookbackEvidence evidence, boolean finality, boolean floorTerm,
+            boolean ckpt) {
+        List<StateTree.Leaf> leaves = new ArrayList<>();
+        if (finality) {
+            leaves.add(new StateTree.Leaf(
+                    StateTree.keyMaterial(LookbackCodec.DOMAIN_FINALITY, new byte[0]),
+                    evidence.finality().valueBytes()));
+        }
+        if (floorTerm) {
+            leaves.add(new StateTree.Leaf(
+                    StateTree.keyMaterial(LookbackCodec.DOMAIN_FLOORTERM, new byte[0]),
+                    evidence.floorTerm().valueBytes()));
+        }
+        if (ckpt) {
+            leaves.add(new StateTree.Leaf(
+                    StateTree.keyMaterial(LookbackCodec.DOMAIN_CKPT,
+                            evidence.checkpointEpoch().keyBytes()),
+                    evidence.checkpointEpoch().valueBytes()));
+        }
+        return leaves;
+    }
+
+    private static Map<String, List<StateTree.Leaf>> modules(int coreLeaves,
+            List<StateTree.Leaf> lookbackLeaves) {
+        Map<String, List<StateTree.Leaf>> modules = new LinkedHashMap<>();
+        List<StateTree.Leaf> core = new ArrayList<>();
+        for (int i = 0; i < coreLeaves; i++) {
+            core.add(new StateTree.Leaf(
+                    StateTree.keyMaterial("outputs", new StateCodec.Writer().u64(i).toBytes()),
+                    ("value-" + i).getBytes(StandardCharsets.UTF_8)));
+        }
+        modules.put("core", core);
+        modules.put("lookback", lookbackLeaves);
+        return modules;
     }
 
     private static Bundle bundle(boolean snapshotSource) {
@@ -43,52 +96,83 @@ public class SnapshotFloorVerifierTest {
 
     private static Bundle bundle(boolean snapshotSource, long slotsPerEpoch) {
         long epoch = CL / slotsPerEpoch;
-        long anchorCl = CL - SnapshotConstants.wConfirmed(slotsPerEpoch) - 1;
-        List<StateTree.Leaf> leaves = new ArrayList<>();
-        for (int i = 0; i < 5; i++) {
-            leaves.add(new StateTree.Leaf(
-                    StateTree.keyMaterial("outputs", new StateCodec.Writer().u64(i).toBytes()),
-                    ("value-" + i).getBytes(StandardCharsets.UTF_8)));
-        }
-        leaves.sort(Comparator.comparing((StateTree.Leaf l) -> l.keyHash("core"),
-                StateCodec::compareUnsigned));
-        byte[] moduleRoot = StateTree.root("core", leaves);
-        List<SnapshotRecords.FloorMembershipImage.ImageLeaf> imageLeaves = new ArrayList<>();
-        List<byte[]> keyHashes = new ArrayList<>();
-        for (StateTree.Leaf l : leaves) {
-            imageLeaves.add(new SnapshotRecords.FloorMembershipImage.ImageLeaf(l.keyMaterial(),
-                    l.valueHash()));
-            keyHashes.add(l.keyHash("core"));
-        }
-        long imageBytes = SnapshotRecords.FloorMembershipImage.encodedSize(imageLeaves);
-        byte[] keySetDigest = SnapshotRecords.keySetDigest("core", imageLeaves.size(), keyHashes);
-        SnapshotRecords.FloorMembershipImage image =
-                new SnapshotRecords.FloorMembershipImage(moduleRoot, imageLeaves.size(), imageLeaves);
+        SnapshotFloorVerifier.LookbackEvidence evidence = evidence(epoch, CL, bytes(3));
+        return build(snapshotSource, slotsPerEpoch, CL, SLOT, epoch,
+                modules(5, lookbackLeaves(evidence)), evidence);
+    }
 
+    private static Bundle build(boolean snapshotSource, long slotsPerEpoch, long cl, long slot,
+            long epoch, Map<String, List<StateTree.Leaf>> modules,
+            SnapshotFloorVerifier.LookbackEvidence evidence) {
+        long anchorCl = cl - SnapshotConstants.wConfirmed(slotsPerEpoch) - 1;
+        List<SnapshotRecords.SnapshotFloor.ModuleEntry> floorModules = new ArrayList<>();
+        List<SnapshotRecords.FloorMembership.MembershipModule> memModules = new ArrayList<>();
+        Map<String, SnapshotRecords.FloorMembershipImage> images = new LinkedHashMap<>();
+        for (Map.Entry<String, List<StateTree.Leaf>> e : modules.entrySet()) {
+            String moduleName = e.getKey();
+            String namespace = StateSnapshotBuilder.namespaceForModule(moduleName);
+            List<StateTree.Leaf> leaves = new ArrayList<>(e.getValue());
+            leaves.sort(Comparator.comparing((StateTree.Leaf l) -> l.keyHash(namespace),
+                    StateCodec::compareUnsigned));
+            byte[] moduleRoot = StateTree.root(namespace, leaves);
+            List<SnapshotRecords.FloorMembershipImage.ImageLeaf> imageLeaves = new ArrayList<>();
+            List<byte[]> keyHashes = new ArrayList<>();
+            List<byte[]> keyMaterials = new ArrayList<>();
+            List<byte[]> valueHashes = new ArrayList<>();
+            byte[] previous = null;
+            for (StateTree.Leaf l : leaves) {
+                byte[] keyHash = l.keyHash(namespace);
+                if (previous != null && StateCodec.compareUnsigned(previous, keyHash) >= 0) {
+                    throw new IllegalStateException("duplicate leaf in test fixture module "
+                            + moduleName);
+                }
+                previous = keyHash;
+                imageLeaves.add(new SnapshotRecords.FloorMembershipImage.ImageLeaf(
+                        l.keyMaterial(), l.valueHash()));
+                keyHashes.add(keyHash);
+                keyMaterials.add(l.keyMaterial());
+                valueHashes.add(l.valueHash());
+            }
+            byte[] rebuiltRoot = StateTree.rootFromKeyMaterialsAndValueHashes(namespace,
+                    keyMaterials, valueHashes);
+            if (!Arrays.equals(rebuiltRoot, moduleRoot)) {
+                throw new IllegalStateException("fixture image does not rebuild module root");
+            }
+            long imageBytes = SnapshotRecords.FloorMembershipImage.encodedSize(imageLeaves);
+            byte[] keySetDigest = SnapshotRecords.keySetDigest(moduleName, imageLeaves.size(),
+                    keyHashes);
+            boolean empty = imageLeaves.isEmpty();
+            byte[] manifestRoot = empty
+                    ? StateTree.chunkManifestRoot(moduleName, List.of())
+                    : (snapshotSource ? bytes(9) : new byte[32]);
+            long chunkCount = snapshotSource && !empty ? 1L : 0L;
+            floorModules.add(new SnapshotRecords.SnapshotFloor.ModuleEntry(moduleName, 1,
+                    moduleRoot, empty ? StateTree.chunkManifestRoot(moduleName, List.of())
+                            : manifestRoot,
+                    imageLeaves.size(), chunkCount));
+            memModules.add(new SnapshotRecords.FloorMembership.MembershipModule(moduleName,
+                    moduleRoot, imageLeaves.size(), imageBytes, keySetDigest));
+            images.put(moduleName, new SnapshotRecords.FloorMembershipImage(moduleRoot,
+                    imageLeaves.size(), imageLeaves));
+        }
         byte[] snapshotId = snapshotSource ? bytes(7) : new byte[32];
         byte[] commitment = snapshotSource ? bytes(8) : new byte[32];
-        byte[] manifestRoot = snapshotSource ? bytes(9) : new byte[32];
-        long chunkCount = snapshotSource ? 1 : 0;
-        List<SnapshotRecords.SnapshotFloor.ModuleEntry> floorModules = List.of(
-                new SnapshotRecords.SnapshotFloor.ModuleEntry("core", 1, moduleRoot, manifestRoot,
-                        imageLeaves.size(), chunkCount));
         byte[] stateRoot = SnapshotRecords.stateRoot(floorModules);
         byte[] coverageDigest = bytes(11);
         byte[] headerDigest = bytes(12);
         SnapshotRecords.SnapshotFloor floor = new SnapshotRecords.SnapshotFloor(
                 CoverageManifest.SCHEMA_VERSION, 2, bytes(1), 0L, "ordermatch", bytes(2), bytes(3),
-                CL, SLOT, epoch, stateRoot, snapshotId, commitment, coverageDigest, floorModules,
+                cl, slot, epoch, stateRoot, snapshotId, commitment, coverageDigest, floorModules,
                 anchorCl, headerDigest,
                 snapshotSource ? SnapshotRecords.SnapshotFloor.FLOOR_SOURCE_SNAPSHOT
                         : SnapshotRecords.SnapshotFloor.FLOOR_SOURCE_LOCAL,
                 SnapshotRecords.SnapshotFloor.FLAG_VERIFIED);
         SnapshotRecords.FloorMembership membership = new SnapshotRecords.FloorMembership(stateRoot,
-                coverageDigest, CL, List.of(new SnapshotRecords.FloorMembership.MembershipModule(
-                        "core", moduleRoot, imageLeaves.size(), imageBytes, keySetDigest)));
-        SnapshotRecords.HeaderChainAnchor anchor = new SnapshotRecords.HeaderChainAnchor(CL,
+                coverageDigest, cl, memModules);
+        SnapshotRecords.HeaderChainAnchor anchor = new SnapshotRecords.HeaderChainAnchor(cl,
                 bytes(3), anchorCl, headerDigest);
         SnapshotRecords.FloorTerminator terminator = new SnapshotRecords.FloorTerminator(
-                new SnapshotRecords.FloorTerminator.Header(bytes(3), CL, epoch, SLOT, epoch - 1,
+                new SnapshotRecords.FloorTerminator.Header(bytes(3), cl, epoch, slot, epoch - 1,
                         true),
                 List.of(), List.of(), List.of(),
                 new SnapshotRecords.FloorTerminator.DigestRow(stateRoot, snapshotId, commitment,
@@ -97,76 +181,73 @@ public class SnapshotFloorVerifierTest {
         Bundle b = new Bundle();
         b.floor = floor;
         b.membership = membership;
-        b.images.put("core", image);
+        b.images.putAll(images);
         b.anchor = anchor;
         b.terminator = terminator;
         b.identity = new SnapshotFloorVerifier.ChainIdentity(CoverageManifest.SCHEMA_VERSION, 2,
                 bytes(1), "ordermatch", 0L, bytes(2), slotsPerEpoch);
+        b.evidence = evidence;
         return b;
     }
 
+    @Test
+    void midEpochCheckpointBindsItsEpochBoundaryAncestor() {
+        // An ordinary mid-epoch floor checkpoint asserts no boundary above
+        // itself, so the authenticated lookback:ckpt entry binds the epoch's
+        // ancestor boundary at epoch * slotsPerEpoch.
+        long cl = CL + 3L;
+        SnapshotFloorVerifier.LookbackEvidence mid = evidence(EPOCH, CL, bytes(44));
+        verifyOk(build(true, SLOTS, cl, SLOT, EPOCH, modules(5, lookbackLeaves(mid)), mid),
+                EPOCH - 1, true);
+
+        // The checkpoint is not its own epoch boundary above the boundary
+        // chainlength.
+        SnapshotFloorVerifier.LookbackEvidence self = evidence(EPOCH, CL, bytes(3));
+        verifyFails(build(true, SLOTS, cl, SLOT, EPOCH, modules(5, lookbackLeaves(self)), self),
+                EPOCH - 1, true);
+
+        // Binding the floor's own chainlength instead of the epoch boundary
+        // position is refused, even with the right ancestor hash.
+        SnapshotFloorVerifier.LookbackEvidence ownChainlength =
+                evidence(EPOCH, cl, bytes(44));
+        verifyFails(build(true, SLOTS, cl, SLOT, EPOCH,
+                modules(5, lookbackLeaves(ownChainlength)), ownChainlength), EPOCH - 1, true);
+    }
+
     private static Bundle emptyModuleBundle() {
-        byte[] moduleRoot = StateTree.EMPTY_ROOT;
-        byte[] manifestRoot = StateTree.chunkManifestRoot("core", List.of());
-        long leafCount = 0L;
-        long chunkCount = 0L;
-        SnapshotRecords.FloorMembershipImage image =
-                new SnapshotRecords.FloorMembershipImage(moduleRoot, List.of());
-        long imageBytes = SnapshotRecords.FloorMembershipImage.encodedSize(List.of());
-        byte[] keySetDigest = SnapshotRecords.keySetDigest("core", 0L, List.of());
-        List<SnapshotRecords.SnapshotFloor.ModuleEntry> floorModules = List.of(
-                new SnapshotRecords.SnapshotFloor.ModuleEntry("core", 1, moduleRoot, manifestRoot,
-                        leafCount, chunkCount));
-        byte[] stateRoot = SnapshotRecords.stateRoot(floorModules);
-        byte[] coverageDigest = bytes(11);
-        SnapshotRecords.SnapshotFloor floor = new SnapshotRecords.SnapshotFloor(
-                CoverageManifest.SCHEMA_VERSION, 2, bytes(1), 0L, "ordermatch", bytes(2), bytes(3),
-                CL, SLOT, EPOCH, stateRoot, bytes(7), bytes(8), coverageDigest, floorModules,
-                ANCHOR_CL, bytes(12),
-                SnapshotRecords.SnapshotFloor.FLOOR_SOURCE_SNAPSHOT,
-                SnapshotRecords.SnapshotFloor.FLAG_VERIFIED);
-        SnapshotRecords.FloorMembership membership = new SnapshotRecords.FloorMembership(stateRoot,
-                coverageDigest, CL, List.of(new SnapshotRecords.FloorMembership.MembershipModule(
-                        "core", moduleRoot, 0L, imageBytes, keySetDigest)));
-        SnapshotRecords.HeaderChainAnchor anchor = new SnapshotRecords.HeaderChainAnchor(CL,
-                bytes(3), ANCHOR_CL, bytes(12));
-        SnapshotRecords.FloorTerminator terminator = new SnapshotRecords.FloorTerminator(
-                new SnapshotRecords.FloorTerminator.Header(bytes(3), CL, EPOCH, SLOT, EPOCH - 1,
-                        true),
-                List.of(), List.of(), List.of(),
-                new SnapshotRecords.FloorTerminator.DigestRow(stateRoot, bytes(7), bytes(8),
-                        coverageDigest));
-        Bundle b = new Bundle();
-        b.floor = floor;
-        b.membership = membership;
-        b.images.put("core", image);
-        b.anchor = anchor;
-        b.terminator = terminator;
-        b.identity = new SnapshotFloorVerifier.ChainIdentity(CoverageManifest.SCHEMA_VERSION, 2,
-                bytes(1), "ordermatch", 0L, bytes(2), SLOTS);
-        return b;
+        SnapshotFloorVerifier.LookbackEvidence evidence = evidence(EPOCH, CL, bytes(3));
+        return build(true, SLOTS, CL, SLOT, EPOCH, modules(0, lookbackLeaves(evidence)), evidence);
+    }
+
+    private static void verifyOk(Bundle b, Long expectedHighestFinalized, Boolean complete) {
+        assertDoesNotThrow(() -> SnapshotFloorVerifier.verify(b.floor, b.membership, b.images,
+                b.anchor, b.terminator, b.identity, expectedHighestFinalized, complete,
+                b.evidence));
+    }
+
+    private static void verifyFails(Bundle b, Long expectedHighestFinalized, Boolean complete)
+            throws AssertionError {
+        assertThrows(SnapshotFloorVerifier.CorruptFloorException.class,
+                () -> SnapshotFloorVerifier.verify(b.floor, b.membership, b.images,
+                        b.anchor, b.terminator, b.identity, expectedHighestFinalized, complete,
+                        b.evidence));
     }
 
     @Test
     void validSnapshotFloorBundleVerifies() {
-        Bundle b = bundle(true);
-        assertDoesNotThrow(() -> SnapshotFloorVerifier.verify(b.floor, b.membership, b.images,
-                b.anchor, b.terminator, b.identity, EPOCH - 1, true));
+        verifyOk(bundle(true), EPOCH - 1, true);
     }
 
     @Test
     void localFloorMustCarryZeroSnapshotFields() {
-        Bundle b = bundle(false);
-        assertDoesNotThrow(() -> SnapshotFloorVerifier.verify(b.floor, b.membership, b.images,
-                b.anchor, b.terminator, b.identity, EPOCH - 1, true));
+        verifyOk(bundle(false), EPOCH - 1, true);
     }
 
     @Test
     void floorVerificationUsesVerifiedSlotsPerEpoch() {
         Bundle b = bundle(true, 32L);
         long epoch = CL / 32L;
-        assertDoesNotThrow(() -> SnapshotFloorVerifier.verify(b.floor, b.membership, b.images,
-                b.anchor, b.terminator, b.identity, epoch - 1, true));
+        verifyOk(b, epoch - 1, true);
         // The same bundle is rejected under the protocol baseline slots.
         Bundle wrongSlots = new Bundle();
         wrongSlots.floor = b.floor;
@@ -174,24 +255,27 @@ public class SnapshotFloorVerifierTest {
         wrongSlots.images = b.images;
         wrongSlots.anchor = b.anchor;
         wrongSlots.terminator = b.terminator;
+        wrongSlots.evidence = b.evidence;
         wrongSlots.identity = bundle(true, SLOTS).identity;
-        assertThrows(SnapshotFloorVerifier.CorruptFloorException.class,
-                () -> SnapshotFloorVerifier.verify(wrongSlots.floor, wrongSlots.membership,
-                        wrongSlots.images, wrongSlots.anchor, wrongSlots.terminator,
-                        wrongSlots.identity, epoch - 1, true));
+        verifyFails(wrongSlots, epoch - 1, true);
     }
 
     @Test
     void canonicalZeroLeafSnapshotModuleVerifies() {
-        Bundle b = emptyModuleBundle();
-        assertDoesNotThrow(() -> SnapshotFloorVerifier.verify(b.floor, b.membership, b.images,
-                b.anchor, b.terminator, b.identity, EPOCH - 1, true));
+        verifyOk(emptyModuleBundle(), EPOCH - 1, true);
     }
 
     @Test
     void nonCanonicalOrChunkedZeroLeafSnapshotModuleIsRejected() {
         // Zero leaves with the wrong root.
         Bundle wrongRoot = emptyModuleBundle();
+        List<SnapshotRecords.SnapshotFloor.ModuleEntry> wrongRootModules = new ArrayList<>();
+        for (SnapshotRecords.SnapshotFloor.ModuleEntry m : wrongRoot.floor.modules) {
+            wrongRootModules.add(m.name.equals("core")
+                    ? new SnapshotRecords.SnapshotFloor.ModuleEntry("core", 1L, bytes(20),
+                            StateTree.chunkManifestRoot("core", List.of()), 0L, 0L)
+                    : m);
+        }
         wrongRoot.floor = new SnapshotRecords.SnapshotFloor(
                 wrongRoot.floor.schemaVersion, wrongRoot.floor.ruleVersion,
                 wrongRoot.floor.parametersDigest, wrongRoot.floor.eraId, wrongRoot.floor.chainId,
@@ -199,17 +283,20 @@ public class SnapshotFloorVerifierTest {
                 wrongRoot.floor.checkpointChainlength, wrongRoot.floor.checkpointSlot,
                 wrongRoot.floor.checkpointEpoch, wrongRoot.floor.stateRoot,
                 wrongRoot.floor.snapshotId, wrongRoot.floor.snapshotCommitment,
-                wrongRoot.floor.stateCoverageDigest,
-                List.of(new SnapshotRecords.SnapshotFloor.ModuleEntry("core", 1L, bytes(20),
-                        StateTree.chunkManifestRoot("core", List.of()), 0L, 0L)),
+                wrongRoot.floor.stateCoverageDigest, wrongRootModules,
                 wrongRoot.floor.headerAnchorChainlength, wrongRoot.floor.headerChainDigest,
                 wrongRoot.floor.floorSource, wrongRoot.floor.flags);
-        assertThrows(SnapshotFloorVerifier.CorruptFloorException.class,
-                () -> SnapshotFloorVerifier.verify(wrongRoot.floor, wrongRoot.membership,
-                        wrongRoot.images, wrongRoot.anchor, wrongRoot.terminator,
-                        wrongRoot.identity, EPOCH - 1, true));
+        verifyFails(wrongRoot, EPOCH - 1, true);
         // Zero leaves that claim one chunk.
         Bundle chunked = emptyModuleBundle();
+        List<SnapshotRecords.SnapshotFloor.ModuleEntry> chunkedModules = new ArrayList<>();
+        for (SnapshotRecords.SnapshotFloor.ModuleEntry m : chunked.floor.modules) {
+            chunkedModules.add(m.name.equals("core")
+                    ? new SnapshotRecords.SnapshotFloor.ModuleEntry("core", 1L,
+                            StateTree.EMPTY_ROOT,
+                            StateTree.chunkManifestRoot("core", List.of()), 0L, 1L)
+                    : m);
+        }
         chunked.floor = new SnapshotRecords.SnapshotFloor(
                 chunked.floor.schemaVersion, chunked.floor.ruleVersion,
                 chunked.floor.parametersDigest, chunked.floor.eraId, chunked.floor.chainId,
@@ -217,16 +304,10 @@ public class SnapshotFloorVerifierTest {
                 chunked.floor.checkpointChainlength, chunked.floor.checkpointSlot,
                 chunked.floor.checkpointEpoch, chunked.floor.stateRoot,
                 chunked.floor.snapshotId, chunked.floor.snapshotCommitment,
-                chunked.floor.stateCoverageDigest,
-                List.of(new SnapshotRecords.SnapshotFloor.ModuleEntry("core", 1L,
-                        StateTree.EMPTY_ROOT, StateTree.chunkManifestRoot("core", List.of()), 0L,
-                        1L)),
+                chunked.floor.stateCoverageDigest, chunkedModules,
                 chunked.floor.headerAnchorChainlength, chunked.floor.headerChainDigest,
                 chunked.floor.floorSource, chunked.floor.flags);
-        assertThrows(SnapshotFloorVerifier.CorruptFloorException.class,
-                () -> SnapshotFloorVerifier.verify(chunked.floor, chunked.membership,
-                        chunked.images, chunked.anchor, chunked.terminator, chunked.identity,
-                        EPOCH - 1, true));
+        verifyFails(chunked, EPOCH - 1, true);
     }
 
     @Test
@@ -245,20 +326,21 @@ public class SnapshotFloorVerifierTest {
         }
         Map<String, SnapshotRecords.FloorMembershipImage> images = new LinkedHashMap<>();
         images.put("core", new SnapshotRecords.FloorMembershipImage(valid.moduleRoot, 5, tampered));
+        images.put("lookback", b.images.get("lookback"));
         assertThrows(SnapshotFloorVerifier.CorruptFloorException.class,
                 () -> SnapshotFloorVerifier.verify(b.floor, b.membership, images, b.anchor,
-                        b.terminator, b.identity, EPOCH - 1, true));
+                        b.terminator, b.identity, EPOCH - 1, true, b.evidence));
 
         // Missing or extra module image.
         Map<String, SnapshotRecords.FloorMembershipImage> missing = new LinkedHashMap<>();
         assertThrows(SnapshotFloorVerifier.CorruptFloorException.class,
                 () -> SnapshotFloorVerifier.verify(b.floor, b.membership, missing, b.anchor,
-                        b.terminator, b.identity, EPOCH - 1, true));
+                        b.terminator, b.identity, EPOCH - 1, true, b.evidence));
         Map<String, SnapshotRecords.FloorMembershipImage> extra = new LinkedHashMap<>(b.images);
         extra.put("bridge", valid);
         assertThrows(SnapshotFloorVerifier.CorruptFloorException.class,
                 () -> SnapshotFloorVerifier.verify(b.floor, b.membership, extra, b.anchor,
-                        b.terminator, b.identity, EPOCH - 1, true));
+                        b.terminator, b.identity, EPOCH - 1, true, b.evidence));
     }
 
     @Test
@@ -269,7 +351,7 @@ public class SnapshotFloorVerifierTest {
                 new SnapshotRecords.HeaderChainAnchor(CL, bytes(3), ANCHOR_CL + 1, bytes(12));
         assertThrows(SnapshotFloorVerifier.CorruptFloorException.class,
                 () -> SnapshotFloorVerifier.verify(b.floor, b.membership, b.images, wrongAnchor,
-                        b.terminator, b.identity, EPOCH - 1, true));
+                        b.terminator, b.identity, EPOCH - 1, true, b.evidence));
         // Wrong terminator D| digest.
         SnapshotRecords.FloorTerminator wrongDigest = new SnapshotRecords.FloorTerminator(
                 b.terminator.header, List.of(), List.of(), List.of(),
@@ -277,24 +359,24 @@ public class SnapshotFloorVerifierTest {
                         b.floor.snapshotCommitment, b.floor.stateCoverageDigest));
         assertThrows(SnapshotFloorVerifier.CorruptFloorException.class,
                 () -> SnapshotFloorVerifier.verify(b.floor, b.membership, b.images, b.anchor,
-                        wrongDigest, b.identity, EPOCH - 1, true));
+                        wrongDigest, b.identity, EPOCH - 1, true, b.evidence));
         // Wrong lookback finality expectation.
         assertThrows(SnapshotFloorVerifier.CorruptFloorException.class,
                 () -> SnapshotFloorVerifier.verify(b.floor, b.membership, b.images, b.anchor,
-                        b.terminator, b.identity, EPOCH, true));
+                        b.terminator, b.identity, EPOCH, true, b.evidence));
         // Wrong chain identity.
         SnapshotFloorVerifier.ChainIdentity wrongParams = new SnapshotFloorVerifier.ChainIdentity(
                 CoverageManifest.SCHEMA_VERSION, 2, bytes(98), "ordermatch", 0L, bytes(2), SLOTS);
         assertThrows(SnapshotFloorVerifier.CorruptFloorException.class,
                 () -> SnapshotFloorVerifier.verify(b.floor, b.membership, b.images, b.anchor,
-                        b.terminator, wrongParams, EPOCH - 1, true));
+                        b.terminator, wrongParams, EPOCH - 1, true, b.evidence));
         // Wrong header anchor chainlength formula.
         SnapshotRecords.FloorMembership membership = new SnapshotRecords.FloorMembership(
                 b.membership.floorStateRoot, b.membership.floorCoverageDigest,
                 b.membership.floorChainlength + 1, b.membership.modules);
         assertThrows(SnapshotFloorVerifier.CorruptFloorException.class,
                 () -> SnapshotFloorVerifier.verify(b.floor, membership, b.images, b.anchor,
-                        b.terminator, b.identity, EPOCH - 1, true));
+                        b.terminator, b.identity, EPOCH - 1, true, b.evidence));
     }
 
     @Test
@@ -302,18 +384,18 @@ public class SnapshotFloorVerifierTest {
         Bundle b = bundle(true);
         assertThrows(SnapshotFloorVerifier.CorruptFloorException.class,
                 () -> SnapshotFloorVerifier.verify(b.floor, b.membership, b.images, b.anchor,
-                        b.terminator, b.identity, null, true),
+                        b.terminator, b.identity, null, true, b.evidence),
                 "null expectedHighestFinalizedEpoch must fail closed");
         assertThrows(SnapshotFloorVerifier.CorruptFloorException.class,
                 () -> SnapshotFloorVerifier.verify(b.floor, b.membership, b.images, b.anchor,
-                        b.terminator, b.identity, EPOCH - 1, null),
+                        b.terminator, b.identity, EPOCH - 1, null, b.evidence),
                 "null expectedFinalityComplete must fail closed");
         // A floorSource=1 bundle behaves identically.
         Bundle snap = bundle(true);
         snap.floor = withCheckpoint(snap.floor, CL, SLOT, EPOCH);
         assertThrows(SnapshotFloorVerifier.CorruptFloorException.class,
                 () -> SnapshotFloorVerifier.verify(snap.floor, snap.membership, snap.images,
-                        snap.anchor, snap.terminator, snap.identity, null, null));
+                        snap.anchor, snap.terminator, snap.identity, null, null, snap.evidence));
     }
 
     @Test
@@ -343,12 +425,165 @@ public class SnapshotFloorVerifierTest {
                     SnapshotConstants.expectedHeaderAnchorChainlength(cl, SLOTS), bytes(12));
             b.membership = new SnapshotRecords.FloorMembership(b.membership.floorStateRoot,
                     b.membership.floorCoverageDigest, cl, b.membership.modules);
-            assertThrows(SnapshotFloorVerifier.CorruptFloorException.class,
-                    () -> SnapshotFloorVerifier.verify(b.floor, b.membership, b.images, b.anchor,
-                            b.terminator, b.identity, epoch - 1L, true),
-                    "structural checkpoint mismatch must reject cl=" + cl + " slot=" + slot
-                            + " epoch=" + epoch);
+            verifyFails(b, epoch - 1L, true);
         }
+    }
+
+    // ------------------------------------------------------------------
+    // Finding 3: authenticated lookback evidence binds the floor, the
+    // floor_<C> terminator rows, the finality expectations and the logical
+    // checkpoint epoch to the state the membership images commit to.
+    // ------------------------------------------------------------------
+
+    @Test
+    void missingOrNullLookbackEvidenceIsRejected() {
+        Bundle b = bundle(true);
+        assertThrows(SnapshotFloorVerifier.CorruptFloorException.class,
+                () -> SnapshotFloorVerifier.verify(b.floor, b.membership, b.images, b.anchor,
+                        b.terminator, b.identity, EPOCH - 1, true, null),
+                "a floor without authenticated lookback evidence must fail closed");
+        assertThrows(SnapshotFloorVerifier.CorruptFloorException.class,
+                () -> SnapshotFloorVerifier.verify(b.floor, b.membership, b.images, b.anchor,
+                        b.terminator, b.identity, EPOCH - 1, true,
+                        new SnapshotFloorVerifier.LookbackEvidence(null, b.evidence.floorTerm(),
+                                b.evidence.checkpointEpoch())));
+        assertThrows(SnapshotFloorVerifier.CorruptFloorException.class,
+                () -> SnapshotFloorVerifier.verify(b.floor, b.membership, b.images, b.anchor,
+                        b.terminator, b.identity, EPOCH - 1, true,
+                        new SnapshotFloorVerifier.LookbackEvidence(b.evidence.finality(), null,
+                                b.evidence.checkpointEpoch())));
+        assertThrows(SnapshotFloorVerifier.CorruptFloorException.class,
+                () -> SnapshotFloorVerifier.verify(b.floor, b.membership, b.images, b.anchor,
+                        b.terminator, b.identity, EPOCH - 1, true,
+                        new SnapshotFloorVerifier.LookbackEvidence(b.evidence.finality(),
+                                b.evidence.floorTerm(), null)));
+    }
+
+    @Test
+    void tamperedTerminatorRowsAreRejected() {
+        // A valid row inside the R15 window that the authenticated
+        // lookback:floorterm leaf does not carry.
+        Bundle b = bundle(true);
+        SnapshotRecords.FloorTerminator.BeaconRow row =
+                new SnapshotRecords.FloorTerminator.BeaconRow(bytes(31), CL, EPOCH, true);
+        b.terminator = new SnapshotRecords.FloorTerminator(b.terminator.header, List.of(row),
+                List.of(), List.of(), b.terminator.digest);
+        assertThrows(SnapshotFloorVerifier.CorruptFloorException.class,
+                () -> SnapshotFloorVerifier.verify(b.floor, b.membership, b.images, b.anchor,
+                        b.terminator, b.identity, EPOCH - 1, true, b.evidence),
+                "terminator rows must equal the authenticated lookback:floorterm leaf");
+    }
+
+    @Test
+    void tamperedHeaderFinalityIsRejected() {
+        Bundle b = bundle(true);
+        b.terminator = new SnapshotRecords.FloorTerminator(
+                new SnapshotRecords.FloorTerminator.Header(bytes(3), CL, EPOCH, SLOT, EPOCH - 2,
+                        true),
+                List.of(), List.of(), List.of(), b.terminator.digest);
+        assertThrows(SnapshotFloorVerifier.CorruptFloorException.class,
+                () -> SnapshotFloorVerifier.verify(b.floor, b.membership, b.images, b.anchor,
+                        b.terminator, b.identity, EPOCH - 1, true, b.evidence),
+                "the H| finality line must agree with the authenticated lookback:finality");
+    }
+
+    @Test
+    void tamperedLookbackFinalityEvidenceIsRejected() {
+        Bundle b = bundle(true);
+        LookbackCodec.FinalityEntry original = b.evidence.finality();
+        // Same epoch and flag, different finalized-anchor hash.
+        byte[] otherHash = bytes(55);
+        b.evidence = new SnapshotFloorVerifier.LookbackEvidence(
+                new LookbackCodec.FinalityEntry(original.highestFinalizedEpoch, otherHash,
+                        original.finalityComplete),
+                b.evidence.floorTerm(), b.evidence.checkpointEpoch());
+        assertThrows(SnapshotFloorVerifier.CorruptFloorException.class,
+                () -> SnapshotFloorVerifier.verify(b.floor, b.membership, b.images, b.anchor,
+                        b.terminator, b.identity, EPOCH - 1, true, b.evidence),
+                "the lookback:finality leaf value hash must match the supplied entry");
+        // A finality entry that disagrees with the verified expectations.
+        Bundle c = bundle(true);
+        c.evidence = new SnapshotFloorVerifier.LookbackEvidence(
+                new LookbackCodec.FinalityEntry(EPOCH - 2, FINALITY_HASH, true),
+                c.evidence.floorTerm(), c.evidence.checkpointEpoch());
+        verifyFails(c, EPOCH - 1, true);
+    }
+
+    @Test
+    void tamperedLookbackFloortermLeafIsRejected() {
+        Bundle b = bundle(true);
+        LookbackCodec.FloorTermEntry original = b.evidence.floorTerm();
+        SnapshotRecords.FloorTerminator.BeaconRow row =
+                new SnapshotRecords.FloorTerminator.BeaconRow(bytes(31), CL, EPOCH, true);
+        b.evidence = new SnapshotFloorVerifier.LookbackEvidence(b.evidence.finality(),
+                new LookbackCodec.FloorTermEntry(List.of(row), original.confirmed,
+                        original.events),
+                b.evidence.checkpointEpoch());
+        // The terminator rows still restate the image, so the mismatch is the
+        // supplied floorterm entry against the authenticated leaf.
+        assertThrows(SnapshotFloorVerifier.CorruptFloorException.class,
+                () -> SnapshotFloorVerifier.verify(b.floor, b.membership, b.images, b.anchor,
+                        b.terminator, b.identity, EPOCH - 1, true, b.evidence),
+                "the lookback:floorterm leaf value hash must match the supplied entry");
+    }
+
+    @Test
+    void missingOrDuplicateLookbackLeavesAreRejected() {
+        // Missing lookback:finality leaf.
+        SnapshotFloorVerifier.LookbackEvidence evidence = evidence(EPOCH, CL, bytes(3));
+        Bundle missingFinality = build(true, SLOTS, CL, SLOT, EPOCH,
+                modules(5, lookbackLeaves(evidence, false, true, true)), evidence);
+        verifyFails(missingFinality, EPOCH - 1, true);
+        // Missing lookback:floorterm leaf.
+        Bundle missingFloorterm = build(true, SLOTS, CL, SLOT, EPOCH,
+                modules(5, lookbackLeaves(evidence, true, false, true)), evidence);
+        verifyFails(missingFloorterm, EPOCH - 1, true);
+        // Missing checkpoint-epoch lookback:ckpt leaf.
+        Bundle missingCkpt = build(true, SLOTS, CL, SLOT, EPOCH,
+                modules(5, lookbackLeaves(evidence, true, true, false)), evidence);
+        verifyFails(missingCkpt, EPOCH - 1, true);
+        // Duplicate lookback:finality leaf inside the authenticated image.
+        Bundle duplicate = bundle(true);
+        SnapshotRecords.FloorMembershipImage original = duplicate.images.get("lookback");
+        List<SnapshotRecords.FloorMembershipImage.ImageLeaf> leaves = new ArrayList<>(
+                original.leaves);
+        SnapshotRecords.FloorMembershipImage.ImageLeaf finalityLeaf = null;
+        for (SnapshotRecords.FloorMembershipImage.ImageLeaf leaf : original.leaves) {
+            if (Arrays.equals(leaf.keyMaterial, StateTree.keyMaterial(
+                    LookbackCodec.DOMAIN_FINALITY, new byte[0]))) {
+                finalityLeaf = leaf;
+            }
+        }
+        leaves.add(finalityLeaf);
+        duplicate.images.put("lookback", new SnapshotRecords.FloorMembershipImage(
+                original.moduleRoot, leaves.size(), leaves));
+        verifyFails(duplicate, EPOCH - 1, true);
+    }
+
+    @Test
+    void oneEpochForwardClaimRequiresAuthenticatedLookbackBinding() {
+        // chainlength 20003 sits between epoch 2500's boundary (20000) and epoch
+        // 2501's boundary (20008); the one-epoch-forward claim needs the
+        // authenticated lookback:ckpt entry to bind the checkpoint to it.
+        long cl = EPOCH * SLOTS + 3L;
+        long epoch = EPOCH + 1L;
+        SnapshotFloorVerifier.LookbackEvidence bound = evidence(epoch, cl, bytes(3));
+        Bundle valid = build(true, SLOTS, cl, SLOT, epoch, modules(5, lookbackLeaves(bound)),
+                bound);
+        // Structural missed-slot claim is accepted only with the binding.
+        verifyOk(valid, epoch - 1, true);
+
+        // Same claim, but the authenticated ckpt entry binds another block.
+        SnapshotFloorVerifier.LookbackEvidence wrongHash = evidence(epoch, cl, bytes(44));
+        Bundle wrong = build(true, SLOTS, cl, SLOT, epoch,
+                modules(5, lookbackLeaves(wrongHash)), wrongHash);
+        verifyFails(wrong, epoch - 1, true);
+
+        // Same claim, but the authenticated ckpt entry carries the derived epoch.
+        SnapshotFloorVerifier.LookbackEvidence derived = evidence(EPOCH, cl, bytes(3));
+        Bundle wrongEpoch = build(true, SLOTS, cl, SLOT, epoch,
+                modules(5, lookbackLeaves(derived)), derived);
+        verifyFails(wrongEpoch, epoch - 1, true);
     }
 
     private static SnapshotRecords.SnapshotFloor withCheckpoint(

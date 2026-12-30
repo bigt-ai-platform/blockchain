@@ -65,6 +65,10 @@ public class SnapshotFloorAssemblerTest {
         for (int i = 0; i < 3; i++) {
             lookback.add(leaf("lookback:ckpt", i));
         }
+        // Authenticated finality singleton and the checkpoint-epoch ckpt entry
+        // that binds the floor checkpoint (h(4), CL) to its logical epoch.
+        lookback.add(new LookbackCodec.FinalityEntry(EPOCH - 1, h(7), true).toLeaf());
+        lookback.add(new LookbackCodec.CkptEntry(EPOCH, h(4), CL, true, false).toLeaf());
         lookback.add(new LookbackCodec.FloorTermEntry(
                 List.of(new SnapshotRecords.FloorTerminator.BeaconRow(h(4), CL, EPOCH, true)),
                 List.of(new SnapshotRecords.FloorTerminator.ConfirmedRow(h(9), CL, h(4))),
@@ -124,7 +128,8 @@ public class SnapshotFloorAssemblerTest {
         }
         // Bundle verifies again and is accepted by the coordinator completion shape.
         SnapshotFloorVerifier.verify(bundle.floor(), bundle.membership(), bundle.membershipImages(),
-                bundle.anchor(), bundle.terminator(), bundle.identity(), EPOCH - 1, true);
+                bundle.anchor(), bundle.terminator(), bundle.identity(), EPOCH - 1, true,
+                bundle.lookbackEvidence());
         assertNotNull(bundle.completion());
         assertEquals(bundle.floor(), bundle.completion().floor());
     }
@@ -166,7 +171,8 @@ public class SnapshotFloorAssemblerTest {
                 empty.chunkManifestRoot);
         assertEquals(0, bundle.membershipImages().get("orders").leaves.size());
         SnapshotFloorVerifier.verify(bundle.floor(), bundle.membership(), bundle.membershipImages(),
-                bundle.anchor(), bundle.terminator(), bundle.identity(), EPOCH - 1, true);
+                bundle.anchor(), bundle.terminator(), bundle.identity(), EPOCH - 1, true,
+                bundle.lookbackEvidence());
     }
 
     @Test

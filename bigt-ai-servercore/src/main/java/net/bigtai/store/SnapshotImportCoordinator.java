@@ -6,14 +6,18 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import net.bigtai.exception.BlockStoreException;
+import net.bigtai.state.CoverageEntries;
+import net.bigtai.state.CoverageEntry;
 import net.bigtai.state.SnapshotConstants;
 import net.bigtai.state.SnapshotFloorVerifier;
 import net.bigtai.state.SnapshotRecords;
@@ -26,6 +30,7 @@ import net.bigtai.state.SnapshotRecords.ImportJournal.StoreEntry;
 import net.bigtai.state.SnapshotRecords.SnapshotFloor;
 import net.bigtai.state.SnapshotRecords.StagedRow;
 import net.bigtai.state.StateCodec;
+import net.bigtai.state.StateTree;
 
 /**
  * Cross-store snapshot import coordinator implementing the R24/A.10
@@ -75,15 +80,35 @@ public final class SnapshotImportCoordinator {
         Completion resolve(ImportJournal committedJournal) throws BlockStoreException;
     }
 
-    /** The atomic completion transaction's payload (A.10 step 5). */
+    /**
+     * The atomic completion transaction's payload (A.10 step 5).
+     *
+     * <p>{@code lookbackEvidence} carries the decoded authenticated
+     * {@code lookback:finality}, {@code lookback:floorterm} and checkpoint-epoch
+     * {@code lookback:ckpt} entries the floor verifier binds to the membership
+     * images. It is required for every completion that verifies a bundle; the
+     * 8-argument constructor exists only for completion writes that are already
+     * covered by verified evidence elsewhere (e.g. Kafka offset markers).</p>
+     */
     public record Completion(SnapshotFloor floor, FloorMembership membership,
             Map<String, FloorMembershipImage> membershipImages, HeaderChainAnchor headerChainAnchor,
             FloorTerminator floorTerminator, Long expectedHighestFinalizedEpoch,
-            Boolean expectedFinalityComplete, ImportJournal activeJournal) {
+            Boolean expectedFinalityComplete, ImportJournal activeJournal,
+            SnapshotFloorVerifier.LookbackEvidence lookbackEvidence) {
         public Completion {
             membershipImages = membershipImages == null
                     ? Map.of()
                     : Collections.unmodifiableMap(new LinkedHashMap<>(membershipImages));
+        }
+
+        /** Completion without lookback evidence (cannot pass bundle verification). */
+        public Completion(SnapshotFloor floor, FloorMembership membership,
+                Map<String, FloorMembershipImage> membershipImages,
+                HeaderChainAnchor headerChainAnchor, FloorTerminator floorTerminator,
+                Long expectedHighestFinalizedEpoch, Boolean expectedFinalityComplete,
+                ImportJournal activeJournal) {
+            this(floor, membership, membershipImages, headerChainAnchor, floorTerminator,
+                    expectedHighestFinalizedEpoch, expectedFinalityComplete, activeJournal, null);
         }
     }
 
@@ -97,7 +122,8 @@ public final class SnapshotImportCoordinator {
             FloorMembership membership, Map<String, FloorMembershipImage> membershipImages,
             HeaderChainAnchor headerChainAnchor, FloorTerminator floorTerminator,
             long expectedHighestFinalizedEpoch, boolean expectedFinalityComplete,
-            Map<String, List<StagedRow>> stagedRowsByStore) {
+            Map<String, List<StagedRow>> stagedRowsByStore,
+            SnapshotFloorVerifier.LookbackEvidence lookbackEvidence) {
         public ImportRequest {
             membershipImages = membershipImages == null
                     ? Map.of()
@@ -105,6 +131,21 @@ public final class SnapshotImportCoordinator {
             stagedRowsByStore = stagedRowsByStore == null
                     ? Map.of()
                     : Collections.unmodifiableMap(new LinkedHashMap<>(stagedRowsByStore));
+        }
+
+        /** Request without lookback evidence (fails bundle verification). */
+        public ImportRequest(byte[] snapshotId, byte[] snapshotCommitment,
+                long checkpointChainlength, long checkpointSlot, long checkpointEpoch,
+                byte[] stateRoot, byte[] stateCoverageDigest, SnapshotFloor floor,
+                FloorMembership membership, Map<String, FloorMembershipImage> membershipImages,
+                HeaderChainAnchor headerChainAnchor, FloorTerminator floorTerminator,
+                long expectedHighestFinalizedEpoch, boolean expectedFinalityComplete,
+                Map<String, List<StagedRow>> stagedRowsByStore) {
+            this(snapshotId, snapshotCommitment, checkpointChainlength, checkpointSlot,
+                    checkpointEpoch, stateRoot, stateCoverageDigest, floor, membership,
+                    membershipImages, headerChainAnchor, floorTerminator,
+                    expectedHighestFinalizedEpoch, expectedFinalityComplete, stagedRowsByStore,
+                    null);
         }
     }
 
@@ -253,7 +294,13 @@ public final class SnapshotImportCoordinator {
         validateCompletionBundle(new Completion(floor, request.membership(),
                 request.membershipImages(), request.headerChainAnchor(),
                 request.floorTerminator(), request.expectedHighestFinalizedEpoch(),
-                request.expectedFinalityComplete(), null), expectedSlotsPerEpoch);
+                request.expectedFinalityComplete(), null, request.lookbackEvidence()),
+                expectedSlotsPerEpoch);
+        // R24/A.10: the staged rows must be exactly the state the authenticated
+        // floor membership images commit to (no missing, extra, unknown-domain
+        // or value-tampered row), and no unowned store key may be supplied.
+        validateStagedStoreNames(request);
+        validateStagedRowsMatchMembership(request);
         // Recovery on this coordinator (crash between PREPARED/COMMITTED and
         // completion) must validate the same chain parameters the import was
         // accepted under, even when the coordinator was built with defaults.
@@ -293,6 +340,18 @@ public final class SnapshotImportCoordinator {
             List<StoreEntry> entries = new ArrayList<>(stores.size());
             for (SnapshotImportStore store : stores) {
                 List<StagedRow> staged = store.readStaged(snapshotId);
+                List<StagedRow> requested = request.stagedRowsByStore()
+                        .getOrDefault(store.storeName(), List.of());
+                // The durable staging must be exactly what this request asked to
+                // stage: a store that dropped, reordered or rewrote rows would
+                // otherwise commit a journal entry describing different data
+                // than the membership images.
+                if (staged.size() != requested.size()
+                        || !Arrays.equals(SnapshotRecords.stagedHash(staged),
+                                SnapshotRecords.stagedHash(requested))) {
+                    throw new BlockStoreException("store " + store.storeName()
+                            + " staged rows do not match the import request");
+                }
                 entries.add(new StoreEntry(store.storeName(), staged.size(),
                         SnapshotRecords.stagedHash(staged)));
             }
@@ -305,7 +364,8 @@ public final class SnapshotImportCoordinator {
             Completion completion = new Completion(floor, request.membership(),
                     request.membershipImages(), request.headerChainAnchor(),
                     request.floorTerminator(), request.expectedHighestFinalizedEpoch(),
-                    request.expectedFinalityComplete(), activeJournal);
+                    request.expectedFinalityComplete(), activeJournal,
+                    request.lookbackEvidence());
             pendingCompletion = completion;
 
             coreJournal.saveJournal(prepared);
@@ -374,6 +434,13 @@ public final class SnapshotImportCoordinator {
                         : resolveCompletion(journal);
                 validateCompletionMatchesJournal(completion, journal);
                 validateCompletionBundle(completion, slotsPerEpoch);
+                // R17/R24: floor monotonicity is validated BEFORE any staging
+                // discard, store swap or marker write. A refused roll-forward
+                // must leave every live store, marker, journal and the existing
+                // floor exactly as they were.
+                SnapfloorCoreJournal.validateFloorMonotonic(coreJournal.loadFloor(),
+                        completion.floor());
+                verifyStagedRowsMatchJournal(journal);
                 for (SnapshotImportStore store : stores) {
                     store.discardOrphanStaging(journal.snapshotId);
                 }
@@ -502,22 +569,37 @@ public final class SnapshotImportCoordinator {
     }
 
     private void cleanupPreCommitted(byte[] snapshotId, Throwable primary) {
-        for (SnapshotImportStore store : stores) {
-            try {
-                store.discardStaging(snapshotId);
-            } catch (Exception e) {
-                primary.addSuppressed(e);
-            }
-        }
+        boolean committedJournal = false;
+        boolean journalUnknown = false;
         try {
             ImportJournal journal = coreJournal.loadJournal();
-            if (journal != null && journal.phase == ImportJournal.PHASE_PREPARED) {
+            if (journal == null) {
+                // No journal: staging is orphan and the live store is untouched.
+            } else if (journal.phase == ImportJournal.PHASE_PREPARED) {
                 coreJournal.clearJournal();
+            } else if (journal.phase == ImportJournal.PHASE_COMMITTED) {
+                // The failed journal write actually became COMMITTED (an
+                // ambiguous failure). Recovery must still be able to roll the
+                // import forward, so neither the staging nor this coordinator's
+                // verified completion may be discarded.
+                committedJournal = true;
+            } else {
+                journalUnknown = true;
             }
         } catch (Exception e) {
             primary.addSuppressed(e);
+            journalUnknown = true;
         }
-        pendingCompletion = null;
+        if (!committedJournal && !journalUnknown) {
+            for (SnapshotImportStore store : stores) {
+                try {
+                    store.discardStaging(snapshotId);
+                } catch (Exception e) {
+                    primary.addSuppressed(e);
+                }
+            }
+            pendingCompletion = null;
+        }
     }
 
     private ImportJournal journal(int phase, ImportRequest request, List<StoreEntry> entries) {
@@ -583,7 +665,7 @@ public final class SnapshotImportCoordinator {
                             (int) floor.ruleVersion, floor.parametersDigest, floor.chainId,
                             floor.eraId, floor.genesisHash, slotsPerEpoch),
                     completion.expectedHighestFinalizedEpoch(),
-                    completion.expectedFinalityComplete());
+                    completion.expectedFinalityComplete(), completion.lookbackEvidence());
         } catch (RuntimeException e) {
             throw new BlockStoreException("invalid snapshot floor completion bundle: "
                     + e.getMessage(), e);
@@ -665,6 +747,149 @@ public final class SnapshotImportCoordinator {
         }
         if (snapshotId == null || snapshotId.length != 32) {
             throw new BlockStoreException("snapshotId must be 32 bytes");
+        }
+    }
+
+    /** Coverage domain -> owning module, for one staged-row-to-image check. */
+    private static final Map<String, String> DOMAIN_MODULE = domainModuleMap();
+
+    private static Map<String, String> domainModuleMap() {
+        Map<String, String> out = new HashMap<>();
+        for (CoverageEntry entry : CoverageEntries.allEntries()) {
+            String previous = out.put(entry.domainTag(), entry.module());
+            if (previous != null && !previous.equals(entry.module())) {
+                throw new IllegalStateException("ambiguous snapshot coverage domain "
+                        + entry.domainTag() + ": " + previous + " and " + entry.module());
+            }
+        }
+        return Map.copyOf(out);
+    }
+
+    /** Rejects staged rows for a store key this coordinator does not own. */
+    private void validateStagedStoreNames(ImportRequest request) throws BlockStoreException {
+        Set<String> names = new HashSet<>();
+        for (SnapshotImportStore store : stores) {
+            names.add(store.storeName());
+        }
+        for (String key : request.stagedRowsByStore().keySet()) {
+            if (!names.contains(key)) {
+                throw new BlockStoreException("import request supplies staged rows for an "
+                        + "unknown store " + key);
+            }
+        }
+    }
+
+    /**
+     * R24/A.10: the union of the staged rows must be exactly the membership
+     * images the floor's {@code stateRoot} commits to. Every row is mapped from
+     * its coverage domain to the owning module, and its
+     * {@code (keyMaterial, valueHash)} must match one image leaf exactly; every
+     * image leaf must be staged once. Anything else (unknown domain, tampered
+     * value, missing row, extra row, duplicate row) is refused before staging.
+     */
+    private static void validateStagedRowsMatchMembership(ImportRequest request)
+            throws BlockStoreException {
+        Map<String, Map<String, byte[]>> imageLeaves = new HashMap<>();
+        long totalImageLeaves = 0L;
+        for (Map.Entry<String, FloorMembershipImage> e : request.membershipImages().entrySet()) {
+            FloorMembershipImage image = e.getValue();
+            if (image == null || image.leaves == null) {
+                throw new BlockStoreException("missing floor membership image for module "
+                        + e.getKey());
+            }
+            Map<String, byte[]> leaves = new HashMap<>();
+            for (FloorMembershipImage.ImageLeaf leaf : image.leaves) {
+                if (leaf == null || leaf.keyMaterial == null || leaf.valueHash == null) {
+                    throw new BlockStoreException("malformed floor membership leaf for module "
+                            + e.getKey());
+                }
+                if (leaves.put(hex(leaf.keyMaterial), leaf.valueHash) != null) {
+                    throw new BlockStoreException("duplicate floor membership leaf in module "
+                            + e.getKey());
+                }
+            }
+            imageLeaves.put(e.getKey(), leaves);
+            totalImageLeaves += leaves.size();
+        }
+        Set<String> matched = new HashSet<>();
+        for (Map.Entry<String, List<StagedRow>> e : request.stagedRowsByStore().entrySet()) {
+            for (StagedRow row : e.getValue()) {
+                if (row == null) {
+                    throw new BlockStoreException("null staged row in store " + e.getKey());
+                }
+                String module = DOMAIN_MODULE.get(row.domain);
+                if (module == null) {
+                    throw new BlockStoreException("staged row domain " + row.domain
+                            + " is not a snapshot coverage domain");
+                }
+                Map<String, byte[]> leaves = imageLeaves.get(module);
+                if (leaves == null) {
+                    throw new BlockStoreException("staged row domain " + row.domain
+                            + " belongs to module " + module
+                            + " which has no floor membership image");
+                }
+                byte[] keyMaterial = StateTree.keyMaterial(row.domain, row.leafKey);
+                String keyHex = hex(keyMaterial);
+                byte[] expectedValueHash = leaves.get(keyHex);
+                if (expectedValueHash == null) {
+                    throw new BlockStoreException("staged row " + row.domain + "/"
+                            + hex(row.leafKey) + " is not in the floor membership image for "
+                            + "module " + module);
+                }
+                if (!Arrays.equals(expectedValueHash, StateTree.valueHash(row.leafValue))) {
+                    throw new BlockStoreException("staged row " + row.domain + "/"
+                            + hex(row.leafKey) + " value does not match the floor membership "
+                            + "image for module " + module);
+                }
+                if (!matched.add(module + "\u0000" + keyHex)) {
+                    throw new BlockStoreException("duplicate staged row " + row.domain + "/"
+                            + hex(row.leafKey) + " for module " + module);
+                }
+            }
+        }
+        if (matched.size() != totalImageLeaves) {
+            throw new BlockStoreException("staged rows cover " + matched.size()
+                    + " floor membership leaves but the images require " + totalImageLeaves);
+        }
+    }
+
+    /**
+     * R24/A.10 crash matrix: before any store swap in a {@code COMMITTED}
+     * roll-forward, every store's durable staging rows must re-hash to the
+     * {@code stagedRowCount}/{@code stagedHash} recorded in the committed
+     * journal, and the journal may only name this coordinator's stores.
+     */
+    private void verifyStagedRowsMatchJournal(ImportJournal journal) throws BlockStoreException {
+        Map<String, StoreEntry> entries = new HashMap<>();
+        for (StoreEntry entry : journal.stores) {
+            if (entry == null) {
+                throw new BlockStoreException("COMMITTED journal has a null store entry");
+            }
+            if (entries.put(entry.storeName, entry) != null) {
+                throw new BlockStoreException("COMMITTED journal has duplicate store entry "
+                        + entry.storeName);
+            }
+        }
+        Set<String> names = new HashSet<>();
+        for (SnapshotImportStore store : stores) {
+            names.add(store.storeName());
+            StoreEntry entry = entries.get(store.storeName());
+            if (entry == null) {
+                throw new BlockStoreException("COMMITTED journal has no staged entry for store "
+                        + store.storeName());
+            }
+            List<StagedRow> staged = store.readStaged(journal.snapshotId);
+            if (staged == null || staged.size() != entry.stagedRowCount
+                    || !Arrays.equals(SnapshotRecords.stagedHash(staged), entry.stagedHash)) {
+                throw new BlockStoreException("staged rows for store " + store.storeName()
+                        + " do not match the COMMITTED journal entry");
+            }
+        }
+        for (String name : entries.keySet()) {
+            if (!names.contains(name)) {
+                throw new BlockStoreException("COMMITTED journal names an unknown store "
+                        + name);
+            }
         }
     }
 

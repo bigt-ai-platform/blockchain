@@ -43,6 +43,7 @@ import net.bigtai.core.UtilGeneseBlock;
 import net.bigtai.core.Utils;
 import net.bigtai.params.NetworkParameters;
 import net.bigtai.params.TestParams;
+import net.bigtai.server.data.TransientCheckException;
 import net.bigtai.server.service.AncestryFold;
 import net.bigtai.server.service.BranchFactTestSupport;
 import net.bigtai.server.service.CasperService;
@@ -59,6 +60,7 @@ import net.bigtai.state.SnapshotRecords.FloorMembership;
 import net.bigtai.state.SnapshotRecords.FloorMembershipImage;
 import net.bigtai.state.SnapshotRecords.FloorTerminator;
 import net.bigtai.state.SnapshotRecords.SnapshotFloor;
+import net.bigtai.state.SnapshotSelector;
 import net.bigtai.state.StateRows;
 import net.bigtai.state.StateTree;
 import net.bigtai.store.SnapshotStateRowSource.Row;
@@ -4994,4 +4996,70 @@ class SnapshotStateCollectorCanonicalTest {
             }
         }
     }
+
+    // ---------------------------------------------------------------
+    // Finding 1: the canonical logical checkpoint epoch is verified
+    // against a real reward-ancestry witness, never a vacuous
+    // self-comparison against the checkpoint itself.
+    // ---------------------------------------------------------------
+
+    @Test
+    void missedSlotLogicalEpochRequiresACanonicalWitness() throws Exception {
+        Fixture f = new Fixture();
+        // 8 slots per epoch, so epoch 3's chainlength boundary is 24. This
+        // reward chain skips it (22 -> 23 -> 25): beacon 23 is the first
+        // beacon at/below the boundary, i.e. the canonical boundary of
+        // logical epoch 3, while chainlength/8 is only 2.
+        Block b16 = f.beacon(f.genesis, f.genesis, 16L, 128L, List.of());
+        f.recordConfirmed(b16, List.of());
+        Block b22 = f.beacon(b16, b16, 22L, 176L, List.of());
+        f.recordConfirmed(b22, List.of());
+        Block b23 = f.beacon(b22, b22, 23L, 184L, List.of());
+        f.recordConfirmed(b23, List.of());
+        Block witnessTip = f.beacon(b23, b23, 25L, 200L, List.of());
+        f.recordConfirmed(witnessTip, List.of());
+        SnapshotSelector.Witness witness = new SnapshotSelector.Witness(
+                witnessTip.getHash().getBytes(), 25L);
+
+        // No witness: the missed-slot claim is refused. The old tautological
+        // boundary check compared the checkpoint with itself and accepted it.
+        assertThrows(TransientCheckException.class,
+                () -> collector(f, List.of()).collect(b23.getHash(), 3L),
+                "a missed-slot logical epoch without a witness must be refused");
+        // A witness that does not cross the epoch boundary proves nothing.
+        assertThrows(TransientCheckException.class,
+                () -> collector(f, List.of()).collect(b23.getHash(), 3L,
+                        new SnapshotSelector.Witness(b23.getHash().getBytes(), 23L)));
+        // A witness whose canonical boundary is another block refuses the claim.
+        assertThrows(TransientCheckException.class,
+                () -> collector(f, List.of()).collect(b22.getHash(), 3L, witness),
+                "block 22 is not the canonical boundary the witness walks to");
+        // The derived epoch of a mid-epoch chainlength is accepted without a
+        // witness: it asserts no boundary above the checkpoint, and the epoch
+        // boundary is the ancestor at chainlength 16.
+        SnapshotStateCollector.Result midEpoch = collector(f, List.of())
+                .collect(b22.getHash(), 2L);
+        assertEquals(2L, midEpoch.checkpoint().epoch());
+        // An exact epoch-2 boundary (chainlength 16) may not claim epoch 3.
+        assertThrows(TransientCheckException.class,
+                () -> collector(f, List.of()).collect(b16.getHash(), 3L),
+                "chainlength 16 is an exact epoch-2 boundary, not a missed epoch-3 one");
+        // A claim more than one epoch above the derived epoch is refused even
+        // with a witness.
+        assertThrows(TransientCheckException.class,
+                () -> collector(f, List.of()).collect(b22.getHash(), 4L, witness));
+
+        // The checkpoint the witness proves is accepted with logical epoch 3.
+        SnapshotStateCollector.Result accepted = collector(f, List.of())
+                .collect(b23.getHash(), 3L, witness);
+        assertEquals(3L, accepted.checkpoint().epoch(),
+                "the floor H| epoch must carry the canonical logical epoch");
+        assertEquals(23L, accepted.checkpoint().chainlength());
+
+        // The exact chainlength boundary still works without any witness.
+        SnapshotStateCollector.Result exact = collector(f, List.of())
+                .collect(b16.getHash(), 2L);
+        assertEquals(2L, exact.checkpoint().epoch());
+    }
+
 }

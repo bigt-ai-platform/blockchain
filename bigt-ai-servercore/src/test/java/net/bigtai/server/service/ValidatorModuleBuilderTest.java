@@ -2,6 +2,7 @@ package net.bigtai.server.service;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -182,6 +183,56 @@ class ValidatorModuleBuilderTest {
                 store.proxy(), params, checkpoint, 16L));
     }
 
+    // ------------------------------------------------------------------
+    // Finding 2: the validator module must seat the canonical logical
+    // checkpoint epoch, not the chainlength-derived epoch.
+    // ------------------------------------------------------------------
+
+    @Test
+    void missedSlotLogicalEpochSeatsValidatorsForTheLogicalEpoch() throws Exception {
+        NetworkParameters params = params(8);
+        Sha256Hash checkpoint = Sha256Hash.of("checkpoint-missed-slot".getBytes());
+        // chainlength 23 derives epoch 2, but a missed-slot boundary makes the
+        // canonical logical checkpoint epoch 3. The two epochs have different
+        // seated sets.
+        FakeActiveStore store = new FakeActiveStore(params, List.of());
+        store.activeByEpoch = Map.of(
+                2L, List.of(record(1, 1_000_000L)),
+                3L, List.of(record(1, 1_000_000L), record(2, 2_000_000L)));
+
+        ValidatorModuleBuilder.Result logical = ValidatorModuleBuilder.build(store.proxy(),
+                params, checkpoint, 23L, 3L);
+        ValidatorModuleBuilder.Result derived = ValidatorModuleBuilder.build(store.proxy(),
+                params, checkpoint, 23L);
+
+        assertEquals(3L, store.ancestryReads.get(0).epoch,
+                "the logical epoch must drive the seated active set");
+        assertEquals(2L, store.ancestryReads.get(1).epoch,
+                "the historical overload still derives chainlength / slotsPerEpoch");
+        assertEquals(2, logical.entries().size());
+        assertEquals(1, derived.entries().size());
+        assertTrue(logical.diagnostics().stream().anyMatch(d -> d.contains("chainEpoch=3")),
+                logical.diagnostics().toString());
+        assertFalse(Arrays.equals(logical.validatorRoot(), derived.validatorRoot()),
+                "the missed-slot snapshot validator entries must differ from the derived set");
+
+        List<StakeRecord> seated = SlotService.seatValidatorsForEpoch(3L, checkpoint,
+                store.proxy(), 8L);
+        assertArrayEquals(ValidatorModuleBuilder.fromStakeRecords(seated).validatorRoot(),
+                logical.validatorRoot(),
+                "validator entries must equal seatValidatorsForEpoch(logicalEpoch, ...)");
+
+        // A logical epoch beyond derived + 1 is refused.
+        assertThrows(MalformedEncodingException.class, () -> ValidatorModuleBuilder.build(
+                store.proxy(), params, checkpoint, 23L, 4L));
+        // An exact chainlength boundary claiming derived + 1 is refused.
+        assertThrows(MalformedEncodingException.class, () -> ValidatorModuleBuilder.build(
+                store.proxy(), params, checkpoint, 16L, 3L));
+        // A lower logical epoch is refused.
+        assertThrows(MalformedEncodingException.class, () -> ValidatorModuleBuilder.build(
+                store.proxy(), params, checkpoint, 23L, 1L));
+    }
+
     private record ActiveRead(long epoch, Sha256Hash anchor) {
     }
 
@@ -190,6 +241,12 @@ class ValidatorModuleBuilderTest {
         final List<StakeRecord> active;
         final List<ActiveRead> ancestryReads = new ArrayList<>();
         boolean failOnActiveRead;
+        Map<Long, List<StakeRecord>> activeByEpoch = Map.of();
+
+        List<StakeRecord> activeAt(long epoch) {
+            List<StakeRecord> byEpoch = activeByEpoch.get(epoch);
+            return byEpoch != null ? byEpoch : active;
+        }
 
         FakeActiveStore(NetworkParameters params, List<StakeRecord> active) {
             this.params = params;
@@ -212,13 +269,13 @@ class ValidatorModuleBuilderTest {
                         throw new BlockStoreException("stake table unavailable");
                     }
                     ancestryReads.add(new ActiveRead((Long) args[0], (Sha256Hash) args[1]));
-                    return new ArrayList<>(active);
+                    return new ArrayList<>(activeAt((Long) args[0]));
                 case "getActiveStakeDepositsOnAncestryAtPosition":
                     if (failOnActiveRead) {
                         throw new BlockStoreException("stake table unavailable");
                     }
                     ancestryReads.add(new ActiveRead((Long) args[0], (Sha256Hash) args[1]));
-                    return new ArrayList<>(active);
+                    return new ArrayList<>(activeAt((Long) args[0]));
                 case "isBlockPruned":
                     return false;
                 case "getBlockSlot":

@@ -242,33 +242,38 @@ class SnapshotCommitmentDbTest {
      * the exact L1 store DDL (contract/EVM/order/security/userdata/staking).
      */
     @Test
-    void missedSlotBoundaryCarriesCanonicalLogicalEpoch() throws Exception {
-        // Block 23 is the first block at/below the epoch-3 boundary (24) on
-        // this ancestry (the boundary slot at chainlength 24 is missed), so
-        // the finalized anchor epoch is 3 while chainlength/SLOTS is 2.
+    void missedSlotLogicalEpochClaimIsRefusedWithoutAWitness() throws Exception {
+        // Block 23 sits below the epoch-3 chainlength boundary (24), but this
+        // chain reaches chainlength 24, so block 23 is not that boundary. An
+        // unproven one-epoch-forward claim must defer instead of being
+        // accepted on a vacuous self-comparison.
         Block checkpoint = beads.get(23L);
-        long logicalEpoch = 3L;
         byte[] genesisHash = genesis.getHash().getBytes();
-        SnapshotComputation.Result result = SnapshotComputation.compute(storeA, params,
-                checkpoint.getHash(), 0L, genesisHash, SnapshotFloor.FLOOR_SOURCE_LOCAL,
-                logicalEpoch);
-        SnapshotFloor floor = result.floorBundle().floor();
-        assertEquals(logicalEpoch, floor.checkpointEpoch,
-                "floor H| epoch must carry the canonical logical checkpoint epoch");
-        assertEquals(logicalEpoch, result.floorBundle().terminator().header.epoch);
-        assertTrue(logicalEpoch != checkpoint.getHeight() / SLOTS,
-                "fixture must exercise a missed-slot boundary where chainlength/SLOTS differs");
-        assertTrue(result.highestFinalizedEpoch() <= floor.checkpointEpoch - 1L,
-                "highestFinalizedEpoch must be strictly below the checkpoint epoch");
+        assertThrows(TransientCheckException.class, () -> SnapshotComputation.compute(storeA,
+                params, checkpoint.getHash(), 0L, genesisHash,
+                SnapshotFloor.FLOOR_SOURCE_LOCAL, 3L));
+        assertThrows(TransientCheckException.class,
+                () -> SnapshotCommitmentService.computePostgreSqlSnapshotCommitment(storeA,
+                        params, checkpoint.getHash(), 23L, 23L, 3L));
 
-        byte[] provider = SnapshotCommitmentService.computePostgreSqlSnapshotCommitment(storeA,
-                params, checkpoint.getHash(), 23L, 23L, logicalEpoch);
-        assertArrayEquals(result.body().body().snapshotCommitment(), provider,
+        // The exact chainlength boundary (block 16, epoch 2) still computes with
+        // the canonical epoch and verifies against its authenticated lookback
+        // evidence.
+        Block exact = beads.get(16L);
+        SnapshotComputation.Result result = SnapshotComputation.compute(storeA, params,
+                exact.getHash(), 0L, genesisHash, SnapshotFloor.FLOOR_SOURCE_LOCAL, 2L);
+        SnapshotFloor floor = result.floorBundle().floor();
+        assertEquals(2L, floor.checkpointEpoch);
+        assertEquals(2L, result.floorBundle().terminator().header.epoch);
+        assertArrayEquals(result.body().body().snapshotCommitment(),
+                SnapshotCommitmentService.computePostgreSqlSnapshotCommitment(storeA, params,
+                        exact.getHash(), 16L, 16L, 2L),
                 "provider must use the same canonical logical epoch");
         SnapshotFloorVerifier.verify(floor, result.floorBundle().membership(),
                 result.floorBundle().membershipImages(), result.floorBundle().anchor(),
                 result.floorBundle().terminator(), result.floorBundle().identity(),
-                result.highestFinalizedEpoch(), result.finalityComplete());
+                result.highestFinalizedEpoch(), result.finalityComplete(),
+                result.floorBundle().lookbackEvidence());
     }
 
     @Test

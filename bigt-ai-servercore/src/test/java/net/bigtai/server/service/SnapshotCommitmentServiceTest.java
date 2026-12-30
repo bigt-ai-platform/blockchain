@@ -2,6 +2,7 @@ package net.bigtai.server.service;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -79,7 +80,7 @@ class SnapshotCommitmentServiceTest {
     @Test
     void unconfiguredChainReturnsZeroWithoutTouchingSelectorOrProvider() {
         SnapshotCommitmentService service = new SnapshotCommitmentService(
-                (store, params, cp, cl, slot, epoch) -> {
+                (store, params, cp, cl, slot, epoch, witness) -> {
                     throw new AssertionError("provider must not run on an unconfigured chain");
                 },
                 (store, params, bh, cl, slot, parent) -> {
@@ -98,7 +99,7 @@ class SnapshotCommitmentServiceTest {
         byte[] expected = commitment(4);
         AtomicInteger calls = new AtomicInteger();
         SnapshotCommitmentService service = new SnapshotCommitmentService(
-                (store, params, cp, cl, slot, epoch) -> {
+                (store, params, cp, cl, slot, epoch, witness) -> {
                     calls.incrementAndGet();
                     assertArrayEquals(cpHash, cp.getBytes());
                     assertEquals(2 * SLOTS, cl);
@@ -123,7 +124,7 @@ class SnapshotCommitmentServiceTest {
     void nonBoundaryAndPreFirstFinalityAreZero() throws Exception {
         AtomicInteger providerCalls = new AtomicInteger();
         SnapshotCommitmentService nonBoundary = new SnapshotCommitmentService(
-                (store, params, cp, cl, slot, epoch) -> {
+                (store, params, cp, cl, slot, epoch, witness) -> {
                     providerCalls.incrementAndGet();
                     return commitment(9);
                 },
@@ -137,7 +138,7 @@ class SnapshotCommitmentServiceTest {
         assertEquals(0, providerCalls.get());
 
         SnapshotCommitmentService preFinality = new SnapshotCommitmentService(
-                (s, params, cp, cl, slot, epoch) -> {
+                (s, params, cp, cl, slot, epoch, witness) -> {
                     providerCalls.incrementAndGet();
                     return commitment(9);
                 },
@@ -152,7 +153,7 @@ class SnapshotCommitmentServiceTest {
     void candidateSelectorDefersOnMissingRetainedAndValidatedSlot() throws Exception {
         AtomicInteger providerCalls = new AtomicInteger();
         SnapshotCommitmentService service = new SnapshotCommitmentService(
-                (store, params, cp, cl, slot, epoch) -> {
+                (store, params, cp, cl, slot, epoch, witness) -> {
                     providerCalls.incrementAndGet();
                     return commitment(1);
                 },
@@ -172,7 +173,7 @@ class SnapshotCommitmentServiceTest {
     void candidateSelectorPassesStrictlyBelowExclusiveEpochIncludingExactBoundary() throws Exception {
         AtomicLong seenMaxEpoch = new AtomicLong(-1);
         SnapshotCommitmentService service = new SnapshotCommitmentService(
-                (store, params, cp, cl, slot, epoch) -> commitment(7),
+                (store, params, cp, cl, slot, epoch, witness) -> commitment(7),
                 SnapshotCommitmentService.defaultSelector((store, params, tip, cl, maxEpoch) -> {
                     seenMaxEpoch.set(maxEpoch);
                     return new SnapshotSelector.Anchor(fill(7), 2 * SLOTS, SLOTS, 1L);
@@ -214,7 +215,7 @@ class SnapshotCommitmentServiceTest {
                 byte[][] storedCp = new byte[1][];
 
                 SnapshotCommitmentService candidateService = new SnapshotCommitmentService(
-                        (store, p, cp, cl, slot, epoch) -> {
+                        (store, p, cp, cl, slot, epoch, witness) -> {
                             candidateCp[0] = cp.getBytes();
                             candidateEpoch.set(epoch);
                             return commitment;
@@ -226,7 +227,7 @@ class SnapshotCommitmentServiceTest {
                                             slots, maxEpoch);
                                 }));
                 SnapshotCommitmentService storedService = new SnapshotCommitmentService(
-                        (store, p, cp, cl, slot, epoch) -> {
+                        (store, p, cp, cl, slot, epoch, witness) -> {
                             storedCp[0] = cp.getBytes();
                             storedEpoch.set(epoch);
                             return commitment;
@@ -260,6 +261,58 @@ class SnapshotCommitmentServiceTest {
     }
 
     @Test
+    void snapshotSelectorSelectMatchesDefaultSelector() throws Exception {
+        // Finding 7: SnapshotSelector.select's exclusive cap must select the
+        // latest finalized checkpoint at epoch - 1 for exact and off-boundary
+        // chainlengths, matching SnapshotCommitmentService.defaultSelector.
+        for (long slots : new long[] { 8L, 32L, 6L }) {
+            for (long chainlength : new long[] { 3L * slots, 3L * slots + 1L, 4L * slots - 1L }) {
+                TestParams params = new TestParams();
+                params.setSlotsPerEpoch(slots);
+                byte[] key = new byte[net.bigtai.crypto.pq.PQConstants.ML_DSA_87_PUBKEY_BYTES];
+                key[0] = 1;
+                params.setModuleSetAuthorityPubkey(key);
+                long beaconEpoch = chainlength / slots;
+                long anchorEpoch = beaconEpoch - 1L;
+                long beaconSlot = beaconEpoch * slots;
+                byte[] cpHash = fill(61);
+                byte[] beacon = fill(62);
+
+                SnapshotSelector.Selection viaSelector = SnapshotSelector.select(beacon, chainlength,
+                        beaconSlot, slots, (bh, cl, spe, maxExclusive) ->
+                                new SnapshotSelector.Anchor(cpHash, anchorEpoch * slots, slots,
+                                        maxExclusive - 1L));
+                assertNotNull(viaSelector,
+                        "chainlength " + chainlength + " must select the epoch - 1 checkpoint");
+                assertEquals(anchorEpoch, viaSelector.epoch(),
+                        "slots=" + slots + " chainlength=" + chainlength);
+
+                byte[][] defaultCheckpoint = new byte[1][];
+                AtomicLong defaultEpoch = new AtomicLong(-1L);
+                SnapshotCommitmentService service = new SnapshotCommitmentService(
+                        (store, p, cp, cl, slot, epoch, witness) -> {
+                            defaultCheckpoint[0] = cp.getBytes();
+                            defaultEpoch.set(epoch);
+                            return commitment(63);
+                        },
+                        SnapshotCommitmentService.defaultSelector(
+                                (store, p, tip, cl, maxEpoch) -> new SnapshotSelector.Anchor(
+                                        cpHash, anchorEpoch * slots, slots, anchorEpoch)));
+                BlockStoreInterface store = mock(BlockStoreInterface.class);
+                when(store.getBlockSlot(any())).thenReturn(beaconSlot);
+                when(store.getPosState(anyString(), anyString())).thenReturn(null);
+
+                assertNotNull(service.expectedCommitmentForStored(store, params,
+                        Sha256Hash.wrap(beacon), chainlength, beaconSlot));
+                assertArrayEquals(viaSelector.checkpointHash(), defaultCheckpoint[0],
+                        "checkpoint hash parity for slots=" + slots + " chainlength=" + chainlength);
+                assertEquals(viaSelector.epoch(), defaultEpoch.get(),
+                        "epoch parity for slots=" + slots + " chainlength=" + chainlength);
+            }
+        }
+    }
+
+    @Test
     void storedBeaconUsesRetainedSlotEvenWhenBodyIsBlanked() throws Exception {
         byte[] beaconHash = fill(11);
         BlockStoreInterface store = mock(BlockStoreInterface.class);
@@ -267,7 +320,7 @@ class SnapshotCommitmentServiceTest {
         when(store.get(any())).thenReturn(null); // body pruned/blanked
         when(store.getPosState(anyString(), anyString())).thenReturn(null);
         SnapshotCommitmentService service = new SnapshotCommitmentService(
-                (s, params, cp, cl, slot, epoch) -> commitment(12),
+                (s, params, cp, cl, slot, epoch, witness) -> commitment(12),
                 SnapshotCommitmentService.defaultSelector(
                         (s, params, tip, cl, maxEpoch) ->
                                 new SnapshotSelector.Anchor(fill(13), 2 * SLOTS, SLOTS, 1L)));
@@ -309,7 +362,7 @@ class SnapshotCommitmentServiceTest {
     void unreadableAncestryAndProviderFailureDefer() throws Exception {
         BlockStoreInterface store = emptyStore();
         SnapshotCommitmentService readonly = new SnapshotCommitmentService(
-                (s, params, cp, cl, slot, epoch) -> commitment(1),
+                (s, params, cp, cl, slot, epoch, witness) -> commitment(1),
                 (s, params, bh, cl, slot, parent) -> {
                     throw new SnapshotSelector.DeferredSelectionException("incomplete ancestry");
                 });
@@ -318,7 +371,7 @@ class SnapshotCommitmentServiceTest {
                         2 * SLOTS, Sha256Hash.of(fill(1))));
 
         SnapshotCommitmentService failingProvider = new SnapshotCommitmentService(
-                (s, params, cp, cl, slot, epoch) -> {
+                (s, params, cp, cl, slot, epoch, witness) -> {
                     throw new TransientCheckException("row source unavailable");
                 },
                 (s, params, bh, cl, slot, parent) -> selection(fill(2), 2 * SLOTS, SLOTS, 1L));
@@ -327,7 +380,7 @@ class SnapshotCommitmentServiceTest {
                         SLOTS, 2 * SLOTS, Sha256Hash.of(fill(1))));
 
         SnapshotCommitmentService zeroProvider = new SnapshotCommitmentService(
-                (s, params, cp, cl, slot, epoch) -> new byte[32],
+                (s, params, cp, cl, slot, epoch, witness) -> new byte[32],
                 (s, params, bh, cl, slot, parent) -> selection(fill(2), 2 * SLOTS, SLOTS, 1L));
         assertThrows(TransientCheckException.class,
                 () -> zeroProvider.expectedCommitmentForCandidate(store, configuredParams(),
@@ -339,7 +392,7 @@ class SnapshotCommitmentServiceTest {
     void configuredProposalAssignsExpectedAndDefersWithoutWritingWrongValue() {
         byte[] expected = commitment(31);
         SnapshotCommitmentService ok = new SnapshotCommitmentService(
-                (s, params, cp, cl, slot, epoch) -> expected,
+                (s, params, cp, cl, slot, epoch, witness) -> expected,
                 (s, params, bh, cl, slot, parent) -> selection(fill(31), 2 * SLOTS, SLOTS, 1L));
         net.bigtai.core.SlotData sd = new net.bigtai.core.SlotData(SLOTS, 1L, 0L,
                 Sha256Hash.wrap(fill(4)));
@@ -348,7 +401,7 @@ class SnapshotCommitmentServiceTest {
         assertEquals(Sha256Hash.wrap(expected), sd.getSnapshotCommitment());
 
         SnapshotCommitmentService deferred = new SnapshotCommitmentService(
-                (s, params, cp, cl, slot, epoch) -> {
+                (s, params, cp, cl, slot, epoch, witness) -> {
                     throw new TransientCheckException("state missing");
                 },
                 (s, params, bh, cl, slot, parent) -> selection(fill(31), 2 * SLOTS, SLOTS, 1L));

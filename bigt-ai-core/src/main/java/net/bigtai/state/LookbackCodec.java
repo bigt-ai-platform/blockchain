@@ -85,6 +85,10 @@ public final class LookbackCodec {
                     .toBytes();
         }
 
+        public StateTree.Leaf toLeaf() {
+            return new StateTree.Leaf(StateTree.keyMaterial(DOMAIN_CKPT, keyBytes()), valueBytes());
+        }
+
         public static CkptEntry decode(byte[] keyBytes, byte[] valueBytes) {
             Reader key = new Reader(keyBytes);
             long epoch = readEpoch(key);
@@ -264,6 +268,11 @@ public final class LookbackCodec {
                     .raw(highestFinalizedCheckpointHash)
                     .u8(finalityComplete ? 1 : 0)
                     .toBytes();
+        }
+
+        public StateTree.Leaf toLeaf() {
+            return new StateTree.Leaf(
+                    StateTree.keyMaterial(DOMAIN_FINALITY, new byte[0]), valueBytes());
         }
 
         public static FinalityEntry decode(byte[] keyBytes, byte[] valueBytes) {

@@ -74,6 +74,19 @@ public final class ValidatorModuleBuilder {
 
     public static Result build(BlockStoreInterface store, NetworkParameters params,
             Sha256Hash checkpoint, long checkpointChainlength) {
+        return build(store, params, checkpoint, checkpointChainlength, -1L);
+    }
+
+    /**
+     * Same build with the canonical checkpoint logical epoch selected for the
+     * checkpoint. A negative value derives {@code chainlength / slotsPerEpoch}
+     * (historical callers). A non-negative value must be the derived epoch or
+     * the bounded missed-slot boundary epoch ({@code derivedEpoch + 1} with a
+     * non-exact chainlength); the active set is seated for that logical epoch
+     * so it matches the lookback entries and the floor's checkpoint epoch.
+     */
+    public static Result build(BlockStoreInterface store, NetworkParameters params,
+            Sha256Hash checkpoint, long checkpointChainlength, long logicalCheckpointEpoch) {
         if (store == null || checkpoint == null) {
             throw new MalformedEncodingException(
                     "validator build requires store and checkpoint");
@@ -89,8 +102,26 @@ public final class ValidatorModuleBuilder {
         // Chain epoch at C (AncestryFold.Beacon.epoch = chainlength / slots).
         // The store's active-set read clamps its position bound to min(C.cl,
         // epoch end), which is C.cl for this epoch, so no transition above C.cl
-        // can enter the set.
+        // can enter the set. At a missed-slot epoch boundary the canonical
+        // logical epoch is one above the chainlength-derived epoch; the seat
+        // read must use that same epoch (R16/R18) or the module would describe
+        // a different epoch's active set than the lookback and floor.
         long chainEpoch = checkpointChainlength / slotsPerEpoch;
+        if (logicalCheckpointEpoch >= 0) {
+            if (logicalCheckpointEpoch < chainEpoch
+                    || logicalCheckpointEpoch > chainEpoch + 1L) {
+                throw new MalformedEncodingException("logical checkpoint epoch "
+                        + logicalCheckpointEpoch + " disagrees with chainlength epoch "
+                        + chainEpoch + " for " + checkpoint);
+            }
+            if (logicalCheckpointEpoch == chainEpoch + 1L
+                    && checkpointChainlength == chainEpoch * slotsPerEpoch) {
+                throw new MalformedEncodingException("logical checkpoint epoch "
+                        + logicalCheckpointEpoch + " is not a missed-slot boundary for "
+                        + "chainlength " + checkpointChainlength + " at " + checkpoint);
+            }
+            chainEpoch = logicalCheckpointEpoch;
+        }
         List<StakeRecord> active;
         try {
             active = SlotService.seatValidatorsForEpoch(chainEpoch, checkpoint, store,

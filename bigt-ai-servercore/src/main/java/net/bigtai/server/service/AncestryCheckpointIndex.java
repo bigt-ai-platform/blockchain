@@ -280,8 +280,25 @@ public final class AncestryCheckpointIndex {
      * is not invented; a present but corrupt/mismatched record defers
      * ({@link TransientCheckException}) and never falls back to a genesis walk
      * over missing bodies.
+     *
+     * <p>This overload validates every slots-independent canonical rule
+     * (round-trip encoding, mandatory hashes, header ranges, strict row order
+     * and duplicate identities). Callers that know the chain
+     * {@code slotsPerEpoch} must use {@link #loadFloor(BlockStoreInterface,
+     * Sha256Hash, long)} so the R15 window bounds and B| epoch derivation are
+     * verified too.</p>
      */
     public static FloorTerminator loadFloor(BlockStoreInterface store, Sha256Hash checkpoint) {
+        return loadFloor(store, checkpoint, 0L);
+    }
+
+    /**
+     * Full canonical floor-terminator load with the chain {@code slotsPerEpoch}:
+     * the R15 window bounds and every B| row's epoch derivation are validated in
+     * addition to the slots-independent rules.
+     */
+    public static FloorTerminator loadFloor(BlockStoreInterface store, Sha256Hash checkpoint,
+            long slotsPerEpoch) {
         if (store == null || checkpoint == null) {
             return null;
         }
@@ -302,6 +319,18 @@ public final class AncestryCheckpointIndex {
         } catch (RuntimeException e) {
             throw new TransientCheckException("corrupt floor terminator at " + checkpoint, e);
         }
+        if (parsed == null || parsed.header == null || parsed.digest == null) {
+            throw new TransientCheckException("corrupt floor terminator at " + checkpoint);
+        }
+        // Canonical R17 validation: round-trip encoding, non-null mandatory
+        // hashes, header ranges, strict canonical row order, no duplicate
+        // identity and (with slotsPerEpoch > 0) exact R15 window bounds.
+        try {
+            net.bigtai.state.SnapshotFloorVerifier.verifyTerminator(parsed, slotsPerEpoch);
+        } catch (RuntimeException e) {
+            throw new TransientCheckException("corrupt floor terminator at " + checkpoint
+                    + ": " + e.getMessage(), e);
+        }
         if (!java.util.Arrays.equals(parsed.header.checkpointHash, checkpoint.getBytes())) {
             throw new TransientCheckException("floor terminator checkpoint mismatch at " + checkpoint);
         }
@@ -311,12 +340,21 @@ public final class AncestryCheckpointIndex {
         }
         List<AncestryFold.Beacon> beacons = new ArrayList<>();
         for (net.bigtai.state.SnapshotRecords.FloorTerminator.BeaconRow row : parsed.beacons) {
+            if (row == null || row.beaconHash == null || row.beaconHash.length != 32) {
+                throw new TransientCheckException(
+                        "corrupt floor terminator B| row at " + checkpoint);
+            }
             beacons.add(new AncestryFold.Beacon(Sha256Hash.wrap(row.beaconHash), row.chainlength,
                     row.epoch, row.epochStart));
         }
         Map<Sha256Hash, Long> confirmed = new LinkedHashMap<>();
         Map<Sha256Hash, Sha256Hash> confirmingBeacons = new LinkedHashMap<>();
         for (net.bigtai.state.SnapshotRecords.FloorTerminator.ConfirmedRow row : parsed.confirmed) {
+            if (row == null || row.blockHash == null || row.blockHash.length != 32
+                    || row.confirmingBeacon == null || row.confirmingBeacon.length != 32) {
+                throw new TransientCheckException(
+                        "corrupt floor terminator C| row at " + checkpoint);
+            }
             Sha256Hash block = Sha256Hash.wrap(row.blockHash);
             if (confirmed.put(block, row.confirmingChainlength) != null) {
                 throw new TransientCheckException("duplicate floor terminator C| row " + block);
@@ -325,12 +363,28 @@ public final class AncestryCheckpointIndex {
         }
         List<FoldEvent> events = new ArrayList<>();
         for (net.bigtai.state.SnapshotRecords.FloorTerminator.EventRow row : parsed.events) {
+            if (row == null || row.blockHash == null || row.blockHash.length != 32
+                    || row.amount == null) {
+                throw new TransientCheckException(
+                        "corrupt floor terminator E| row at " + checkpoint);
+            }
             events.add(new FoldEvent(row.position, Sha256Hash.wrap(row.blockHash), row.kind,
-                    row.pubkey, row.amount, row.withdrawalCredentials, Sha256Hash.wrap(row.txHash),
-                    row.activation, row.evaluationEpoch, Sha256Hash.wrap(row.confirmingBeacon),
+                    row.pubkey, row.amount, row.withdrawalCredentials,
+                    row.txHash == null ? null : Sha256Hash.wrap(row.txHash), row.activation,
+                    row.evaluationEpoch,
+                    row.confirmingBeacon == null ? null : Sha256Hash.wrap(row.confirmingBeacon),
                     row.bondOutputIndex, row.applied));
         }
-        beacons.sort(java.util.Comparator.comparingLong(AncestryFold.Beacon::chainlength));
+        // Canonical B| order (chainlength then unsigned beacon hash), never a
+        // chainlength-only sort that would silently reorder equal positions.
+        beacons.sort((a, b) -> {
+            int cl = Long.compare(a.chainlength(), b.chainlength());
+            if (cl != 0) {
+                return cl;
+            }
+            return net.bigtai.state.StateCodec.compareUnsigned(a.hash().getBytes(),
+                    b.hash().getBytes());
+        });
         net.bigtai.state.SnapshotRecords.FloorTerminator.Header h = parsed.header;
         net.bigtai.state.SnapshotRecords.FloorTerminator.DigestRow d = parsed.digest;
         return new FloorTerminator(checkpoint, h.chainlength, h.epoch, h.slot,

@@ -69,7 +69,7 @@ class SlotServiceSnapshotCommitmentTest {
     void configuredBoundaryProposalEmitsExpectedCommitmentAndCodecCarriesIt() throws Exception {
         byte[] expected = fill(9);
         SnapshotCommitmentService commitments = new SnapshotCommitmentService(
-                (store, params, cp, cl, slot, epoch) -> expected,
+                (store, params, cp, cl, slot, epoch, witness) -> expected,
                 (store, params, bh, cl, slot, parent) -> selection(fill(8)));
         NetworkParameters params = configuredParams();
         SlotService service = service(params, commitments);
@@ -90,7 +90,7 @@ class SlotServiceSnapshotCommitmentTest {
     @Test
     void unconfiguredChainRemainsZeroEvenWithoutState() throws Exception {
         SnapshotCommitmentService commitments = new SnapshotCommitmentService(
-                (store, params, cp, cl, slot, epoch) -> {
+                (store, params, cp, cl, slot, epoch, witness) -> {
                     throw new AssertionError("provider must not run on an unconfigured chain");
                 },
                 (store, params, bh, cl, slot, parent) -> {
@@ -107,7 +107,7 @@ class SlotServiceSnapshotCommitmentTest {
     @Test
     void configuredNonBoundaryAndPreFirstFinalityStayZero() throws Exception {
         SnapshotCommitmentService nonBoundary = new SnapshotCommitmentService(
-                (store, params, cp, cl, slot, epoch) -> {
+                (store, params, cp, cl, slot, epoch, witness) -> {
                     throw new AssertionError("provider must not run for a non-boundary beacon");
                 },
                 SnapshotCommitmentService.defaultSelector((store, params, tip, cl, maxEpoch) -> {
@@ -120,7 +120,7 @@ class SlotServiceSnapshotCommitmentTest {
         assertEquals(Sha256Hash.ZERO_HASH, sd.getSnapshotCommitment());
 
         SnapshotCommitmentService preFinality = new SnapshotCommitmentService(
-                (store, params, cp, cl, slot, epoch) -> {
+                (store, params, cp, cl, slot, epoch, witness) -> {
                     throw new AssertionError("provider must not run before first finality");
                 },
                 (store, params, bh, cl, slot, parent) -> null);
@@ -134,7 +134,7 @@ class SlotServiceSnapshotCommitmentTest {
     @Test
     void explicitProductionDeferSkipsProposalInsteadOfWritingZeroOrWrongValue() throws Exception {
         SnapshotCommitmentService deferred = new SnapshotCommitmentService(
-                (store, params, cp, cl, slot, epoch) -> {
+                (store, params, cp, cl, slot, epoch, witness) -> {
                     throw new TransientCheckException("snapshot state unavailable");
                 },
                 (store, params, bh, cl, slot, parent) -> selection(fill(8)));

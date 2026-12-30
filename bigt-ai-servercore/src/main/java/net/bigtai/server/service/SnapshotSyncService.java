@@ -490,7 +490,8 @@ public final class SnapshotSyncService {
                         bundle.floor(), bundle.membership(), bundle.membershipImages(),
                         bundle.anchor(), bundle.terminator(),
                         bundle.expectedHighestFinalizedEpoch(),
-                        bundle.expectedFinalityComplete(), staged);
+                        bundle.expectedFinalityComplete(), staged,
+                        bundle.lookbackEvidence());
         coordinator.importSnapshot(request, config.slotsPerEpoch);
 
         // Post-import: no PREPARED/COMMITTED journal may remain and the floor
@@ -501,7 +502,7 @@ public final class SnapshotSyncService {
             SnapshotFloorVerifier.verify(bundle.floor(), bundle.membership(),
                     bundle.membershipImages(), bundle.anchor(), bundle.terminator(),
                     bundle.identity(), bundle.expectedHighestFinalizedEpoch(),
-                    bundle.expectedFinalityComplete());
+                    bundle.expectedFinalityComplete(), bundle.lookbackEvidence());
         } catch (SnapshotFloorVerifier.CorruptFloorException e) {
             throw new Refusal("post-import floor/terminator verification failed: "
                     + e.getMessage());

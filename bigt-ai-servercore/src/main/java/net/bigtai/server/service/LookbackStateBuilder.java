@@ -91,6 +91,20 @@ public final class LookbackStateBuilder {
     public static Result build(BlockStoreInterface store, NetworkParameters params,
             Sha256Hash checkpoint, long checkpointChainlength, long checkpointSlot,
             long checkpointEpoch) {
+        return build(store, params, checkpoint, checkpointChainlength, checkpointSlot,
+                checkpointEpoch, null);
+    }
+
+    /**
+     * Same build with the reward-ancestry witness that proves a missed-slot
+     * logical checkpoint epoch boundary (the checkpoint sits below its
+     * logical epoch's chainlength boundary). Without it a missed-slot checkpoint
+     * epoch cannot produce its own authenticated
+     * {@code lookback:ckpt} entry and the build defers.
+     */
+    public static Result build(BlockStoreInterface store, NetworkParameters params,
+            Sha256Hash checkpoint, long checkpointChainlength, long checkpointSlot,
+            long checkpointEpoch, net.bigtai.state.SnapshotSelector.Witness witness) {
         if (store == null || checkpoint == null) {
             throw new MalformedEncodingException("lookback build requires store and checkpoint");
         }
@@ -117,7 +131,7 @@ public final class LookbackStateBuilder {
         long anchorChainlength = SnapshotConstants.expectedHeaderAnchorChainlength(
                 checkpointChainlength, slotsPerEpoch);
         byte[] headerChainDigest = resolveHeaderChainDigest(store, checkpoint,
-                checkpointChainlength, anchorChainlength, diagnostics);
+                checkpointChainlength, anchorChainlength, diagnostics, slotsPerEpoch);
         HdrchainEntry hdrchain = new HdrchainEntry(anchorChainlength, headerChainDigest);
 
         // Chain-derived finality and justification on ancestry(C). Neither
@@ -175,10 +189,11 @@ public final class LookbackStateBuilder {
 
         // If a verified floor terminator exists at C, it must agree with the
         // chain-derived finality (R17/A.10).
-        verifyFloorTerminatorFinality(store, checkpoint, checkpointChainlength, finality);
+        verifyFloorTerminatorFinality(store, checkpoint, checkpointChainlength, finality,
+                slotsPerEpoch);
 
         BoundaryCache boundaries = new BoundaryCache(store, checkpoint, checkpointChainlength,
-                slotsPerEpoch);
+                checkpointEpoch, slotsPerEpoch, witness);
         byte[] highestFinalizedHash = ZERO_HASH.clone();
         if (highestFinalizedEpoch >= 0) {
             Boundary boundary = boundaries.forEpoch(highestFinalizedEpoch);
@@ -273,7 +288,7 @@ public final class LookbackStateBuilder {
 
     private static byte[] resolveHeaderChainDigest(BlockStoreInterface store,
             Sha256Hash checkpoint, long checkpointChainlength, long anchorChainlength,
-            List<String> diagnostics) {
+            List<String> diagnostics, long slotsPerEpoch) {
         if (anchorChainlength < 0) {
             diagnostics.add("hdrchain: empty anchor chainlength");
             return LookbackCodec.emptyHeaderChainDigest();
@@ -281,7 +296,7 @@ public final class LookbackStateBuilder {
         HeaderChainAnchor durable = loadDurableAnchor(store, anchorChainlength);
         if (durable != null) {
             validateAnchor(durable, checkpoint, checkpointChainlength, anchorChainlength);
-            verifyFloorTerminatorPresent(store, checkpoint, checkpointChainlength);
+            verifyFloorTerminatorPresent(store, checkpoint, checkpointChainlength, slotsPerEpoch);
             diagnostics.add("hdrchain: durable anchor at chainlength " + anchorChainlength);
             return durable.headerChainDigest.clone();
         }
@@ -331,10 +346,10 @@ public final class LookbackStateBuilder {
     }
 
     private static void verifyFloorTerminatorPresent(BlockStoreInterface store,
-            Sha256Hash checkpoint, long checkpointChainlength) {
+            Sha256Hash checkpoint, long checkpointChainlength, long slotsPerEpoch) {
         try {
             AncestryCheckpointIndex.FloorTerminator floor =
-                    AncestryCheckpointIndex.loadFloor(store, checkpoint);
+                    AncestryCheckpointIndex.loadFloor(store, checkpoint, slotsPerEpoch);
             if (floor != null && floor.chainlength() != checkpointChainlength) {
                 throw new TransientCheckException("floor terminator chainlength "
                         + floor.chainlength() + " != checkpoint chainlength "
@@ -350,10 +365,10 @@ public final class LookbackStateBuilder {
 
     private static void verifyFloorTerminatorFinality(BlockStoreInterface store,
             Sha256Hash checkpoint, long checkpointChainlength,
-            CasperService.AncestryFinality finality) {
+            CasperService.AncestryFinality finality, long slotsPerEpoch) {
         try {
             AncestryCheckpointIndex.FloorTerminator floor =
-                    AncestryCheckpointIndex.loadFloor(store, checkpoint);
+                    AncestryCheckpointIndex.loadFloor(store, checkpoint, slotsPerEpoch);
             if (floor == null) {
                 return;
             }
@@ -560,16 +575,21 @@ public final class LookbackStateBuilder {
         private final BlockStoreInterface store;
         private final Sha256Hash checkpoint;
         private final long checkpointChainlength;
+        private final long checkpointEpoch;
         private final long slotsPerEpoch;
+        private final net.bigtai.state.SnapshotSelector.Witness witness;
         private final Map<Long, Boundary> cache = new HashMap<>();
         private final Set<Long> missing = new HashSet<>();
 
         BoundaryCache(BlockStoreInterface store, Sha256Hash checkpoint,
-                long checkpointChainlength, long slotsPerEpoch) {
+                long checkpointChainlength, long checkpointEpoch, long slotsPerEpoch,
+                net.bigtai.state.SnapshotSelector.Witness witness) {
             this.store = store;
             this.checkpoint = checkpoint;
             this.checkpointChainlength = checkpointChainlength;
+            this.checkpointEpoch = checkpointEpoch;
             this.slotsPerEpoch = slotsPerEpoch;
+            this.witness = witness;
         }
 
         Boundary forEpoch(long epoch) {
@@ -617,6 +637,18 @@ public final class LookbackStateBuilder {
                         "epoch boundary position overflows at epoch " + epoch + " for "
                                 + checkpoint, overflow);
             }
+            if (epoch == checkpointEpoch && checkpointChainlength <= boundaryPosition) {
+                // The checkpoint's own logical epoch. At a missed-slot boundary
+                // the checkpoint sits below its epoch's chainlength boundary
+                // (the boundary beacon position was skipped), so the boundary is
+                // the checkpoint itself, but only when an explicit
+                // reward-ancestry witness proves it. Without that proof the
+                // epoch-ckpt entry is omitted (fail closed), never fabricated.
+                if (checkpointChainlength < boundaryPosition) {
+                    requireWitnessBoundary(epoch, boundaryPosition);
+                }
+                return new Boundary(checkpoint, checkpointChainlength);
+            }
             if (checkpointChainlength < boundaryPosition) {
                 return null;
             }
@@ -637,6 +669,32 @@ public final class LookbackStateBuilder {
                                 + " for " + hash);
             }
             return new Boundary(hash, chainlength);
+        }
+
+        /**
+         * Fails closed unless the checkpoint is the canonical
+         * {@code epochBoundaryHash} of {@code epoch} derived from the explicit
+         * witness tip at or above the epoch boundary.
+         */
+        private void requireWitnessBoundary(long epoch, long boundaryPosition) {
+            if (witness == null) {
+                throw new TransientCheckException("checkpoint " + checkpoint
+                        + " claims logical epoch " + epoch + " at chainlength "
+                        + checkpointChainlength + " but no reward-ancestry witness proves the "
+                        + "missed-slot boundary at " + boundaryPosition);
+            }
+            if (witness.chainlength() <= boundaryPosition) {
+                throw new TransientCheckException("witness chainlength "
+                        + witness.chainlength() + " does not cross the epoch " + epoch
+                        + " boundary at " + boundaryPosition + " for " + checkpoint);
+            }
+            Sha256Hash canonical = CasperService.epochBoundaryHash(epoch,
+                    Sha256Hash.wrap(witness.hash()), witness.chainlength(), slotsPerEpoch, store);
+            if (canonical == null || !canonical.equals(checkpoint)) {
+                throw new TransientCheckException("checkpoint " + checkpoint
+                        + " is not the canonical boundary of logical epoch " + epoch
+                        + " on the witness ancestry at chainlength " + witness.chainlength());
+            }
         }
 
         private long rewardChainlengthOf(Sha256Hash hash, BlockStoreInterface store,

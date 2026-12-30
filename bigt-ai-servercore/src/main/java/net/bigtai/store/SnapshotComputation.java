@@ -141,10 +141,27 @@ public final class SnapshotComputation {
                 -1L, bodyBuilder);
     }
 
-    /** Body-builder overload with an explicit canonical checkpoint epoch. */
+    /**
+     * Body-builder overload with an explicit canonical checkpoint epoch.
+     */
     public static Result compute(BlockStoreInterface store, SnapshotStateRowSource rowSource,
             NetworkParameters params, Sha256Hash checkpoint, long eraId, byte[] genesisHash,
             int floorSource, long logicalCheckpointEpoch, BodyBuilder bodyBuilder)
+            throws BlockStoreException {
+        return compute(store, rowSource, params, checkpoint, eraId, genesisHash, floorSource,
+                logicalCheckpointEpoch, null, bodyBuilder);
+    }
+
+    /**
+     * Full computation overload carrying the reward-ancestry {@code witness}
+     * that proves a missed-slot logical checkpoint epoch boundary. The witness
+     * is verified by the collector, by the lookback builder's checkpoint-epoch
+     * boundary and threaded through every consumer of the logical epoch.
+     */
+    public static Result compute(BlockStoreInterface store, SnapshotStateRowSource rowSource,
+            NetworkParameters params, Sha256Hash checkpoint, long eraId, byte[] genesisHash,
+            int floorSource, long logicalCheckpointEpoch,
+            net.bigtai.state.SnapshotSelector.Witness witness, BodyBuilder bodyBuilder)
             throws BlockStoreException {
         if (store == null || rowSource == null || params == null || checkpoint == null
                 || genesisHash == null || bodyBuilder == null) {
@@ -154,7 +171,7 @@ public final class SnapshotComputation {
         CoverageManifest coverage = defaultCoverage();
         SnapshotStateCollector collector = new SnapshotStateCollector(store, rowSource, params);
         SnapshotStateCollector.Result collected = collector.collect(checkpoint,
-                logicalCheckpointEpoch);
+                logicalCheckpointEpoch, witness);
         if (collected.hasDeferred()) {
             throw new SnapshotDeferredException("snapshot state collection deferred: "
                     + String.join("; ", collected.deferred()));
@@ -162,9 +179,9 @@ public final class SnapshotComputation {
         SnapshotStateCollector.CheckpointContext cp = collected.checkpoint();
 
         LookbackStateBuilder.Result lookback = LookbackStateBuilder.build(store, params, checkpoint,
-                cp.chainlength(), cp.slot(), cp.epoch());
+                cp.chainlength(), cp.slot(), cp.epoch(), witness);
         ValidatorModuleBuilder.Result validator = ValidatorModuleBuilder.build(store, params,
-                checkpoint, cp.chainlength());
+                checkpoint, cp.chainlength(), cp.epoch());
 
         Map<String, List<StateTree.Leaf>> merged = new TreeMap<>();
         for (Map.Entry<String, List<StateTree.Leaf>> e : collected.moduleLeaves().entrySet()) {
@@ -272,7 +289,20 @@ public final class SnapshotComputation {
             Sha256Hash checkpoint, long eraId, byte[] genesisHash, int floorSource,
             long logicalCheckpointEpoch) throws BlockStoreException {
         return compute(store, new PostgreSQLSnapshotStateRowSource(store), params, checkpoint,
-                eraId, genesisHash, floorSource, logicalCheckpointEpoch);
+                eraId, genesisHash, floorSource, logicalCheckpointEpoch, null,
+                (collector, merged, coverage, chainId, eId, gen, pd, rv) -> collector.buildBody(
+                        merged, coverage, chainId, eId, gen, pd, rv));
+    }
+
+    /** Convenience with an explicit canonical checkpoint epoch and witness. */
+    public static Result compute(PostgreSQLFullBlockStore store, NetworkParameters params,
+            Sha256Hash checkpoint, long eraId, byte[] genesisHash, int floorSource,
+            long logicalCheckpointEpoch, net.bigtai.state.SnapshotSelector.Witness witness)
+            throws BlockStoreException {
+        return compute(store, new PostgreSQLSnapshotStateRowSource(store), params, checkpoint,
+                eraId, genesisHash, floorSource, logicalCheckpointEpoch, witness,
+                (collector, merged, coverage, chainId, eId, gen, pd, rv) -> collector.buildBody(
+                        merged, coverage, chainId, eId, gen, pd, rv));
     }
 
     /** Convenience with an explicit body/chunk builder seam. */
@@ -288,7 +318,16 @@ public final class SnapshotComputation {
             Sha256Hash checkpoint, long eraId, byte[] genesisHash, int floorSource,
             long logicalCheckpointEpoch, BodyBuilder bodyBuilder) throws BlockStoreException {
         return compute(store, new PostgreSQLSnapshotStateRowSource(store), params, checkpoint,
-                eraId, genesisHash, floorSource, logicalCheckpointEpoch, bodyBuilder);
+                eraId, genesisHash, floorSource, logicalCheckpointEpoch, null, bodyBuilder);
+    }
+
+    /** Convenience with an explicit body/chunk builder, canonical epoch and witness. */
+    public static Result compute(PostgreSQLFullBlockStore store, NetworkParameters params,
+            Sha256Hash checkpoint, long eraId, byte[] genesisHash, int floorSource,
+            long logicalCheckpointEpoch, net.bigtai.state.SnapshotSelector.Witness witness,
+            BodyBuilder bodyBuilder) throws BlockStoreException {
+        return compute(store, new PostgreSQLSnapshotStateRowSource(store), params, checkpoint,
+                eraId, genesisHash, floorSource, logicalCheckpointEpoch, witness, bodyBuilder);
     }
 
     /** Builds a snapshot source floor (floorSource=1) or local floor (0). */

@@ -250,7 +250,7 @@ public final class HistoryWindowPruner {
         long minCovered = cutoff - 1;
         try {
             AncestryCheckpointIndex.FloorTerminator floorAtC =
-                    AncestryCheckpointIndex.loadFloor(store, checkpoint);
+                    AncestryCheckpointIndex.loadFloor(store, checkpoint, slotsPerEpoch);
             if (floorAtC != null && floorAtC.chainlength() == checkpointChainlength
                     && floorAtC.chainlength() >= minCovered) {
                 return new Coverage(true, null);
@@ -282,7 +282,7 @@ public final class HistoryWindowPruner {
                     return new Coverage(true, null);
                 }
                 AncestryCheckpointIndex.FloorTerminator floor =
-                        AncestryCheckpointIndex.loadFloor(store, cursor);
+                        AncestryCheckpointIndex.loadFloor(store, cursor, slotsPerEpoch);
                 if (floor != null && floor.chainlength() >= minCovered
                         && floor.chainlength() == chainlength) {
                     return new Coverage(true, null);

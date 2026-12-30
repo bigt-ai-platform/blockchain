@@ -19,7 +19,9 @@ import java.util.Map;
 import org.junit.jupiter.api.Test;
 
 import net.bigtai.exception.BlockStoreException;
+import net.bigtai.state.LookbackCodec;
 import net.bigtai.state.SnapshotConstants;
+import net.bigtai.state.SnapshotFloorVerifier;
 import net.bigtai.state.SnapshotRecords;
 import net.bigtai.state.SnapshotRecords.FloorMembership;
 import net.bigtai.state.SnapshotRecords.FloorMembership.MembershipModule;
@@ -55,7 +57,13 @@ class SnapshotImportCoordinatorTest {
     private record Fixture(byte[] snapshotId, byte[] commitment, byte[] checkpointHash,
             byte[] stateRoot, byte[] coverageDigest, SnapshotFloor floor,
             FloorMembership membership, Map<String, FloorMembershipImage> images,
-            HeaderChainAnchor anchor, FloorTerminator terminator, List<StagedRow> rows) {
+            HeaderChainAnchor anchor, FloorTerminator terminator, List<StagedRow> coreRows,
+            List<StagedRow> lookbackRows, SnapshotFloorVerifier.LookbackEvidence evidence) {
+        List<StagedRow> rows() {
+            List<StagedRow> all = new ArrayList<>(coreRows);
+            all.addAll(lookbackRows);
+            return List.copyOf(all);
+        }
     }
 
     private static byte[] hash(int seed) {
@@ -67,51 +75,100 @@ class SnapshotImportCoordinatorTest {
     }
 
     private static Fixture fixture() {
+        return buildFixture(CL, EPOCH, SLOT, hash(1), hash(2), hash(3), hash(5), hash(6), hash(7),
+                hash(8), hash(21), 9);
+    }
+
+    /**
+     * Builds a complete verified floor bundle fixture: a {@code core} module
+     * with two {@code pos_state:attestation} rows and the {@code lookback}
+     * module with the authenticated {@code finality}, {@code floorterm} and
+     * checkpoint-epoch {@code ckpt} entries. The staged rows are exactly the
+     * union of the membership-image leaves.
+     */
+    private static Fixture buildFixture(long cl, long epoch, long slot, byte[] paramsDigest,
+            byte[] genesisHash, byte[] checkpointHash, byte[] snapshotId, byte[] commitment,
+            byte[] coverageDigest, byte[] headerChainDigest, byte[] manifestSeed,
+            int valueSeed) {
         byte[] keyBytes = new StateCodec.Writer().str("demo-key").toBytes();
-        byte[] leafValue = new byte[] { 9, 8, 7, 6 };
-        String domainTag = "pos_state:demo";
-        String moduleName = "core";
-        String namespace = StateSnapshotBuilder.namespaceForModule(moduleName);
-        byte[] keyMaterial = StateTree.keyMaterial(domainTag, keyBytes);
-        StateTree.Leaf leaf = new StateTree.Leaf(keyMaterial, leafValue);
-        byte[] moduleRoot = StateTree.root(namespace, List.of(leaf));
-        byte[] keyHash = StateTree.keyHash(namespace, keyMaterial);
-        byte[] valueHash = StateTree.valueHash(leafValue);
-        byte[] keySetDigest = SnapshotRecords.keySetDigest(moduleName, 1L, List.of(keyHash));
-        ImageLeaf imageLeaf = new ImageLeaf(keyMaterial, valueHash);
-        FloorMembershipImage image = new FloorMembershipImage(moduleRoot, 1L, List.of(imageLeaf));
-        long imageBytes = FloorMembershipImage.encodedSize(image.leaves);
+        byte[] leafValue = new byte[] { (byte) valueSeed, 8, 7, 6 };
+        byte[] keyBytes2 = new StateCodec.Writer().str("demo-key-2").toBytes();
+        byte[] leafValue2 = new byte[] { 1, 2, 3 };
+        String domainTag = "pos_state:attestation";
+        Map<String, List<StateTree.Leaf>> modules = new LinkedHashMap<>();
+        List<StateTree.Leaf> core = new ArrayList<>();
+        core.add(new StateTree.Leaf(StateTree.keyMaterial(domainTag, keyBytes), leafValue));
+        core.add(new StateTree.Leaf(StateTree.keyMaterial(domainTag, keyBytes2), leafValue2));
+        modules.put("core", core);
 
-        byte[] snapshotId = hash(5);
-        byte[] commitment = hash(6);
-        byte[] checkpointHash = hash(3);
-        byte[] coverageDigest = hash(7);
-        byte[] headerChainDigest = hash(8);
-        ModuleEntry module = new ModuleEntry(moduleName, 1L, moduleRoot, hash(21), 1L, 1L);
-        byte[] stateRoot = SnapshotRecords.stateRoot(List.of(module));
+        LookbackCodec.FinalityEntry finality = new LookbackCodec.FinalityEntry(epoch - 1,
+                hash(valueSeed + 30), true);
+        LookbackCodec.CkptEntry ckpt = new LookbackCodec.CkptEntry(epoch, checkpointHash, cl,
+                true, false);
+        LookbackCodec.FloorTermEntry floorTerm =
+                new LookbackCodec.FloorTermEntry(List.of(), List.of(), List.of());
+        List<StateTree.Leaf> lookback = new ArrayList<>();
+        lookback.add(finality.toLeaf());
+        lookback.add(ckpt.toLeaf());
+        lookback.add(floorTerm.toLeaf());
+        modules.put("lookback", lookback);
 
+        List<ModuleEntry> floorModules = new ArrayList<>();
+        List<MembershipModule> membershipModules = new ArrayList<>();
+        Map<String, FloorMembershipImage> images = new LinkedHashMap<>();
+        for (Map.Entry<String, List<StateTree.Leaf>> e : modules.entrySet()) {
+            String moduleName = e.getKey();
+            String namespace = StateSnapshotBuilder.namespaceForModule(moduleName);
+            List<StateTree.Leaf> leaves = new ArrayList<>(e.getValue());
+            leaves.sort((a, b) -> StateCodec.compareUnsigned(a.keyHash(namespace),
+                    b.keyHash(namespace)));
+            byte[] moduleRoot = StateTree.root(namespace, leaves);
+            List<ImageLeaf> imageLeaves = new ArrayList<>(leaves.size());
+            List<byte[]> keyHashes = new ArrayList<>(leaves.size());
+            for (StateTree.Leaf leaf : leaves) {
+                imageLeaves.add(new ImageLeaf(leaf.keyMaterial(), leaf.valueHash()));
+                keyHashes.add(leaf.keyHash(namespace));
+            }
+            FloorMembershipImage image = new FloorMembershipImage(moduleRoot,
+                    imageLeaves.size(), imageLeaves);
+            long imageBytes = FloorMembershipImage.encodedSize(image.leaves);
+            byte[] keySetDigest = SnapshotRecords.keySetDigest(moduleName, imageLeaves.size(),
+                    keyHashes);
+            floorModules.add(new ModuleEntry(moduleName, 1L, moduleRoot, manifestSeed,
+                    imageLeaves.size(), 1L));
+            membershipModules.add(new MembershipModule(moduleName, moduleRoot,
+                    imageLeaves.size(), imageBytes, keySetDigest));
+            images.put(moduleName, image);
+        }
+        byte[] stateRoot = SnapshotRecords.stateRoot(floorModules);
+        long anchorCl = SnapshotConstants.expectedHeaderAnchorChainlength(cl, 8L);
         SnapshotFloor floor = new SnapshotFloor(SnapshotConstants.SCHEMA_VERSION_BASELINE, 1L,
-                hash(1), 7L, "bigt-test", hash(2), checkpointHash, CL, SLOT, EPOCH, stateRoot,
-                snapshotId, commitment, coverageDigest, List.of(module), ANCHOR_CL,
+                paramsDigest, 7L, "bigt-test", genesisHash, checkpointHash, cl, slot, epoch,
+                stateRoot, snapshotId, commitment, coverageDigest, floorModules, anchorCl,
                 headerChainDigest, SnapshotFloor.FLOOR_SOURCE_SNAPSHOT,
                 SnapshotFloor.FLAG_VERIFIED);
-        FloorMembership membership = new FloorMembership(stateRoot, coverageDigest, CL,
-                List.of(new MembershipModule(moduleName, moduleRoot, 1L, imageBytes,
-                        keySetDigest)));
-        HeaderChainAnchor anchor = new HeaderChainAnchor(CL, checkpointHash, ANCHOR_CL,
+        FloorMembership membership = new FloorMembership(stateRoot, coverageDigest, cl,
+                membershipModules);
+        HeaderChainAnchor anchor = new HeaderChainAnchor(cl, checkpointHash, anchorCl,
                 headerChainDigest);
         FloorTerminator terminator = new FloorTerminator(
-                new FloorTerminator.Header(checkpointHash, CL, EPOCH, SLOT, EPOCH - 1, true),
+                new FloorTerminator.Header(checkpointHash, cl, epoch, slot, epoch - 1, true),
                 List.of(), List.of(), List.of(),
                 new FloorTerminator.DigestRow(stateRoot, snapshotId, commitment, coverageDigest));
 
-        byte[] keyBytes2 = new StateCodec.Writer().str("demo-key-2").toBytes();
-        List<StagedRow> rows = List.of(
+        List<StagedRow> coreRows = List.of(
                 new StagedRow(domainTag, keyBytes, leafValue),
-                new StagedRow(domainTag, keyBytes2, new byte[] { 1, 2, 3 }));
-
+                new StagedRow(domainTag, keyBytes2, leafValue2));
+        List<StagedRow> lookbackRows = List.of(
+                new StagedRow(LookbackCodec.DOMAIN_FINALITY, new byte[0], finality.valueBytes()),
+                new StagedRow(LookbackCodec.DOMAIN_CKPT, ckpt.keyBytes(), ckpt.valueBytes()),
+                new StagedRow(LookbackCodec.DOMAIN_FLOORTERM, new byte[0],
+                        floorTerm.valueBytes()));
+        SnapshotFloorVerifier.LookbackEvidence evidence =
+                new SnapshotFloorVerifier.LookbackEvidence(finality, floorTerm, ckpt);
         return new Fixture(snapshotId, commitment, checkpointHash, stateRoot, coverageDigest,
-                floor, membership, Map.of(moduleName, image), anchor, terminator, rows);
+                floor, membership, images, anchor, terminator, coreRows, lookbackRows,
+                evidence);
     }
 
     private static SnapshotFloor localFloor() {
@@ -127,57 +184,31 @@ class SnapshotImportCoordinatorTest {
 
     private static SnapshotImportCoordinator.ImportRequest request(Fixture f, String... storeNames) {
         Map<String, List<StagedRow>> rows = new LinkedHashMap<>();
-        for (String name : storeNames) {
-            rows.put(name, f.rows());
+        if (storeNames.length == 0) {
+            for (String name : List.of("a-store")) {
+                rows.put(name, f.rows());
+            }
+        } else if (storeNames.length == 1) {
+            rows.put(storeNames[0], f.rows());
+        } else {
+            // Split the modules across stores: the first store owns core, the
+            // second owns lookback and any further store stages nothing.
+            for (int i = 0; i < storeNames.length; i++) {
+                rows.put(storeNames[i], i == 0 ? f.coreRows()
+                        : (i == 1 ? f.lookbackRows() : List.of()));
+            }
         }
         return new SnapshotImportCoordinator.ImportRequest(f.snapshotId(), f.commitment(),
                 f.floor().checkpointChainlength, f.floor().checkpointSlot,
                 f.floor().checkpointEpoch, f.stateRoot(), f.coverageDigest(), f.floor(),
                 f.membership(), f.images(), f.anchor(), f.terminator(),
-                f.floor().checkpointEpoch - 1, true, rows);
+                f.floor().checkpointEpoch - 1, true, rows, f.evidence());
     }
 
     private static Fixture fixtureAt(long cl, long epoch, long slot, int seed) {
-        byte[] keyBytes = new StateCodec.Writer().str("demo-key").toBytes();
-        byte[] leafValue = new byte[] { (byte) seed, 8, 7, 6 };
-        String domainTag = "pos_state:demo";
-        String moduleName = "core";
-        String namespace = StateSnapshotBuilder.namespaceForModule(moduleName);
-        byte[] keyMaterial = StateTree.keyMaterial(domainTag, keyBytes);
-        StateTree.Leaf leaf = new StateTree.Leaf(keyMaterial, leafValue);
-        byte[] moduleRoot = StateTree.root(namespace, List.of(leaf));
-        byte[] keyHash = StateTree.keyHash(namespace, keyMaterial);
-        byte[] valueHash = StateTree.valueHash(leafValue);
-        byte[] keySetDigest = SnapshotRecords.keySetDigest(moduleName, 1L, List.of(keyHash));
-        FloorMembershipImage image = new FloorMembershipImage(moduleRoot, 1L,
-                List.of(new ImageLeaf(keyMaterial, valueHash)));
-        long imageBytes = FloorMembershipImage.encodedSize(image.leaves);
-        byte[] snapshotId = hash(seed + 4);
-        byte[] commitment = hash(seed + 5);
-        byte[] checkpointHash = hash(seed + 2);
-        byte[] coverageDigest = hash(seed + 6);
-        byte[] headerChainDigest = hash(seed + 7);
-        ModuleEntry module = new ModuleEntry(moduleName, 1L, moduleRoot, hash(seed + 20), 1L,
-                1L);
-        byte[] stateRoot = SnapshotRecords.stateRoot(List.of(module));
-        long anchorCl = SnapshotConstants.expectedHeaderAnchorChainlength(cl, 8L);
-        SnapshotFloor floor = new SnapshotFloor(SnapshotConstants.SCHEMA_VERSION_BASELINE, 1L,
-                hash(seed), 7L, "bigt-test", hash(seed + 1), checkpointHash, cl, slot, epoch,
-                stateRoot, snapshotId, commitment, coverageDigest, List.of(module), anchorCl,
-                headerChainDigest, SnapshotFloor.FLOOR_SOURCE_SNAPSHOT,
-                SnapshotFloor.FLAG_VERIFIED);
-        FloorMembership membership = new FloorMembership(stateRoot, coverageDigest, cl,
-                List.of(new MembershipModule(moduleName, moduleRoot, 1L, imageBytes,
-                        keySetDigest)));
-        HeaderChainAnchor anchor = new HeaderChainAnchor(cl, checkpointHash, anchorCl,
-                headerChainDigest);
-        FloorTerminator terminator = new FloorTerminator(
-                new FloorTerminator.Header(checkpointHash, cl, epoch, slot, epoch - 1, true),
-                List.of(), List.of(), List.of(),
-                new FloorTerminator.DigestRow(stateRoot, snapshotId, commitment, coverageDigest));
-        List<StagedRow> rows = List.of(new StagedRow(domainTag, keyBytes, leafValue));
-        return new Fixture(snapshotId, commitment, checkpointHash, stateRoot, coverageDigest,
-                floor, membership, Map.of(moduleName, image), anchor, terminator, rows);
+        return buildFixture(cl, epoch, slot, hash(seed), hash(seed + 1), hash(seed + 2),
+                hash(seed + 4), hash(seed + 5), hash(seed + 6), hash(seed + 7),
+                hash(seed + 20), seed);
     }
 
     private static ImportJournal activeJournal(Fixture f, long chainlength, long slot, long epoch) {
@@ -496,7 +527,7 @@ class SnapshotImportCoordinatorTest {
                 c.stores().stream().map(SnapshotImportStore::storeName).toList());
         // Pre-existing orphan staging from an older attempt is cleaned after completion.
         byte[] oldSnapshot = hash(99);
-        a.stage(oldSnapshot, List.of(new StagedRow("pos_state:demo", new byte[] { 7 }, new byte[] { 8 })));
+        a.stage(oldSnapshot, List.of(new StagedRow("pos_state:attestation", new byte[] { 7 }, new byte[] { 8 })));
 
         c.importSnapshot(request(f, "a-store", "z-store"));
 
@@ -512,11 +543,13 @@ class SnapshotImportCoordinatorTest {
         assertMarker(core.journal, z, f);
         assertFalse(a.hasStaging());
         assertFalse(z.hasStaging());
-        assertNull(a.liveValue("pos_state:demo", new byte[] { 7 }));
-        assertArrayEquals(f.rows().get(0).leafValue,
-                a.liveValue("pos_state:demo", f.rows().get(0).leafKey));
-        assertArrayEquals(f.rows().get(0).leafValue,
-                z.liveValue("pos_state:demo", f.rows().get(0).leafKey));
+        assertNull(a.liveValue("pos_state:attestation", new byte[] { 7 }));
+        assertArrayEquals(f.coreRows().get(0).leafValue,
+                a.liveValue("pos_state:attestation", f.coreRows().get(0).leafKey));
+        assertArrayEquals(f.lookbackRows().get(0).leafValue,
+                z.liveValue(LookbackCodec.DOMAIN_FINALITY, new byte[0]));
+        assertNull(z.liveValue("pos_state:attestation", f.coreRows().get(0).leafKey),
+                "the module partition must keep core rows out of the lookback store");
         assertFalse(c.refusesReadsWhileJournalPreparedOrCommitted());
     }
 
@@ -570,8 +603,8 @@ class SnapshotImportCoordinatorTest {
         byte[] k1 = f.rows().get(1).leafKey;
         byte[] lower = StateCodec.compareUnsigned(k0, k1) <= 0 ? k0 : k1;
         byte[] higher = lower == k0 ? k1 : k0;
-        assertEquals(0L, a.rowOrdinal(f.snapshotId(), "pos_state:demo", lower));
-        assertEquals(1L, a.rowOrdinal(f.snapshotId(), "pos_state:demo", higher));
+        assertEquals(0L, a.rowOrdinal(f.snapshotId(), "pos_state:attestation", lower));
+        assertEquals(1L, a.rowOrdinal(f.snapshotId(), "pos_state:attestation", higher));
         assertNull(a.readAppliedMarker());
         assertNull(b.readAppliedMarker());
         assertEquals(0, a.liveDomains());
@@ -604,7 +637,7 @@ class SnapshotImportCoordinatorTest {
         assertEquals(2, core.journal.stores.size());
         assertEquals("a-store", core.journal.stores.get(0).storeName);
         assertEquals("b-store", core.journal.stores.get(1).storeName);
-        assertEquals(f.rows().size(), core.journal.stores.get(0).stagedRowCount);
+        assertEquals(f.coreRows().size(), core.journal.stores.get(0).stagedRowCount);
         assertArrayEquals(SnapshotRecords.stagedHash(a.readStaged(f.snapshotId())),
                 core.journal.stores.get(0).stagedHash);
         assertTrue(c.refusesReadsWhileJournalPreparedOrCommitted());
@@ -651,7 +684,7 @@ class SnapshotImportCoordinatorTest {
         assertMarker(core.journal, a, f);
         assertMarker(core.journal, b, f);
         assertEquals(1, a.liveDomains());
-        assertEquals(1, b.liveDomains());
+        assertEquals(3, b.liveDomains());
         assertFalse(a.hasStaging());
         assertFalse(b.hasStaging());
     }
@@ -680,7 +713,7 @@ class SnapshotImportCoordinatorTest {
         assertMarker(core.journal, a, f);
         assertMarker(core.journal, b, f);
         assertEquals(1, a.liveDomains());
-        assertEquals(1, b.liveDomains());
+        assertEquals(3, b.liveDomains());
     }
 
     @Test
@@ -708,7 +741,7 @@ class SnapshotImportCoordinatorTest {
                 "store whose marker already matches COMMITTED is not swapped again");
         assertMarker(core.journal, a, f);
         assertMarker(core.journal, b, f);
-        assertEquals(1, b.liveDomains());
+        assertEquals(3, b.liveDomains());
         assertNull(core.journal);
     }
 
@@ -810,8 +843,8 @@ class SnapshotImportCoordinatorTest {
         FakeStore b = new FakeStore("b-store");
         byte[] orphanA = hash(70);
         byte[] orphanB = hash(71);
-        a.stage(orphanA, List.of(new StagedRow("pos_state:demo", new byte[] { 1 }, new byte[] { 2 })));
-        b.stage(orphanB, List.of(new StagedRow("pos_state:demo", new byte[] { 3 }, new byte[] { 4 })));
+        a.stage(orphanA, List.of(new StagedRow("pos_state:attestation", new byte[] { 1 }, new byte[] { 2 })));
+        b.stage(orphanB, List.of(new StagedRow("pos_state:attestation", new byte[] { 3 }, new byte[] { 4 })));
         a.writeAppliedMarker(hash(80), hash(81), 999L); // stale marker ahead of floor
         SnapshotImportCoordinator c = coordinator(core, a, b);
 
@@ -836,7 +869,7 @@ class SnapshotImportCoordinatorTest {
         FakeCoreJournal core = new FakeCoreJournal();
         FakeStore a = new FakeStore("a-store");
         byte[] orphan = hash(72);
-        a.stage(orphan, List.of(new StagedRow("pos_state:demo", new byte[] { 1 }, new byte[] { 2 })));
+        a.stage(orphan, List.of(new StagedRow("pos_state:attestation", new byte[] { 1 }, new byte[] { 2 })));
         a.writeAppliedMarker(hash(82), hash(83), 123L);
         SnapshotImportCoordinator c = coordinator(core, a);
 
@@ -1012,13 +1045,14 @@ class SnapshotImportCoordinatorTest {
         Fixture f = fixture();
         FakeCoreJournal core = new FakeCoreJournal();
         core.journal = new ImportJournal(ImportJournal.PHASE_COMMITTED, f.snapshotId(),
-                f.commitment(), CL, SLOT, EPOCH, f.stateRoot(), f.coverageDigest(), List.of());
+                f.commitment(), CL, SLOT, EPOCH, f.stateRoot(), f.coverageDigest(),
+                List.of(new StoreEntry("a-store", 0L, SnapshotRecords.stagedHash(List.of()))));
         FakeStore a = new FakeStore("a-store");
         SnapshotImportCoordinator c = coordinator(core, a);
 
         SnapshotImportCoordinator.Completion mismatched =
                 new SnapshotImportCoordinator.Completion(f.floor(), f.membership(), f.images(),
-                        f.anchor(), f.terminator(), EPOCH - 2L, true, null);
+                        f.anchor(), f.terminator(), EPOCH - 2L, true, null, f.evidence());
         assertThrows(BlockStoreException.class, () -> c.recover(mismatched),
                 "COMMITTED recovery must reject a lookback:finality mismatch");
         assertEquals(ImportJournal.PHASE_COMMITTED, core.journal.phase,
@@ -1029,12 +1063,217 @@ class SnapshotImportCoordinatorTest {
 
         SnapshotImportCoordinator.Completion correct =
                 new SnapshotImportCoordinator.Completion(f.floor(), f.membership(), f.images(),
-                        f.anchor(), f.terminator(), EPOCH - 1, true, null);
+                        f.anchor(), f.terminator(), EPOCH - 1, true, null, f.evidence());
         SnapshotImportCoordinator.RecoveryResult result = c.recover(correct);
         assertEquals(SnapshotImportCoordinator.RecoveryAction.ROLLED_FORWARD_COMMITTED_IMPORT,
                 result.action());
         assertEquals(1, core.completionWrites);
         assertNotNull(core.floor);
         assertNull(core.journal);
+    }
+
+    // ------------------------------------------------------------------
+    // Finding 4: COMMITTED roll-forward validates floor monotonicity before
+    // any staging discard, swap or marker write.
+    // ------------------------------------------------------------------
+
+    @Test
+    void committedRecoveryRefusesLowerFloorAndLeavesEverythingUnchanged() throws Exception {
+        Fixture f = fixture();
+        Fixture higher = fixtureAt(5008L, 626L, 5008L, 21);
+        FakeCoreJournal core = new FakeCoreJournal();
+        core.floor = higher.floor();
+        core.journal = new ImportJournal(ImportJournal.PHASE_COMMITTED, f.snapshotId(),
+                f.commitment(), CL, SLOT, EPOCH, f.stateRoot(), f.coverageDigest(),
+                List.of(new StoreEntry("a-store", f.rows().size(),
+                        SnapshotRecords.stagedHash(f.rows()))));
+        FakeStore a = new FakeStore("a-store");
+        a.stage(f.snapshotId(), f.rows());
+        SnapshotImportCoordinator c = coordinator(core, a);
+
+        byte[] floorBytes = core.floor.encode();
+        byte[] journalBytes = core.journal.encode();
+        SnapshotImportCoordinator.Completion completion =
+                new SnapshotImportCoordinator.Completion(f.floor(), f.membership(), f.images(),
+                        f.anchor(), f.terminator(), EPOCH - 1, true, null, f.evidence());
+
+        assertThrows(BlockStoreException.class, () -> c.recover(completion),
+                "a floor below the current floor must be refused before any roll-forward");
+
+        assertArrayEquals(floorBytes, core.floor.encode(),
+                "existing floor must remain untouched");
+        assertEquals(ImportJournal.PHASE_COMMITTED, core.journal.phase,
+                "the COMMITTED journal must stay for retry");
+        assertArrayEquals(journalBytes, core.journal.encode(),
+                "journal bytes must remain untouched");
+        assertEquals(0, core.completionWrites, "no completion may be written");
+        assertEquals(0, a.swapCalls, "no store may be swapped");
+        assertEquals(0, a.liveDomains(), "no live domain may change");
+        assertNull(a.readAppliedMarker(), "no applied marker may be written");
+        assertTrue(a.hasStaging(), "staging must not be discarded before monotonicity");
+    }
+
+    // ------------------------------------------------------------------
+    // Finding 5: staged rows and journal entries are bound before any swap.
+    // ------------------------------------------------------------------
+
+    @Test
+    void committedRecoveryRefusesMutatedStagingBeforeAnySwap() throws Exception {
+        Fixture f = fixture();
+        FakeCoreJournal core = new FakeCoreJournal();
+        core.journal = new ImportJournal(ImportJournal.PHASE_COMMITTED, f.snapshotId(),
+                f.commitment(), CL, SLOT, EPOCH, f.stateRoot(), f.coverageDigest(),
+                List.of(new StoreEntry("a-store", f.rows().size(),
+                        SnapshotRecords.stagedHash(f.rows()))));
+        FakeStore a = new FakeStore("a-store");
+        a.stage(f.snapshotId(), f.rows());
+        // Tamper with the durable staging after the COMMITTED journal: an extra
+        // row that the journal never described.
+        a.stage(f.snapshotId(), List.of(new StagedRow("lookback:ckpt", new byte[] { 9 },
+                new byte[] { 9 })));
+        SnapshotImportCoordinator c = coordinator(core, a);
+
+        SnapshotImportCoordinator.Completion completion =
+                new SnapshotImportCoordinator.Completion(f.floor(), f.membership(), f.images(),
+                        f.anchor(), f.terminator(), EPOCH - 1, true, null, f.evidence());
+        assertThrows(BlockStoreException.class, () -> c.recover(completion),
+                "staging that no longer matches the COMMITTED journal must be refused");
+
+        assertEquals(ImportJournal.PHASE_COMMITTED, core.journal.phase);
+        assertEquals(0, core.completionWrites);
+        assertEquals(0, a.swapCalls, "no swap may happen after a staging mismatch");
+        assertEquals(0, a.liveDomains());
+        assertNull(a.readAppliedMarker());
+        assertNull(core.floor);
+    }
+
+    @Test
+    void committedRecoveryRefusesJournalHashMismatchBeforeAnySwap() throws Exception {
+        Fixture f = fixture();
+        FakeCoreJournal core = new FakeCoreJournal();
+        core.journal = new ImportJournal(ImportJournal.PHASE_COMMITTED, f.snapshotId(),
+                f.commitment(), CL, SLOT, EPOCH, f.stateRoot(), f.coverageDigest(),
+                List.of(new StoreEntry("a-store", f.rows().size(), hash(77))));
+        FakeStore a = new FakeStore("a-store");
+        a.stage(f.snapshotId(), f.rows());
+        SnapshotImportCoordinator c = coordinator(core, a);
+
+        SnapshotImportCoordinator.Completion completion =
+                new SnapshotImportCoordinator.Completion(f.floor(), f.membership(), f.images(),
+                        f.anchor(), f.terminator(), EPOCH - 1, true, null, f.evidence());
+        assertThrows(BlockStoreException.class, () -> c.recover(completion),
+                "a journal stagedHash that does not re-hash must be refused");
+
+        assertEquals(ImportJournal.PHASE_COMMITTED, core.journal.phase);
+        assertEquals(0, a.swapCalls);
+        assertEquals(0, a.liveDomains());
+        assertNull(a.readAppliedMarker());
+    }
+
+    @Test
+    void committedRecoveryRefusesUnknownJournalStoreEntry() throws Exception {
+        Fixture f = fixture();
+        FakeCoreJournal core = new FakeCoreJournal();
+        core.journal = new ImportJournal(ImportJournal.PHASE_COMMITTED, f.snapshotId(),
+                f.commitment(), CL, SLOT, EPOCH, f.stateRoot(), f.coverageDigest(),
+                List.of(new StoreEntry("a-store", f.rows().size(),
+                        SnapshotRecords.stagedHash(f.rows())),
+                        new StoreEntry("ghost-store", 0L, SnapshotRecords.stagedHash(
+                                List.of()))));
+        FakeStore a = new FakeStore("a-store");
+        a.stage(f.snapshotId(), f.rows());
+        SnapshotImportCoordinator c = coordinator(core, a);
+
+        SnapshotImportCoordinator.Completion completion =
+                new SnapshotImportCoordinator.Completion(f.floor(), f.membership(), f.images(),
+                        f.anchor(), f.terminator(), EPOCH - 1, true, null, f.evidence());
+        assertThrows(BlockStoreException.class, () -> c.recover(completion));
+        assertEquals(0, a.swapCalls);
+        assertEquals(0, a.liveDomains());
+    }
+
+    @Test
+    void importRejectsStagedRowsThatDoNotCoverTheMembershipImages() throws Exception {
+        Fixture f = fixture();
+
+        // Extra row: a valid coverage domain row that no membership image owns.
+        FakeCoreJournal core = new FakeCoreJournal();
+        FakeStore a = new FakeStore("a-store");
+        SnapshotImportCoordinator c = coordinator(core, a);
+        List<StagedRow> extra = new ArrayList<>(f.rows());
+        extra.add(new StagedRow("pos_state:casper", new byte[] { 4 }, new byte[] { 5 }));
+        SnapshotImportCoordinator.ImportRequest extraRequest = new SnapshotImportCoordinator
+                .ImportRequest(f.snapshotId(), f.commitment(), CL, SLOT, EPOCH, f.stateRoot(),
+                        f.coverageDigest(), f.floor(), f.membership(), f.images(), f.anchor(),
+                        f.terminator(), EPOCH - 1, true,
+                        Map.of("a-store", extra), f.evidence());
+        assertThrows(BlockStoreException.class, () -> c.importSnapshot(extraRequest),
+                "an extra staged row must be refused");
+        assertFalse(a.hasStaging());
+        assertNull(core.journal);
+        assertEquals(0, a.swapCalls);
+
+        // Missing row: a membership leaf with no staged row.
+        List<StagedRow> missing = new ArrayList<>(f.rows());
+        missing.remove(missing.size() - 1);
+        SnapshotImportCoordinator.ImportRequest missingRequest = new SnapshotImportCoordinator
+                .ImportRequest(f.snapshotId(), f.commitment(), CL, SLOT, EPOCH, f.stateRoot(),
+                        f.coverageDigest(), f.floor(), f.membership(), f.images(), f.anchor(),
+                        f.terminator(), EPOCH - 1, true,
+                        Map.of("a-store", missing), f.evidence());
+        assertThrows(BlockStoreException.class, () -> c.importSnapshot(missingRequest),
+                "a missing staged row must be refused");
+        assertFalse(a.hasStaging());
+        assertEquals(0, a.swapCalls);
+
+        // Tampered value: the row exists but its value differs from the image.
+        List<StagedRow> tampered = new ArrayList<>(f.rows());
+        StagedRow first = tampered.get(0);
+        tampered.set(0, new StagedRow(first.domain, first.leafKey, new byte[] { 0, 0, 0 }));
+        SnapshotImportCoordinator.ImportRequest tamperedRequest = new SnapshotImportCoordinator
+                .ImportRequest(f.snapshotId(), f.commitment(), CL, SLOT, EPOCH, f.stateRoot(),
+                        f.coverageDigest(), f.floor(), f.membership(), f.images(), f.anchor(),
+                        f.terminator(), EPOCH - 1, true,
+                        Map.of("a-store", tampered), f.evidence());
+        assertThrows(BlockStoreException.class, () -> c.importSnapshot(tamperedRequest),
+                "a tampered staged value must be refused");
+        assertFalse(a.hasStaging());
+        assertEquals(0, a.swapCalls);
+    }
+
+    @Test
+    void importRejectsStagedRowsForAnUnknownStore() throws Exception {
+        Fixture f = fixture();
+        FakeCoreJournal core = new FakeCoreJournal();
+        FakeStore a = new FakeStore("a-store");
+        SnapshotImportCoordinator c = coordinator(core, a);
+        Map<String, List<StagedRow>> rows = new LinkedHashMap<>();
+        rows.put("a-store", f.rows());
+        rows.put("ghost-store", List.of(new StagedRow("pos_state:casper", new byte[] { 1 },
+                new byte[] { 2 })));
+        SnapshotImportCoordinator.ImportRequest request = new SnapshotImportCoordinator
+                .ImportRequest(f.snapshotId(), f.commitment(), CL, SLOT, EPOCH, f.stateRoot(),
+                        f.coverageDigest(), f.floor(), f.membership(), f.images(), f.anchor(),
+                        f.terminator(), EPOCH - 1, true, rows, f.evidence());
+        assertThrows(BlockStoreException.class, () -> c.importSnapshot(request));
+        assertFalse(a.hasStaging());
+        assertNull(core.journal);
+    }
+
+    @Test
+    void importRejectsUnknownStagedDomain() throws Exception {
+        Fixture f = fixture();
+        FakeCoreJournal core = new FakeCoreJournal();
+        FakeStore a = new FakeStore("a-store");
+        SnapshotImportCoordinator c = coordinator(core, a);
+        List<StagedRow> rows = new ArrayList<>(f.rows());
+        rows.add(new StagedRow("pos_state:not-a-domain", new byte[] { 1 }, new byte[] { 2 }));
+        SnapshotImportCoordinator.ImportRequest request = new SnapshotImportCoordinator
+                .ImportRequest(f.snapshotId(), f.commitment(), CL, SLOT, EPOCH, f.stateRoot(),
+                        f.coverageDigest(), f.floor(), f.membership(), f.images(), f.anchor(),
+                        f.terminator(), EPOCH - 1, true, Map.of("a-store", rows), f.evidence());
+        assertThrows(BlockStoreException.class, () -> c.importSnapshot(request));
+        assertFalse(a.hasStaging());
+        assertEquals(0, a.swapCalls);
     }
 }

@@ -57,7 +57,13 @@ class SnapshotFloorTerminatorDerivationTest {
         core.add(leaf("outputs", 1));
         modules.put("core", core);
         List<StateTree.Leaf> lookback = new ArrayList<>();
-        lookback.add(leaf("lookback:finality", 0));
+        // Authenticated lookback evidence bound to this checkpoint: the
+        // finality singleton and the checkpoint-epoch ckpt entry.
+        lookback.add(new LookbackCodec.FinalityEntry(highestFinalizedEpoch, h(12), true).toLeaf());
+        long ckptBoundaryChainlength = Math.min(chainlength, epoch * SLOTS);
+        byte[] ckptBoundaryHash = ckptBoundaryChainlength == chainlength ? h(4) : h(13);
+        lookback.add(new LookbackCodec.CkptEntry(epoch, ckptBoundaryHash, ckptBoundaryChainlength,
+                true, epoch <= highestFinalizedEpoch).toLeaf());
         List<FloorTerminator.BeaconRow> beaconRows =
                 List.of(new FloorTerminator.BeaconRow(h(4), chainlength, epoch, true));
         List<FloorTerminator.EventRow> eventRows = List.of(new FloorTerminator.EventRow(

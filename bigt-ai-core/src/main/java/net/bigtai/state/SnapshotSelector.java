@@ -37,6 +37,28 @@ public final class SnapshotSelector {
         }
     }
 
+    /**
+     * Reward-ancestry witness that proves a checkpoint is the canonical
+     * boundary of its logical epoch: a tip at or above the epoch boundary on
+     * the checkpoint's reward ancestry ({@code chainlength > epoch * slots}).
+     * Walking {@code epochBoundaryHash} from it must land on the checkpoint.
+     */
+    public record Witness(byte[] hash, long chainlength) {
+        public Witness {
+            if (hash == null || hash.length != 32) {
+                throw new IllegalArgumentException("witness hash must be 32 bytes");
+            }
+            if (chainlength < 0) {
+                throw new IllegalArgumentException("witness chainlength must be >= 0");
+            }
+            hash = hash.clone();
+        }
+
+        public byte[] hash() {
+            return hash.clone();
+        }
+    }
+
     /** Finalized checkpoint anchor on the beacon's reward ancestry. */
     public record Anchor(byte[] checkpointHash, long chainlength, long slot, long epoch) {
         public Anchor {
@@ -48,9 +70,19 @@ public final class SnapshotSelector {
     }
 
     /** The selected checkpoint at a boundary beacon. */
-    public record Selection(byte[] checkpointHash, long chainlength, long slot, long epoch) {
+    public record Selection(byte[] checkpointHash, long chainlength, long slot, long epoch,
+            Witness witness) {
         public Selection {
             checkpointHash = checkpointHash.clone();
+        }
+
+        /** Selection without an ancestry witness (cannot carry a missed-slot epoch). */
+        public Selection(byte[] checkpointHash, long chainlength, long slot, long epoch) {
+            this(checkpointHash, chainlength, slot, epoch, null);
+        }
+
+        public byte[] checkpointHash() {
+            return checkpointHash.clone();
         }
     }
 
@@ -94,8 +126,11 @@ public final class SnapshotSelector {
     }
 
     /**
-     * Selects the committed checkpoint for a beacon. Returns null when the
-     * beacon is not an epoch-start boundary or before the first finalized
+     * Selects the committed checkpoint for a beacon: the latest finalized
+     * checkpoint strictly below the beacon's chain epoch (inclusive upper
+     * bound {@code epoch - 1}, matching
+     * {@code SnapshotCommitmentService.defaultSelector}). Returns null when
+     * the beacon is not an epoch-start boundary or before the first finalized
      * epoch (the boundary-beacon commitment is then ZERO_HASH).
      */
     public static Selection select(byte[] beaconHash, long beaconChainlength,
@@ -106,12 +141,17 @@ public final class SnapshotSelector {
         if (beaconChainlength < 0) {
             throw new DeferredSelectionException("missing beacon chainlength");
         }
+        if (beaconHash == null || beaconHash.length != 32) {
+            throw new DeferredSelectionException("beacon ancestry anchor is unavailable");
+        }
         long epoch = beaconChainlength / slotsPerEpoch;
         if (epoch <= 0) {
             return null;
         }
+        // finalizedBelow's bound is EXCLUSIVE: passing epoch selects the latest
+        // finalized checkpoint with epoch <= epoch - 1.
         Anchor anchor = finality.finalizedBelow(beaconHash, beaconChainlength, slotsPerEpoch,
-                epoch - 1);
+                epoch);
         if (anchor == null) {
             return null;
         }
@@ -128,7 +168,7 @@ public final class SnapshotSelector {
             throw new DeferredSelectionException("checkpoint chainlength is not retained");
         }
         return new Selection(anchor.checkpointHash(), anchor.chainlength(), anchor.slot(),
-                anchor.epoch());
+                anchor.epoch(), new Witness(beaconHash, beaconChainlength));
     }
 
     /** R15 window start for the confirmed chainlength window at checkpoint C. */

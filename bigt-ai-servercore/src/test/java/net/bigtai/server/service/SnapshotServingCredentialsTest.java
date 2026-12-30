@@ -116,7 +116,17 @@ class SnapshotServingCredentialsTest {
             leaves.put("core", List.of(new StateTree.Leaf(
                     StateTree.keyMaterial("outputs", new StateCodec.Writer().u64(0).toBytes()),
                     "serving-value".getBytes(StandardCharsets.UTF_8))));
+            // Authenticated lookback evidence: the finality singleton, the
+            // checkpoint-epoch ckpt binding and the (empty) floorterm rows.
+            long ckptBoundaryChainlength = Math.min(CL,
+                    EPOCH * SnapshotConstants.SLOTS_PER_EPOCH);
+            byte[] ckptBoundaryHash = ckptBoundaryChainlength == CL
+                    ? checkpoint
+                    : filled(13, 32);
             leaves.put("lookback", List.of(
+                    new LookbackCodec.FinalityEntry(EPOCH - 1L, filled(12, 32), true).toLeaf(),
+                    new LookbackCodec.CkptEntry(EPOCH, ckptBoundaryHash, ckptBoundaryChainlength,
+                            true, false).toLeaf(),
                     new LookbackCodec.FloorTermEntry(List.of(), List.of(), List.of()).toLeaf()));
             leaves.put("validator", validatorResult.validatorLeaves());
             moduleLeaves = Map.copyOf(leaves);

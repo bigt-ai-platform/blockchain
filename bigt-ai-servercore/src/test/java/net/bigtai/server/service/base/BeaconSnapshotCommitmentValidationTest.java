@@ -80,7 +80,7 @@ class BeaconSnapshotCommitmentValidationTest {
 
     private static SnapshotCommitmentService serviceReturning(byte[] cp, byte[] commitment) {
         return new SnapshotCommitmentService(
-                (store, params, cpHash, cl, slot, epoch) -> commitment,
+                (store, params, cpHash, cl, slot, epoch, witness) -> commitment,
                 (store, params, bh, cl, slot, parent) ->
                         new SnapshotSelector.Selection(cp, 2 * SLOTS, SLOTS, 1L));
     }
@@ -112,7 +112,7 @@ class BeaconSnapshotCommitmentValidationTest {
         ServiceBaseCheck mismatched = new ServiceBaseCheck(
                 mock(ServerConfiguration.class), params, null, null);
         mismatched.setSnapshotCommitmentService(new SnapshotCommitmentService(
-                (s, p, cp, cl, slot, epoch) -> fill(11),
+                (s, p, cp, cl, slot, epoch, witness) -> fill(11),
                 (s, p, bh, cl, slot, parent) ->
                         new SnapshotSelector.Selection(fill(77), 2 * SLOTS, SLOTS, 1L)));
         assertFalse(mismatched.verifySnapshotCommitment(block,
@@ -126,7 +126,7 @@ class BeaconSnapshotCommitmentValidationTest {
         ServiceBaseCheck check = new ServiceBaseCheck(mock(ServerConfiguration.class), params,
                 null, null);
         check.setSnapshotCommitmentService(new SnapshotCommitmentService(
-                (s, p, cp, cl, slot, epoch) -> fill(9),
+                (s, p, cp, cl, slot, epoch, witness) -> fill(9),
                 SnapshotCommitmentService.defaultSelector((s, p, tip, cl, maxEpoch) -> {
                     throw new AssertionError("ancestry must not be read for a non-boundary beacon");
                 })));
@@ -144,7 +144,7 @@ class BeaconSnapshotCommitmentValidationTest {
         ServiceBaseCheck check = new ServiceBaseCheck(mock(ServerConfiguration.class), params,
                 null, null);
         check.setSnapshotCommitmentService(new SnapshotCommitmentService(
-                (s, p, cp, cl, slot, epoch) -> fill(9),
+                (s, p, cp, cl, slot, epoch, witness) -> fill(9),
                 (s, p, bh, cl, slot, parent) -> null));
         BlockStoreInterface store = mock(BlockStoreInterface.class);
         Block zero = beacon(params, SLOTS, 2 * SLOTS, Sha256Hash.ZERO_HASH);
@@ -160,7 +160,7 @@ class BeaconSnapshotCommitmentValidationTest {
         ServiceBaseCheck check = new ServiceBaseCheck(mock(ServerConfiguration.class),
                 unconfiguredParams(), null, null);
         check.setSnapshotCommitmentService(new SnapshotCommitmentService(
-                (s, p, cp, cl, slot, epoch) -> {
+                (s, p, cp, cl, slot, epoch, witness) -> {
                     throw new AssertionError("provider must not run on unconfigured chains");
                 },
                 (s, p, bh, cl, slot, parent) -> {
@@ -191,7 +191,7 @@ class BeaconSnapshotCommitmentValidationTest {
         ServiceBaseCheck missingSlot = new ServiceBaseCheck(
                 mock(ServerConfiguration.class), params, null, null);
         missingSlot.setSnapshotCommitmentService(new SnapshotCommitmentService(
-                (s, p, cp, cl, slot, epoch) -> fill(9),
+                (s, p, cp, cl, slot, epoch, witness) -> fill(9),
                 SnapshotCommitmentService.defaultSelector((s, p, tip, cl, maxEpoch) -> {
                     throw new AssertionError("no ancestry without a slot");
                 })));
@@ -204,7 +204,7 @@ class BeaconSnapshotCommitmentValidationTest {
         ServiceBaseCheck unreadable = new ServiceBaseCheck(
                 mock(ServerConfiguration.class), params, null, null);
         unreadable.setSnapshotCommitmentService(new SnapshotCommitmentService(
-                (s, p, cp, cl, slot, epoch) -> fill(9),
+                (s, p, cp, cl, slot, epoch, witness) -> fill(9),
                 (s, p, bh, cl, slot, parent) -> {
                     throw new SnapshotSelector.DeferredSelectionException("incomplete ancestry");
                 }));
