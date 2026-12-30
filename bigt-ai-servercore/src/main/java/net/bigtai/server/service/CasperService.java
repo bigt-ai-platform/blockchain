@@ -4756,10 +4756,35 @@ public class CasperService {
             Map<String, CanonicalLeakDelta> deltas = new java.util.LinkedHashMap<>();
             Map<String, String> deltaDeferReasons = new java.util.LinkedHashMap<>();
             if (leakActive) {
+                // Resolve the application-time basis identity from the chain
+                // ancestry once for this boundary. The seat read / frozen
+                // snapshot may be missing immutable fields (legacy rows) or
+                // carry C-tip identity and lifecycle columns that changed after
+                // the epoch basis; neither is safe to copy into the leak record.
+                AncestryFold leakFold;
+                AncestryFold.Derived basisDerived;
+                try {
+                    leakFold = AncestryFold.walk(boundaryBeacon.getHash(), boundaryChainlength,
+                            store, params);
+                    if (!leakFold.isComplete()) {
+                        return CanonicalLeakOutcome.unavailable(
+                                "leak-basis-ancestry-incomplete:" + boundaryBeacon.getHash());
+                    }
+                    basisDerived = leakFold.derive(store);
+                } catch (TransientCheckException e) {
+                    return CanonicalLeakOutcome.unavailable(
+                            "leak-basis-ancestry-unavailable:" + e.getMessage());
+                } catch (Exception e) {
+                    return CanonicalLeakOutcome.unavailable(
+                            "leak-basis-ancestry-unavailable:"
+                                    + (e.getMessage() == null ? "unreadable" : e.getMessage()));
+                }
+                long basisBound = BlockStoreInterface.activeSetPositionBound(boundaryChainlength,
+                        epoch, slotsPerEpoch);
                 Map<String, List<CanonicalBoundaryTransition>> boundaryTransitions;
                 try {
                     boundaryTransitions = canonicalBoundaryTransitions(epoch, boundaryBeacon,
-                            boundaryChainlength, slotsPerEpoch, store, params);
+                            boundaryChainlength, slotsPerEpoch, store, params, leakFold);
                 } catch (TransientCheckException e) {
                     return CanonicalLeakOutcome.unavailable(
                             "leak-boundary-transitions-unavailable:" + e.getMessage());
@@ -4785,22 +4810,29 @@ public class CasperService {
                     }
                     try {
                         // Reconstruct the application-time row from the epoch
-                        // basis (pre-boundary identity, flags and credentials)
-                        // and the same-boundary transitions. Reading the C-tip
-                        // row here copied post-boundary slashed/exiting flags
-                        // and a replaced seed identity, which skipped a
-                        // boundary top-up or added instead of replacing a seed.
+                        // basis and the same-boundary transitions. The basis row
+                        // is built from the authoritative stake generation or
+                        // seed identity at the basis bound with lifecycle flags
+                        // cleared; raw seat rows are not trusted for immutable
+                        // identity, activation or mutable C-tip flags.
                         StakeRecord basisRow = activeByPubkey.get(pubHex);
                         if (basisRow == null || basisRow.getAmount() == null) {
                             deltaDeferReasons.put(pubHex,
                                     "leak-basis-unavailable:" + pubHex);
                             continue;
                         }
+                        StakeRecord canonicalBasis = canonicalBasisStake(pre, pubkey, pubHex,
+                                basisRow, basisBound, basisDerived, store, params);
+                        if (canonicalBasis == null) {
+                            deltaDeferReasons.put(pubHex,
+                                    "leak-basis-identity-unavailable:" + pubHex);
+                            continue;
+                        }
                         List<CanonicalBoundaryTransition> transitions =
                                 boundaryTransitions.getOrDefault(pubHex, List.of());
                         CanonicalLeakDelta delta = canonicalLeakDelta(epoch, boundaryBeacon,
                                 boundaryChainlength, pre, delayCanonical, slotsPerEpoch,
-                                basisRow, pubkey, transitions, store, params);
+                                canonicalBasis, pubkey, transitions, store, params);
                         if (delta != null) {
                             deltas.put(pubHex, delta);
                         }
@@ -4839,7 +4871,8 @@ public class CasperService {
      */
     private static Map<String, List<CanonicalBoundaryTransition>> canonicalBoundaryTransitions(
             long epoch, Block boundaryBeacon, long boundaryChainlength, long slotsPerEpoch,
-            BlockStoreInterface store, NetworkParameters params) throws Exception {
+            BlockStoreInterface store, NetworkParameters params, AncestryFold precomputedFold)
+            throws Exception {
         long basisBound = BlockStoreInterface.activeSetPositionBound(boundaryChainlength, epoch,
                 slotsPerEpoch);
         if (boundaryChainlength <= basisBound) {
@@ -4923,8 +4956,9 @@ public class CasperService {
         // A reference confirmed in the window may also have an EARLIER
         // confirmation at or below the basis bound. Resolve the earliest
         // confirmation positions from the ancestry fold before replaying it.
-        AncestryFold fold = AncestryFold.walk(boundaryBeacon.getHash(), boundaryChainlength,
-                store, params);
+        AncestryFold fold = precomputedFold != null ? precomputedFold
+                : AncestryFold.walk(boundaryBeacon.getHash(), boundaryChainlength,
+                        store, params);
         if (!fold.isComplete()) {
             throw new TransientCheckException(
                     "leak-boundary-ancestry-incomplete:" + boundaryBeacon.getHash());
@@ -6964,6 +6998,167 @@ public class CasperService {
     }
 
     /**
+     * Builds the application-time basis row for one validator from the
+     * authoritative stake generation or genesis-seed identity active at the
+     * epoch basis bound. Immutable identity is hydrated from the chain when a
+     * legacy snapshot or mutated C-tip row omitted or replaced it, and mutable
+     * lifecycle flags are cleared.
+     */
+    private static StakeRecord canonicalBasisStake(BigInteger pre, byte[] pubkey, String pubHex,
+            StakeRecord basisRow, long basisBound, AncestryFold.Derived derived,
+            BlockStoreInterface store, NetworkParameters params) throws Exception {
+        StakeRecord out = new StakeRecord(pubkey, pre, basisRow.getWithdrawalCredentials());
+        out.setBlockHash(basisRow.getBlockHash());
+        out.setTxHash(basisRow.getTxHash());
+        out.setActivatedEpoch(basisRow.getActivatedEpoch());
+        out.setRandaoCommitment(basisRow.getRandaoCommitment());
+        // The seat read returns branch membership at the epoch basis, not the
+        // node's mutable C-tip lifecycle columns. Never carry slashed/exiting
+        // into the basis row: a validator slashed between the basis and C must
+        // still accept a same-boundary top-up exactly as an in-order apply did.
+        out.setSlashed(false);
+        out.setExiting(false);
+        out.setWithdrawableEpoch(-1L);
+
+        AncestryFold.BranchGeneration generation = basisGenerationAt(derived, pubHex, basisBound);
+        if (generation != null) {
+            Sha256Hash origin = generation.originStakeBlock();
+            boolean sameIdentity = origin != null && origin.equals(basisRow.getBlockHash());
+            if (origin != null) {
+                out.setBlockHash(origin);
+            }
+            if (generation.withdrawalCredentials() != null) {
+                out.setWithdrawalCredentials(generation.withdrawalCredentials());
+            }
+            if (generation.txHash() != null) {
+                out.setTxHash(generation.txHash());
+            }
+            if ((!sameIdentity || out.getActivatedEpoch() < 0)
+                    && generation.activationEpoch() >= 0) {
+                out.setActivatedEpoch(generation.activationEpoch());
+            }
+            if (out.getRandaoCommitment() == null && origin != null) {
+                Block stakeBlock = store.get(origin);
+                if (stakeBlock != null
+                        && stakeBlock.getBlockType() == BlockType.BLOCKTYPE_STAKE) {
+                    out.setRandaoCommitment(
+                            StakeService.randaoCommitmentFromStakeBlock(stakeBlock));
+                }
+            }
+            return out;
+        }
+
+        boolean rowSeed = out.getBlockHash() == null && out.getTxHash() != null;
+        boolean configuredSeed = net.bigtai.store.GenesisValidatorSeeds
+                .configuredSeed(pubkey) != null
+                || StakeService.seedReplacementAmountForPubkey(pubkey, store) != null;
+        boolean blockAfterBasis = false;
+        if (out.getBlockHash() != null) {
+            long confirmedAt = StakeService.earliestStakeConfirmationPosition(
+                    out.getBlockHash(), store);
+            blockAfterBasis = confirmedAt >= 0 && confirmedAt > basisBound;
+        }
+        if (rowSeed || (configuredSeed && (out.getBlockHash() == null || blockAfterBasis))) {
+            // A genesis seed has no STAKE generation at the basis. The live
+            // basis row (or an encoded snapshot) carries the synthetic seed
+            // marker; hydrate it from the seed configuration when a legacy
+            // snapshot dropped the tx hash.
+            out.setBlockHash(null);
+            Sha256Hash marker = net.bigtai.store.GenesisValidatorSeeds.seedMarker(pubkey);
+            if (marker != null) {
+                out.setTxHash(marker);
+            }
+            if (net.bigtai.store.GenesisValidatorSeeds.configuredSeed(pubkey) != null) {
+                out.setWithdrawalCredentials(net.bigtai.store.GenesisValidatorSeeds
+                        .withdrawalCredentials(pubkey));
+            }
+            if (out.getActivatedEpoch() < 0) {
+                out.setActivatedEpoch(0L);
+            }
+            return out;
+        }
+
+        if (out.getBlockHash() != null) {
+            // Legacy snapshot rows (pre-identity encoding) and fixture rows can
+            // be missing immutable identity. Hydrate only from a source that
+            // names the same STAKE generation, never from a replaced C-tip row.
+            try {
+                StakeRecord local = store.getStakeDeposit(pubkey);
+                if (local != null && out.getBlockHash().equals(local.getBlockHash())) {
+                    if (out.getWithdrawalCredentials() == null) {
+                        out.setWithdrawalCredentials(local.getWithdrawalCredentials());
+                    }
+                    if (out.getTxHash() == null) {
+                        out.setTxHash(local.getTxHash());
+                    }
+                    if (out.getActivatedEpoch() < 0 && local.getActivatedEpoch() >= 0) {
+                        out.setActivatedEpoch(local.getActivatedEpoch());
+                    }
+                    if (out.getRandaoCommitment() == null) {
+                        out.setRandaoCommitment(local.getRandaoCommitment());
+                    }
+                }
+            } catch (Exception ignore) {
+                // Missing local row is not proof of a different identity; the
+                // immutable fields below may still be recoverable from the body.
+            }
+            if (out.getWithdrawalCredentials() == null || out.getTxHash() == null
+                    || out.getActivatedEpoch() < 0 || out.getRandaoCommitment() == null) {
+                Block stakeBlock = store.get(out.getBlockHash());
+                if (stakeBlock != null
+                        && stakeBlock.getBlockType() == BlockType.BLOCKTYPE_STAKE) {
+                    StakeRecord fromBlock = StakeService.stakeRecordFromBlock(stakeBlock,
+                            store, params);
+                    if (fromBlock != null) {
+                        if (out.getWithdrawalCredentials() == null) {
+                            out.setWithdrawalCredentials(fromBlock.getWithdrawalCredentials());
+                        }
+                        if (out.getTxHash() == null) {
+                            out.setTxHash(fromBlock.getTxHash());
+                        }
+                        if (out.getActivatedEpoch() < 0) {
+                            out.setActivatedEpoch(fromBlock.getActivatedEpoch());
+                        }
+                        if (out.getRandaoCommitment() == null) {
+                            out.setRandaoCommitment(fromBlock.getRandaoCommitment());
+                        }
+                    }
+                }
+            }
+        }
+        return out;
+    }
+
+    /**
+     * The STAKE generation active at the epoch basis position: the latest
+     * generation whose confirmation entry position is at or below the basis
+     * bound. Same-boundary transitions (confirmation position above the basis)
+     * are replayed separately, never folded into the basis identity.
+     */
+    private static AncestryFold.BranchGeneration basisGenerationAt(
+            AncestryFold.Derived derived, String pubHex, long basisBound) {
+        if (derived == null || derived.generations() == null || pubHex == null) {
+            return null;
+        }
+        AncestryFold.BranchGeneration best = null;
+        for (AncestryFold.BranchGeneration g : derived.generations()) {
+            if (g == null || !pubHex.equals(g.pubkeyHex()) || g.originStakeBlock() == null) {
+                continue;
+            }
+            if (basisBound >= 0 && g.startPosition() > basisBound) {
+                continue;
+            }
+            if (best == null || g.startPosition() > best.startPosition()
+                    || (g.startPosition() == best.startPosition()
+                            && g.originStakeBlock().toString()
+                                    .compareTo(best.originStakeBlock().toString()) > 0)) {
+                best = g;
+            }
+        }
+        return best;
+    }
+
+    /**
      * Read-only canonical delta replay for one validator at the epoch boundary.
      * Mirrors the arithmetic in {@link #applyInactivityLeak} without mutating
      * any row: same basis, quadratic delta, clamp and bond-swap plan.
@@ -6993,9 +7188,12 @@ public class CasperService {
         application.setTxHash(v.getTxHash());
         application.setActivatedEpoch(v.getActivatedEpoch());
         application.setRandaoCommitment(v.getRandaoCommitment());
-        application.setSlashed(v.isSlashed());
-        application.setExiting(v.isExiting());
-        application.setWithdrawableEpoch(v.getWithdrawableEpoch());
+        // Like the live in-order apply, the basis row is a plain active
+        // membership record. Lifecycle mutations come only from the replayed
+        // same-boundary transitions below.
+        application.setSlashed(false);
+        application.setExiting(false);
+        application.setWithdrawableEpoch(-1L);
         if (transitions != null) {
             for (CanonicalBoundaryTransition transition : transitions) {
                 if (transition == null) {

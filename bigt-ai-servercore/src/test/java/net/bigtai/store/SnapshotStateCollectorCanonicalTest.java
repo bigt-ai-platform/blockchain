@@ -47,6 +47,7 @@ import net.bigtai.server.service.BranchFactTestSupport;
 import net.bigtai.server.service.CasperService;
 import net.bigtai.server.service.InactivityLeakMath;
 import net.bigtai.server.service.PenaltySink;
+import net.bigtai.server.service.SlotService;
 import net.bigtai.server.service.StakeService;
 import net.bigtai.script.ScriptBuilder;
 import net.bigtai.state.CoverageEntries;
@@ -441,6 +442,25 @@ class SnapshotStateCollectorCanonicalTest {
                         new byte[32], h(402).getBytes()));
         f.pos.put("ancckpt/" + FloorTerminator.floorKey(floorBeacon.getHash().getBytes()),
                 terminator.toBytes());
+    }
+
+    /**
+     * Writes a real frozen boundary snapshot through the production writer so
+     * the regression exercises {@code encodeValidatorSnapshot}/
+     * {@code decodeSnapshot} rather than injecting a prebuilt record list.
+     */
+    private static void installValidatorSnapshot(Fixture f, long snapshotEpoch, Block boundary,
+            long boundaryChainEpoch, StakeRecord... active) throws Exception {
+        List<StakeRecord> saved = new ArrayList<>(f.activeStakes);
+        f.activeStakes.clear();
+        f.activeStakes.addAll(Arrays.asList(active));
+        try {
+            SlotService.snapshotValidatorsForEpoch(snapshotEpoch, boundary.getHash(), f.store,
+                    f.params.getSlotsPerEpoch(), boundaryChainEpoch);
+        } finally {
+            f.activeStakes.clear();
+            f.activeStakes.addAll(saved);
+        }
     }
 
     private static void assertSameLeaves(String what, List<StateTree.Leaf> a,
@@ -4030,6 +4050,355 @@ class SnapshotStateCollectorCanonicalTest {
         assertTrue(r.deferred().stream()
                         .noneMatch(d -> d.contains("pos_state:leak")),
                 r.deferred().toString());
+    }
+
+    @Test
+    void encodedValidatorSnapshotRestoresBasisIdentityForValueRealLeakRecord()
+            throws Exception {
+        long slots = 8L;
+        Fixture f = new Fixture(params(slots));
+        PQKey validator = PQKey.createNew();
+        byte[] pub = validator.getPubKey();
+        String pubHex = hex(pub);
+        byte[] creds = validator.getPubKeyHash();
+        BigInteger amount = StakeService.MIN_STAKE;
+        long activation = 10L;
+
+        Block stake = BranchFactTestSupport.stakeBlock(f.params, f.genesis, validator,
+                amount, 10L);
+        f.putBlock(stake, 4800L, -1L, true);
+        Sha256Hash stakeTx = stake.getTransactions().get(0).getHash();
+        Block oldBeacon = f.beacon(f.genesis, f.genesis, 4810L, 4810L * slots,
+                List.of(stake.getHash()));
+        f.recordConfirmed(oldBeacon, List.of(stake));
+        f.pos.put("stakeact/" + stake.getHash(),
+                Long.toString(activation).getBytes(StandardCharsets.UTF_8));
+        Block floorBeacon = f.beacon(oldBeacon, oldBeacon, 4900L, 4900L * slots, List.of());
+        f.recordConfirmed(floorBeacon, List.of());
+        Block leakBeacon = f.beacon(floorBeacon, floorBeacon, 4904L, 4904L * slots, List.of());
+        f.recordConfirmed(leakBeacon, List.of());
+        long leakEpoch = 4904L / slots - 1L;
+
+        StakeRecord basis = new StakeRecord(pub, amount, creds);
+        basis.setBlockHash(stake.getHash());
+        basis.setTxHash(stakeTx);
+        basis.setActivatedEpoch(activation);
+        basis.setRandaoCommitment(StakeService.randaoCommitmentFromStakeBlock(stake));
+        installValidatorSnapshot(f, 611L, floorBeacon, 612L, basis);
+        f.activeStakes.clear();
+
+        List<StakeRecord> seated = SlotService.seatValidatorsForEpoch(leakEpoch, leakBeacon,
+                f.store, slots);
+        assertEquals(1, seated.size(),
+                "seat read must resolve the encoded posvalidators boundary row");
+        assertEquals(stake.getHash(), seated.get(0).getBlockHash());
+        assertEquals(stakeTx, seated.get(0).getTxHash());
+        assertEquals(hex(creds), hex(seated.get(0).getWithdrawalCredentials()));
+        assertEquals(activation, seated.get(0).getActivatedEpoch());
+
+        List<StakeRecord> decoded = SlotService.getBoundaryValidatorSnapshot(611L,
+                floorBeacon.getHash(), f.store, slots);
+        assertEquals(1, decoded.size(), "frozen snapshot must decode");
+        StakeRecord snap = decoded.get(0);
+        assertEquals(stake.getHash(), snap.getBlockHash(),
+                "encoded snapshot must restore the STAKE block identity");
+        assertEquals(stakeTx, snap.getTxHash(),
+                "encoded snapshot must restore the STAKE tx hash");
+        assertEquals(hex(creds), hex(snap.getWithdrawalCredentials()),
+                "encoded snapshot must restore withdrawal credentials");
+        assertEquals(activation, snap.getActivatedEpoch(),
+                "encoded snapshot must restore the activation epoch");
+        assertEquals(amount, snap.getAmount());
+
+        // The live C-tip row has since been slashed/exited. Replay must use
+        // the decoded basis identity and not these mutable flags.
+        StakeRecord cTip = new StakeRecord(pub, amount, creds);
+        cTip.setBlockHash(stake.getHash());
+        cTip.setTxHash(stakeTx);
+        cTip.setActivatedEpoch(activation);
+        cTip.setSlashed(true);
+        cTip.setExiting(true);
+        when(f.store.getStakeDeposit(pub)).thenReturn(cTip);
+
+        StakeBond original = new StakeBond(stake.getHash(), stakeTx, 0, pub, amount, 0L);
+        original.setBurnedAt(4904L);
+        original.setBurnedBy(leakBeacon.getHash());
+        f.bonds.put(pubHex, List.of(original));
+
+        CasperService.CanonicalLeakOutcome outcome =
+                CasperService.canonicalLeakOutcome(leakEpoch, leakBeacon, f.store, f.params);
+        assertTrue(outcome.available(), outcome.deferReason());
+        assertTrue(outcome.leakActive(), "leak epoch must be active");
+        assertEquals(amount, outcome.basis().get(pubHex));
+        BigInteger nominal = InactivityLeakMath.delta(amount,
+                outcome.delayCanonical(), slots);
+        BigInteger reduced = amount.subtract(nominal);
+        assertTrue(reduced.signum() > 0);
+        CasperService.CanonicalLeakDelta delta = outcome.deltas().get(pubHex);
+        assertNotNull(delta, "encoded snapshot basis must produce a delta");
+        String expected = expectedValueRealLeakRecord(amount, reduced, nominal,
+                leakBeacon.getHash(), CasperService.canonicalLeakMintTxHash(leakEpoch, pub),
+                reduced, activation, creds, f.params, List.of(original));
+        assertEquals(expected, delta.recordValue(),
+                "canonical record bytes must match a simulated live apply");
+    }
+
+    @Test
+    void encodedValidatorSnapshotPreservesSeedIdentityForBoundaryReplacement()
+            throws Exception {
+        long slots = 8L;
+        Fixture f = new Fixture(params(slots));
+        PQKey validator = PQKey.createNew();
+        byte[] pub = validator.getPubKey();
+        String pubHex = hex(pub);
+        byte[] creds = validator.getPubKeyHash();
+        BigInteger seedAmount = StakeService.MIN_STAKE;
+        BigInteger replacementAmount = StakeService.MIN_STAKE.multiply(BigInteger.valueOf(2));
+
+        Block floorBeacon = f.beacon(f.genesis, f.genesis, 4900L, 4900L * slots, List.of());
+        f.recordConfirmed(floorBeacon, List.of());
+        Block replacement = BranchFactTestSupport.stakeBlock(f.params, floorBeacon, validator,
+                replacementAmount, 20L);
+        f.putBlock(replacement, 4904L, -1L, true);
+        Block leakBeacon = f.beacon(floorBeacon, floorBeacon, 4904L, 4904L * slots,
+                List.of(replacement.getHash()));
+        f.recordConfirmed(leakBeacon, List.of(replacement));
+        Block c = f.beacon(leakBeacon, leakBeacon, 4912L, 4912L * slots, List.of());
+        f.recordConfirmed(c, List.of());
+        long leakEpoch = 4904L / slots - 1L;
+
+        StakeRecord seed = new StakeRecord(pub, seedAmount, creds);
+        seed.setTxHash(GenesisValidatorSeeds.seedMarker(pub));
+        seed.setActivatedEpoch(0L);
+        installValidatorSnapshot(f, 611L, floorBeacon, 612L, seed);
+        f.activeStakes.clear();
+
+        List<StakeRecord> seated = SlotService.seatValidatorsForEpoch(leakEpoch, leakBeacon,
+                f.store, slots);
+        assertEquals(1, seated.size(),
+                "seat read must resolve the encoded seed snapshot row");
+        assertNull(seated.get(0).getBlockHash(), "seed basis must stay block-less");
+        assertEquals(GenesisValidatorSeeds.seedMarker(pub), seated.get(0).getTxHash(),
+                "encoded seed snapshot must restore the seed marker");
+        assertEquals(hex(creds), hex(seated.get(0).getWithdrawalCredentials()));
+        assertEquals(0L, seated.get(0).getActivatedEpoch());
+
+        List<StakeRecord> decoded = SlotService.getBoundaryValidatorSnapshot(611L,
+                floorBeacon.getHash(), f.store, slots);
+        assertEquals(1, decoded.size(), "frozen seed snapshot must decode");
+        assertNull(decoded.get(0).getBlockHash(), "seed basis must stay block-less");
+        assertEquals(GenesisValidatorSeeds.seedMarker(pub), decoded.get(0).getTxHash(),
+                "encoded seed snapshot must restore the seed marker");
+        assertEquals(hex(creds), hex(decoded.get(0).getWithdrawalCredentials()));
+        assertEquals(0L, decoded.get(0).getActivatedEpoch());
+
+        // The C-tip row is the replacement STAKE (post-boundary identity).
+        StakeRecord cTip = new StakeRecord(pub, replacementAmount, creds);
+        cTip.setBlockHash(replacement.getHash());
+        cTip.setTxHash(replacement.getTransactions().get(0).getHash());
+        cTip.setActivatedEpoch(0L);
+        when(f.store.getStakeDeposit(pub)).thenReturn(cTip);
+        StakeBond replacementBond = new StakeBond(replacement.getHash(),
+                replacement.getTransactions().get(0).getHash(), 0, pub, replacementAmount, 0L);
+        replacementBond.setBurnedAt(4904L);
+        replacementBond.setBurnedBy(leakBeacon.getHash());
+        f.bonds.put(pubHex, List.of(replacementBond));
+
+        CasperService.CanonicalLeakOutcome outcome =
+                CasperService.canonicalLeakOutcome(leakEpoch, leakBeacon, f.store, f.params);
+        assertTrue(outcome.available(), outcome.deferReason());
+        assertTrue(outcome.leakActive(), "leak epoch must be active");
+        BigInteger nominal = InactivityLeakMath.delta(seedAmount,
+                outcome.delayCanonical(), slots);
+        BigInteger reduced = replacementAmount.subtract(nominal);
+        assertTrue(reduced.signum() > 0);
+        CasperService.CanonicalLeakDelta delta = outcome.deltas().get(pubHex);
+        assertNotNull(delta, "seed replacement delta must derive from encoded snapshot");
+        assertEquals(nominal, delta.applied());
+        assertEquals(reduced, delta.reduced());
+        String expected = expectedValueRealLeakRecord(seedAmount, reduced, nominal,
+                leakBeacon.getHash(), CasperService.canonicalLeakMintTxHash(leakEpoch, pub),
+                reduced, 0L, creds, f.params, List.of(replacementBond));
+        assertEquals(expected, delta.recordValue(),
+                "seed replacement must replace, not add to, the boundary STAKE");
+        assertFalse(delta.recordValue().contains(":" + seedAmount.add(replacementAmount) + ":"));
+    }
+
+    @Test
+    void fallbackSeatRowClearsPostBoundaryLifecycleFlagsForBoundaryTopUp() throws Exception {
+        long slots = 8L;
+        Fixture f = new Fixture(params(slots));
+        PQKey validator = PQKey.createNew();
+        byte[] pub = validator.getPubKey();
+        String pubHex = hex(pub);
+        byte[] creds = validator.getPubKeyHash();
+        BigInteger baselineAmount = StakeService.MIN_STAKE;
+        BigInteger topUpAmount = StakeService.MIN_STAKE;
+
+        Block stake = BranchFactTestSupport.stakeBlock(f.params, f.genesis, validator,
+                baselineAmount, 10L);
+        f.putBlock(stake, 50L, -1L, true);
+        Sha256Hash stakeTx = stake.getTransactions().get(0).getHash();
+        Block oldBeacon = f.beacon(f.genesis, f.genesis, 100L, 800L,
+                List.of(stake.getHash()));
+        f.recordConfirmed(oldBeacon, List.of(stake));
+        Block floorBeacon = f.beacon(oldBeacon, oldBeacon, 4900L, 39_200L, List.of());
+        f.recordConfirmed(floorBeacon, List.of());
+        Block topUp = BranchFactTestSupport.stakeBlock(f.params, floorBeacon, validator,
+                topUpAmount, 20L);
+        f.putBlock(topUp, 4904L, -1L, true);
+        Block leakBeacon = f.beacon(floorBeacon, floorBeacon, 4904L, 39_232L,
+                List.of(topUp.getHash()));
+        f.recordConfirmed(leakBeacon, List.of(topUp));
+        Block c = f.beacon(leakBeacon, leakBeacon, 4912L, 39_296L, List.of());
+        f.recordConfirmed(c, List.of());
+        long leakEpoch = 4904L / slots - 1L;
+
+        // Fallback row from the ancestry reader: correct amount/identity but
+        // C-tip lifecycle columns already mutated after the epoch boundary.
+        StakeRecord fallbackRow = new StakeRecord(pub, baselineAmount, creds);
+        fallbackRow.setBlockHash(stake.getHash());
+        fallbackRow.setTxHash(stakeTx);
+        fallbackRow.setActivatedEpoch(0L);
+        fallbackRow.setSlashed(true);
+        fallbackRow.setExiting(true);
+        when(f.store.getActiveStakeDepositsOnAncestry(anyLong(), any(Sha256Hash.class)))
+                .thenAnswer(inv -> {
+                    Sha256Hash anchor = inv.getArgument(1);
+                    if (anchor.equals(floorBeacon.getHash())) {
+                        return new ArrayList<>();
+                    }
+                    if (anchor.equals(leakBeacon.getHash())) {
+                        return new ArrayList<>(List.of(fallbackRow));
+                    }
+                    return new ArrayList<>();
+                });
+
+        List<StakeRecord> seat = SlotService.seatValidatorsForEpoch(leakEpoch, leakBeacon,
+                f.store, slots);
+        assertEquals(1, seat.size(), "fixture must take the non-snapshot fallback seat path");
+        assertFalse(seat.get(0).isSlashed(),
+                "fallback seat row must not carry the node-local slashed column");
+        assertFalse(seat.get(0).isExiting(),
+                "fallback seat row must not carry the node-local exiting column");
+
+        StakeBond original = new StakeBond(stake.getHash(), stakeTx, 0, pub,
+                baselineAmount, 0L);
+        original.setBurnedAt(4904L);
+        original.setBurnedBy(leakBeacon.getHash());
+        StakeBond topUpBond = new StakeBond(topUp.getHash(),
+                topUp.getTransactions().get(0).getHash(), 0, pub, topUpAmount, 0L);
+        topUpBond.setBurnedAt(4904L);
+        topUpBond.setBurnedBy(leakBeacon.getHash());
+        f.bonds.put(pubHex, List.of(original, topUpBond));
+
+        CasperService.CanonicalLeakOutcome outcome =
+                CasperService.canonicalLeakOutcome(leakEpoch, leakBeacon, f.store, f.params);
+        assertTrue(outcome.available(), outcome.deferReason());
+        assertTrue(outcome.leakActive(), "leak epoch must be active");
+        BigInteger nominal = InactivityLeakMath.delta(baselineAmount,
+                outcome.delayCanonical(), slots);
+        BigInteger current = baselineAmount.add(topUpAmount);
+        BigInteger reduced = current.subtract(nominal);
+        assertTrue(reduced.signum() > 0);
+        CasperService.CanonicalLeakDelta delta = outcome.deltas().get(pubHex);
+        assertNotNull(delta, "fallback basis must still apply the boundary top-up");
+        assertEquals(nominal, delta.applied());
+        assertEquals(reduced, delta.reduced());
+        String expected = expectedValueRealLeakRecord(baselineAmount, reduced, nominal,
+                leakBeacon.getHash(), CasperService.canonicalLeakMintTxHash(leakEpoch, pub),
+                reduced, 0L, creds, f.params, List.of(original, topUpBond));
+        assertEquals(expected, delta.recordValue(),
+                "post-boundary C-tip flags must not skip the top-up transition");
+    }
+
+    @Test
+    void fallbackSeatRowHydratesSeedIdentityReplacedAfterBasis() throws Exception {
+        long slots = 8L;
+        String prevSeeds = System.getProperty(GenesisValidatorSeeds.PROPERTY);
+        try {
+            Fixture f = new Fixture(params(slots));
+            PQKey validator = PQKey.createNew();
+            byte[] pub = validator.getPubKey();
+            String pubHex = hex(pub);
+            byte[] creds = validator.getPubKeyHash();
+            BigInteger seedAmount = StakeService.MIN_STAKE;
+            BigInteger replacementAmount = StakeService.MIN_STAKE
+                    .multiply(BigInteger.valueOf(2));
+            System.setProperty(GenesisValidatorSeeds.PROPERTY,
+                    pubHex + ":" + seedAmount);
+
+            Block floorBeacon = f.beacon(f.genesis, f.genesis, 4900L, 39_200L, List.of());
+            f.recordConfirmed(floorBeacon, List.of());
+            Block replacement = BranchFactTestSupport.stakeBlock(f.params, floorBeacon,
+                    validator, replacementAmount, 20L);
+            f.putBlock(replacement, 4904L, -1L, true);
+            Block leakBeacon = f.beacon(floorBeacon, floorBeacon, 4904L, 39_232L,
+                    List.of(replacement.getHash()));
+            f.recordConfirmed(leakBeacon, List.of(replacement));
+            Block c = f.beacon(leakBeacon, leakBeacon, 4912L, 39_296L, List.of());
+            f.recordConfirmed(c, List.of());
+            long leakEpoch = 4904L / slots - 1L;
+
+            // Fallback row's identity was mutated to the post-boundary
+            // replacement: even its block/tx hash point at the replacement
+            // STAKE. The basis is still the configured genesis seed.
+            StakeRecord fallbackRow = new StakeRecord(pub, seedAmount, creds);
+            fallbackRow.setBlockHash(replacement.getHash());
+            fallbackRow.setTxHash(replacement.getTransactions().get(0).getHash());
+            fallbackRow.setActivatedEpoch(0L);
+            fallbackRow.setSlashed(true);
+            fallbackRow.setExiting(true);
+            when(f.store.getActiveStakeDepositsOnAncestry(anyLong(),
+                    any(Sha256Hash.class))).thenAnswer(inv -> {
+                        Sha256Hash anchor = inv.getArgument(1);
+                        if (anchor.equals(floorBeacon.getHash())) {
+                            return new ArrayList<>();
+                        }
+                        if (anchor.equals(leakBeacon.getHash())) {
+                            return new ArrayList<>(List.of(fallbackRow));
+                        }
+                        return new ArrayList<>();
+                    });
+
+            List<StakeRecord> seat = SlotService.seatValidatorsForEpoch(leakEpoch, leakBeacon,
+                    f.store, slots);
+            assertEquals(1, seat.size(), "fixture must take the non-snapshot fallback seat path");
+            assertFalse(seat.get(0).isSlashed());
+            assertFalse(seat.get(0).isExiting());
+
+            StakeBond replacementBond = new StakeBond(replacement.getHash(),
+                    replacement.getTransactions().get(0).getHash(), 0, pub,
+                    replacementAmount, 0L);
+            replacementBond.setBurnedAt(4904L);
+            replacementBond.setBurnedBy(leakBeacon.getHash());
+            f.bonds.put(pubHex, List.of(replacementBond));
+
+            CasperService.CanonicalLeakOutcome outcome =
+                    CasperService.canonicalLeakOutcome(leakEpoch, leakBeacon, f.store, f.params);
+            assertTrue(outcome.available(), outcome.deferReason());
+            assertTrue(outcome.leakActive(), "leak epoch must be active");
+            BigInteger nominal = InactivityLeakMath.delta(seedAmount,
+                    outcome.delayCanonical(), slots);
+            BigInteger reduced = replacementAmount.subtract(nominal);
+            assertTrue(reduced.signum() > 0);
+            CasperService.CanonicalLeakDelta delta = outcome.deltas().get(pubHex);
+            assertNotNull(delta, "mutated fallback identity must still replay as a seed replacement");
+            assertEquals(nominal, delta.applied());
+            assertEquals(reduced, delta.reduced());
+            String expected = expectedValueRealLeakRecord(seedAmount, reduced, nominal,
+                    leakBeacon.getHash(), CasperService.canonicalLeakMintTxHash(leakEpoch, pub),
+                    reduced, 0L, creds, f.params, List.of(replacementBond));
+            assertEquals(expected, delta.recordValue(),
+                    "seed replacement arithmetic must use the configured seed, not the mutated C-tip row");
+            assertFalse(delta.recordValue().contains(":" + seedAmount.add(replacementAmount) + ":"));
+        } finally {
+            if (prevSeeds == null) {
+                System.clearProperty(GenesisValidatorSeeds.PROPERTY);
+            } else {
+                System.setProperty(GenesisValidatorSeeds.PROPERTY, prevSeeds);
+            }
+        }
     }
 
     @Test

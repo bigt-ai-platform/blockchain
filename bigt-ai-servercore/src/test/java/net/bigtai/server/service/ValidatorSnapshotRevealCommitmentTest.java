@@ -3,6 +3,7 @@ package net.bigtai.server.service;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -164,6 +165,29 @@ class ValidatorSnapshotRevealCommitmentTest {
         assertThrows(TransientCheckException.class,
                 () -> SlotService.getValidatorSnapshot(2L, store.proxy()),
                 "a legacy shared snapshot row must fail closed, not decode as uncommitted");
+    }
+
+    @Test
+    void legacyFiveFieldBoundarySnapshotStillDecodes() {
+        FixtureStore store = new FixtureStore(activeValidator());
+        store.put(genesis);
+        store.put(boundary);
+        String legacy = Utils.HEX.encode(validator.getPubKey()) + ":10:"
+                + Utils.HEX.encode(stakeBlockHash.getBytes()) + ":"
+                + Utils.HEX.encode(commitment) + ":77";
+        store.pos.put("posvalidators/" + SlotService.boundarySnapshotKey(2L, boundary.getHash()),
+                legacy.getBytes(StandardCharsets.UTF_8));
+
+        List<StakeRecord> read = SlotService.getValidatorSnapshot(2L, boundary.getHash(),
+                store.proxy(), spe);
+        assertEquals(1, read.size(), "legacy five-field row must remain readable");
+        assertEquals(stakeBlockHash, read.get(0).getBlockHash());
+        assertEquals(Utils.HEX.encode(commitment),
+                Utils.HEX.encode(read.get(0).getRandaoCommitment()));
+        assertEquals(77L, read.get(0).getLeaseEndEpoch());
+        assertNull(read.get(0).getTxHash(),
+                "legacy row has no stake identity and must decode with it absent");
+        assertEquals(-1L, read.get(0).getActivatedEpoch());
     }
 
     private StakeRecord activeValidator() {

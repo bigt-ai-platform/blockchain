@@ -578,8 +578,13 @@ public class SlotService {
                 }
             }
         }
+        // The ancestry read filters branch membership at the epoch bound but
+        // returns the live mutable stake rows, whose slashed/exiting columns
+        // describe this node's confirmation tip rather than the epoch basis.
+        // Seat consumers must see the same branch-only membership view as a
+        // frozen snapshot, so clear those mutable lifecycle flags here.
         List<StakeRecord> active = store.getActiveStakeDepositsOnAncestry(epoch, anchorHash);
-        return active != null ? active : new java.util.ArrayList<>();
+        return active != null ? chainMembershipCopies(active) : new java.util.ArrayList<>();
     }
 
     /**
@@ -1104,12 +1109,32 @@ public class SlotService {
             // an "uncommitted" seed on the proposer/verifier path. The block
             // hash lets a reader recover the commitment from STAKE ancestry
             // when the inline field is absent.
+            Sha256Hash txHash = v.getTxHash();
+            boolean seed = v.getBlockHash() == null
+                    && (txHash != null
+                            || net.bigtai.store.GenesisValidatorSeeds
+                                    .configuredSeed(v.getPubkey()) != null);
+            if (seed && txHash == null) {
+                txHash = net.bigtai.store.GenesisValidatorSeeds.seedMarker(v.getPubkey());
+            }
+            // The freeze also preserves the immutable stake identity the
+            // canonical leak replay and bond/payee rules need: credentials, the
+            // origin tx hash (or synthetic seed marker), the activation epoch
+            // and an explicit seed flag. Encoding only the election fields
+            // reconstructed a credential-less, negative-activation record whose
+            // leak record bytes and seed-replacement arithmetic disagreed with
+            // the live stake row.
             sb.append(Utils.HEX.encode(v.getPubkey())).append(':').append(v.getAmount().longValue())
                     .append(':').append(v.getBlockHash() == null ? ""
                             : Utils.HEX.encode(v.getBlockHash().getBytes()))
                     .append(':').append(v.getRandaoCommitment() == null ? ""
                             : Utils.HEX.encode(v.getRandaoCommitment()))
-                    .append(':').append(v.getLeaseEndEpoch());
+                    .append(':').append(v.getLeaseEndEpoch())
+                    .append(':').append(v.getWithdrawalCredentials() == null ? ""
+                            : Utils.HEX.encode(v.getWithdrawalCredentials()))
+                    .append(':').append(txHash == null ? "" : txHash)
+                    .append(':').append(v.getActivatedEpoch())
+                    .append(':').append(seed ? '1' : '0');
         }
         return sb.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8);
     }
@@ -1430,7 +1455,8 @@ public class SlotService {
                 throw new TransientCheckException(
                         "legacy validator snapshot record lacks proposer identity fields");
             }
-            if ((fields.length != 4 && fields.length != 5) || fields[0].isEmpty()) {
+            if ((fields.length != 4 && fields.length != 5 && fields.length != 9)
+                    || fields[0].isEmpty()) {
                 throw new TransientCheckException("malformed validator snapshot record");
             }
             StakeRecord record = new StakeRecord(Utils.HEX.decode(fields[0]),
@@ -1456,11 +1482,57 @@ public class SlotService {
                 }
                 record.setRandaoCommitment(commitment);
             }
-            if (fields.length == 5) {
+            if (fields.length == 5 || fields.length == 9) {
                 try {
                     record.setLeaseEndEpoch(Long.parseLong(fields[4]));
                 } catch (NumberFormatException e) {
                     throw new TransientCheckException("malformed validator snapshot lease", e);
+                }
+            }
+            if (fields.length == 9) {
+                if (!fields[5].isEmpty()) {
+                    try {
+                        record.setWithdrawalCredentials(Utils.HEX.decode(fields[5]));
+                    } catch (Exception e) {
+                        throw new TransientCheckException(
+                                "malformed validator snapshot credentials", e);
+                    }
+                }
+                if (!fields[6].isEmpty()) {
+                    try {
+                        record.setTxHash(Sha256Hash.wrap(fields[6]));
+                    } catch (Exception e) {
+                        throw new TransientCheckException(
+                                "malformed validator snapshot stake tx hash", e);
+                    }
+                }
+                try {
+                    record.setActivatedEpoch(Long.parseLong(fields[7]));
+                } catch (NumberFormatException e) {
+                    throw new TransientCheckException(
+                            "malformed validator snapshot activation epoch", e);
+                }
+                boolean seed;
+                if ("1".equals(fields[8])) {
+                    seed = true;
+                } else if ("0".equals(fields[8])) {
+                    seed = false;
+                } else {
+                    throw new TransientCheckException(
+                            "malformed validator snapshot seed marker");
+                }
+                if (seed) {
+                    if (record.getBlockHash() != null) {
+                        throw new TransientCheckException(
+                                "genesis-seed validator snapshot carries a stake block");
+                    }
+                    if (record.getTxHash() == null) {
+                        record.setTxHash(net.bigtai.store.GenesisValidatorSeeds
+                                .seedMarker(record.getPubkey()));
+                    }
+                    if (record.getActivatedEpoch() < 0) {
+                        record.setActivatedEpoch(0L);
+                    }
                 }
             }
             list.add(record);
