@@ -4784,20 +4784,23 @@ public class CasperService {
                         continue;
                     }
                     try {
-                        StakeRecord v = store.getStakeDeposit(pubkey);
-                        if (v == null) {
-                            v = activeByPubkey.get(pubHex);
-                        }
-                        if (v == null || v.getAmount() == null) {
+                        // Reconstruct the application-time row from the epoch
+                        // basis (pre-boundary identity, flags and credentials)
+                        // and the same-boundary transitions. Reading the C-tip
+                        // row here copied post-boundary slashed/exiting flags
+                        // and a replaced seed identity, which skipped a
+                        // boundary top-up or added instead of replacing a seed.
+                        StakeRecord basisRow = activeByPubkey.get(pubHex);
+                        if (basisRow == null || basisRow.getAmount() == null) {
                             deltaDeferReasons.put(pubHex,
-                                    "leak-stake-unavailable:" + pubHex);
+                                    "leak-basis-unavailable:" + pubHex);
                             continue;
                         }
                         List<CanonicalBoundaryTransition> transitions =
                                 boundaryTransitions.getOrDefault(pubHex, List.of());
                         CanonicalLeakDelta delta = canonicalLeakDelta(epoch, boundaryBeacon,
-                                boundaryChainlength, pre, delayCanonical, slotsPerEpoch, v, pubkey,
-                                transitions, store, params);
+                                boundaryChainlength, pre, delayCanonical, slotsPerEpoch,
+                                basisRow, pubkey, transitions, store, params);
                         if (delta != null) {
                             deltas.put(pubHex, delta);
                         }
@@ -7021,6 +7024,14 @@ public class CasperService {
                 } else if (transition.kind() == 'L') {
                     Boolean applied = StakeService.slashAppliedOnBranch(
                             transition.confirmingBeacon(), transition.blockHash(), store);
+                    if (applied == null) {
+                        // Every confirmed slashing writes its terminal branch
+                        // outcome. Missing outcome state cannot prove an
+                        // applied slash; defer instead of fabricating one.
+                        throw new TransientCheckException(
+                                "leak-boundary-slash-outcome-unavailable:"
+                                        + transition.blockHash());
+                    }
                     if (Boolean.FALSE.equals(applied)) {
                         continue;
                     }
@@ -7259,6 +7270,11 @@ public class CasperService {
      * epoch) did not exist when this leak applied: including it would inflate
      * {@code bondedTotal} and the recorded burn list when replaying consecutive
      * leak epochs from the C-tip bond table.
+     *
+     * <p>A pruned creating block is resolved from the branch facts and the
+     * branch-keyed confirmation ledger. If the creation kind or confirmation
+     * position cannot be established, the check fails closed so the leak delta
+     * defers instead of admitting the bond into an earlier epoch.</p>
      */
     private static boolean bondExistsAtBoundary(net.bigtai.core.StakeBond bond,
             Sha256Hash boundaryHash, long boundaryChainlength, BlockStoreInterface store)
@@ -7267,23 +7283,108 @@ public class CasperService {
             return true;
         }
         Block creation = store.get(bond.getBlockHash());
-        if (creation == null) {
-            return true; // legacy row whose creating block is unavailable
+        if (creation != null) {
+            if (creation.getBlockType() == BlockType.BLOCKTYPE_BEACON) {
+                return beaconBondExistsAtBoundary(bond.getBlockHash(), boundaryHash,
+                        boundaryChainlength, store);
+            }
+            if (creation.getBlockType() == BlockType.BLOCKTYPE_STAKE) {
+                // Production confirmation writes only the branch-keyed
+                // <stakeHash>:<beaconHash> row; the legacy single-key reader sees
+                // -1 for every chain-confirmed STAKE and wrongly admitted a bond
+                // confirmed after this leak boundary into an earlier epoch's burn
+                // list and bonded total. Use the branch-aware confirmation fact.
+                return StakeService.stakeConfirmedOnAncestry(bond.getBlockHash(), boundaryHash,
+                        boundaryChainlength, store);
+            }
+            return true;
         }
-        if (creation.getBlockType() == BlockType.BLOCKTYPE_BEACON) {
-            long position = chainlengthOfBlock(creation, store);
-            return position >= 0 && position < boundaryChainlength;
-        }
-        if (creation.getBlockType() == BlockType.BLOCKTYPE_STAKE) {
-            // Production confirmation writes only the branch-keyed
-            // <stakeHash>:<beaconHash> row; the legacy single-key reader sees
-            // -1 for every chain-confirmed STAKE and wrongly admitted a bond
-            // confirmed after this leak boundary into an earlier epoch's burn
-            // list and bonded total. Use the branch-aware confirmation fact.
+        // Creating block pruned: recover the kind and recorded confirmation
+        // position from durable branch facts/ledger rows.
+        BranchFacts.ActionFact action = BranchFacts.readAction(bond.getBlockHash(), store);
+        if (action != null) {
+            if (action.kind() != 'S') {
+                throw new TransientCheckException(
+                        "leak-bond-creation-kind-unavailable:" + bond.getBlockHash());
+            }
             return StakeService.stakeConfirmedOnAncestry(bond.getBlockHash(), boundaryHash,
                     boundaryChainlength, store);
         }
-        return true;
+        BranchFacts.BeaconFact beaconFact = BranchFacts.read(bond.getBlockHash(), store);
+        if (beaconFact != null) {
+            return beaconBondExistsAtBoundary(bond.getBlockHash(), boundaryHash,
+                    boundaryChainlength, store);
+        }
+        // A replacement bond minted by a pruned beacon records a
+        // self-confirmation row keyed <beaconHash>:<beaconHash>. A STAKE block
+        // is confirmed by a different beacon, so the row distinguishes them
+        // even when no beacon fact is retained.
+        if (StakeService.selfStakeConfirmationPosition(bond.getBlockHash(), store) >= 0) {
+            return beaconBondExistsAtBoundary(bond.getBlockHash(), boundaryHash,
+                    boundaryChainlength, store);
+        }
+        if (StakeService.hasStakeConfirmationRecord(bond.getBlockHash(), store)) {
+            return StakeService.stakeConfirmedOnAncestry(bond.getBlockHash(), boundaryHash,
+                    boundaryChainlength, store);
+        }
+        throw new TransientCheckException(
+                "leak-bond-creation-unavailable:" + bond.getBlockHash());
+    }
+
+    /**
+     * True when a bond minted by {@code creationBeacon} existed before the
+     * leak boundary. The minting beacon must sit strictly below the boundary
+     * (a replacement minted by the boundary itself did not exist when that
+     * leak applied) and on the boundary's reward ancestry.
+     */
+    private static boolean beaconBondExistsAtBoundary(Sha256Hash creationBeacon,
+            Sha256Hash boundaryHash, long boundaryChainlength, BlockStoreInterface store)
+            throws Exception {
+        if (creationBeacon == null || boundaryHash == null) {
+            return false;
+        }
+        long position;
+        Block creation = store.get(creationBeacon);
+        if (creation != null) {
+            position = chainlengthOfBlock(creation, store);
+        } else {
+            BranchFacts.BeaconFact fact = BranchFacts.read(creationBeacon, store);
+            position = fact != null ? fact.chainlength()
+                    : StakeService.selfStakeConfirmationPosition(creationBeacon, store);
+        }
+        if (position < 0 || position >= boundaryChainlength) {
+            return false;
+        }
+        return beaconOnBoundaryAncestry(creationBeacon, boundaryHash, store);
+    }
+
+    /** True when {@code candidate} is an ancestor beacon of {@code boundaryHash}. */
+    private static boolean beaconOnBoundaryAncestry(Sha256Hash candidate, Sha256Hash boundaryHash,
+            BlockStoreInterface store) throws Exception {
+        if (candidate == null || boundaryHash == null) {
+            return false;
+        }
+        if (candidate.equals(boundaryHash)) {
+            return true;
+        }
+        Sha256Hash cursor = boundaryHash;
+        Set<Sha256Hash> visited = new HashSet<>();
+        while (cursor != null && visited.add(cursor)) {
+            if (cursor.equals(candidate)) {
+                return true;
+            }
+            net.bigtai.server.service.base.SettlementReferences.RewardStep step =
+                    net.bigtai.server.service.base.SettlementReferences.rewardStep(cursor, store);
+            if (step == null || step.terminal()) {
+                return false;
+            }
+            cursor = step.prevRewardHash();
+            if (visited.size() > 200_000) {
+                throw new TransientCheckException(
+                        "leak-bond-creation-ancestry-exhausted:" + boundaryHash);
+            }
+        }
+        return false;
     }
 
     private static LeakBondSwap planLeakBondSwapWithBonds(long epoch, Block boundaryBeacon,

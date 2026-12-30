@@ -1860,6 +1860,53 @@ public class StakeService {
     }
 
     /**
+     * True when the confirmation ledger has any row (legacy or branch-keyed)
+     * for {@code stakeBlockHash}, including the self-confirmation row written
+     * for a leak replacement bond minted by a beacon.
+     */
+    public static boolean hasStakeConfirmationRecord(Sha256Hash stakeBlockHash,
+            BlockStoreInterface store) {
+        if (stakeBlockHash == null || store == null) {
+            return false;
+        }
+        try {
+            if (store.getPosState(STAKE_CONFIRMATION_SERVICE, stakeBlockHash.toString()) != null) {
+                return true;
+            }
+            Map<String, byte[]> rows = store.getPosStateByServicePrefix(
+                    STAKE_CONFIRMATION_SERVICE, stakeBlockHash.toString() + ":");
+            return rows != null && !rows.isEmpty();
+        } catch (net.bigtai.server.data.TransientCheckException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "stake confirmation ledger is not readable for " + stakeBlockHash, e);
+        }
+    }
+
+    /**
+     * The chainlength on the self-confirmation row {@code <hash>:<hash>} that
+     * {@code applyLeakBondSwap} writes when a replacement bond is minted by a
+     * beacon, or {@code -1} when absent. A STAKE block is never confirmed by
+     * itself, so this row identifies a pruned replacement beacon.
+     */
+    public static long selfStakeConfirmationPosition(Sha256Hash beaconHash,
+            BlockStoreInterface store) {
+        if (beaconHash == null || store == null) {
+            return -1L;
+        }
+        try {
+            byte[] raw = store.getPosState(STAKE_CONFIRMATION_SERVICE,
+                    beaconHash + ":" + beaconHash);
+            return parsePosition(raw);
+        } catch (net.bigtai.server.data.TransientCheckException e) {
+            throw e;
+        } catch (Exception e) {
+            return -1L;
+        }
+    }
+
+    /**
      * B0/C-9 (2026-12-04 review): the EARLIEST chainlength at which a STAKE
      * block was confirmed on any branch, reading the branch-keyed ledger too.
      * {@link #stakeConfirmingChainlength} only sees the legacy single-key row,
