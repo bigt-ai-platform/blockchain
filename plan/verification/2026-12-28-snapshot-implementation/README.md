@@ -1220,8 +1220,10 @@ verified by this evidence:
    new checkpoint/leaf set), and there is no benchmark evidence for the plan's
    root-time targets;
    genuinely unavailable ancestry/stake/fee-baseline inputs still fail closed
-   with explicit `deferred` diagnostics. The candidate selector's conservative exact-boundary
-   `e-2` choice is documented above. A configured genesis-pinned
+   with explicit `deferred` diagnostics. The earlier candidate selector's exact-boundary
+   `e-2` choice was removed by the 2026-12-30 review (C2): both candidate and stored
+   paths now use the single `e-1` rule; see
+   `../2026-12-30-consensus-reset-review/README.md`. A configured genesis-pinned
    `moduleSetAuthorityPubkey` is required for nonzero commitments; an
    all-zero/unconfigured key retains the pre-protocol ZERO behavior, so an
    operator must supply the real key at a fresh genesis.

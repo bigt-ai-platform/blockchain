@@ -1,0 +1,56 @@
+command: mvn -B verify
+tree: working tree whose code/test content equals commit 426ebcaf1
+started: 2026-12-30T08:35:42Z
+finished: 2026-12-30T09:12:25Z
+duration: 36:41 min
+exit: 0
+result: BUILD SUCCESS, all 8 modules SUCCESS
+tests: 3529 tests, 0 failures, 0 errors, 27 skipped, 796 test-record entries / 795 unique classes
+module totals:
+- bigt-ai-core: 662 tests, 0 failures/errors, 8 skipped
+- bigt-ai-servercore: 1816 surefire + 16 failsafe, 0 failures/errors
+- bigt-ai-bridge: 294 tests, 0 failures/errors
+- layer0-server: 292 surefire + 98 failsafe, 0 failures/errors, 11 skipped
+- l1-order-server: 274 surefire + 3 failsafe, 0 failures/errors, 8 skipped
+- l1-payment-server: 8 tests, 0 failures/errors
+- l1-social-server: 66 tests, 0 failures/errors
+log: /goal-home/.jcode/scratch/verify2.log
+
+targeted C1-C7 gate:
+command: mvn -B -pl bigt-ai-servercore -am test -Dtest='SnapshotFloorVerifierTest,SnapshotRecordsTest,StateTreeTest,SnapshotSelectorTest,SnapshotCommitmentServiceTest,SnapshotCommitmentDbTest,SnapshotStateCollectorTest,SnapshotStateCollectorCanonicalTest,SnapshotStateCollectorDbTest,SnapshotStateRootParityDbTest,SnapshotComputationTest,SnapshotFloorAssemblerTest,SnapshotImportCoordinatorTest,SnapshotImportStoreDbTest,SnapshotImportTableSwapDbTest,SnapshotSyncServiceTest,SnapshotSyncDbTest,SnapshotRootCacheTest,KafkaFloorOffsetMarkerTest,KafkaFloorOffsetTrackerTest,KafkaFloorOffsetBootstrapTest,LeakTopUpSlashTest,ValidatorSnapshotRevealCommitmentTest,BridgeSidecarVoteIntakeTest,CasperBridgeSidecarFoldTest' -Dsurefire.failIfNoSpecifiedTests=false
+started: 2026-12-30T09:13:44Z
+finished: 2026-12-30T09:14:50Z
+duration: 1:06 min
+exit: 0
+result: BUILD SUCCESS
+tests: 226 tests across 25 classes (33 bigt-ai-core, 193 bigt-ai-servercore), 0 failures, 0 errors, 0 skipped
+log: /goal-home/.jcode/scratch/targeted-c1-c7.log
+
+package gate:
+command: mvn -q -DskipTests package
+commit: 426ebcaf1
+exit: 0
+log: /goal-home/.jcode/scratch/package-c1-c7.log
+
+layer dependency guard:
+command: helper/check-layer-deps.sh
+commit: 426ebcaf1
+exit: 0
+result: layer-dependency guard: OK
+
+whitespace gate:
+command: git diff --check
+commit: 426ebcaf1
+exit: 0
+
+earlier failed full run:
+tree: pre-C5-fixture-fix working tree
+exit: 1
+result: 1816 servercore tests, 6 TransientCheck errors in BridgeSidecarVoteIntakeTest,
+  CasperBridgeSidecarFoldTest, LeakTopUpSlashTest and ValidatorSnapshotRevealCommitmentTest
+cause: C5 ancestry hydration probed synthetic anchors with no reward ancestry link and
+  the seed-confirmation position probe ran unconditionally
+resolution: gated ancestry hydration on a real reward ancestry link, kept row-local
+  hydration for synthetic anchors, and only probe seed confirmation position when a
+  configured seed needs it; final tree passed the full verify above
+log: /goal-home/.jcode/scratch/verify.log
