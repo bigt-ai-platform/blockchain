@@ -73,7 +73,8 @@ public final class SnapshotFloorAssembler {
     public record Bundle(SnapshotFloor floor, FloorMembership membership,
             Map<String, FloorMembershipImage> membershipImages, HeaderChainAnchor anchor,
             FloorTerminator terminator, SnapshotImportCoordinator.Completion completion,
-            SnapshotFloorVerifier.ChainIdentity identity) {
+            SnapshotFloorVerifier.ChainIdentity identity,
+            long expectedHighestFinalizedEpoch, boolean expectedFinalityComplete) {
         public Bundle {
             membershipImages = java.util.Collections.unmodifiableMap(
                     new LinkedHashMap<>(membershipImages));
@@ -173,8 +174,10 @@ public final class SnapshotFloorAssembler {
         SnapshotFloorVerifier.verify(floor, membership, images, anchor, terminator, identity,
                 in.highestFinalizedEpoch(), in.finalityComplete());
         SnapshotImportCoordinator.Completion completion = new SnapshotImportCoordinator.Completion(
-                floor, membership, images, anchor, terminator, null);
-        return new Bundle(floor, membership, images, anchor, terminator, completion, identity);
+                floor, membership, images, anchor, terminator,
+                in.highestFinalizedEpoch(), in.finalityComplete(), null);
+        return new Bundle(floor, membership, images, anchor, terminator, completion, identity,
+                in.highestFinalizedEpoch(), in.finalityComplete());
     }
 
     /** Commits a verified bundle through the core-store completion transaction. */

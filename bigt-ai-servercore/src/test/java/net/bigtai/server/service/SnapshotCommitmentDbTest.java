@@ -47,6 +47,7 @@ import net.bigtai.params.TestParams;
 import net.bigtai.server.data.TransientCheckException;
 import net.bigtai.state.CoverageEntries;
 import net.bigtai.state.CoverageEntry;
+import net.bigtai.state.SnapshotFloorVerifier;
 import net.bigtai.state.SnapshotRecords.SnapshotFloor;
 import net.bigtai.store.LocalFloorService;
 import net.bigtai.store.PostgreSQLFullBlockStore;
@@ -240,6 +241,36 @@ class SnapshotCommitmentDbTest {
      * invariance against populated production-like module tables created with
      * the exact L1 store DDL (contract/EVM/order/security/userdata/staking).
      */
+    @Test
+    void missedSlotBoundaryCarriesCanonicalLogicalEpoch() throws Exception {
+        // Block 23 is the first block at/below the epoch-3 boundary (24) on
+        // this ancestry (the boundary slot at chainlength 24 is missed), so
+        // the finalized anchor epoch is 3 while chainlength/SLOTS is 2.
+        Block checkpoint = beads.get(23L);
+        long logicalEpoch = 3L;
+        byte[] genesisHash = genesis.getHash().getBytes();
+        SnapshotComputation.Result result = SnapshotComputation.compute(storeA, params,
+                checkpoint.getHash(), 0L, genesisHash, SnapshotFloor.FLOOR_SOURCE_LOCAL,
+                logicalEpoch);
+        SnapshotFloor floor = result.floorBundle().floor();
+        assertEquals(logicalEpoch, floor.checkpointEpoch,
+                "floor H| epoch must carry the canonical logical checkpoint epoch");
+        assertEquals(logicalEpoch, result.floorBundle().terminator().header.epoch);
+        assertTrue(logicalEpoch != checkpoint.getHeight() / SLOTS,
+                "fixture must exercise a missed-slot boundary where chainlength/SLOTS differs");
+        assertTrue(result.highestFinalizedEpoch() <= floor.checkpointEpoch - 1L,
+                "highestFinalizedEpoch must be strictly below the checkpoint epoch");
+
+        byte[] provider = SnapshotCommitmentService.computePostgreSqlSnapshotCommitment(storeA,
+                params, checkpoint.getHash(), 23L, 23L, logicalEpoch);
+        assertArrayEquals(result.body().body().snapshotCommitment(), provider,
+                "provider must use the same canonical logical epoch");
+        SnapshotFloorVerifier.verify(floor, result.floorBundle().membership(),
+                result.floorBundle().membershipImages(), result.floorBundle().anchor(),
+                result.floorBundle().terminator(), result.floorBundle().identity(),
+                result.highestFinalizedEpoch(), result.finalityComplete());
+    }
+
     @Test
     void realPostgresPopulatedModuleTablesProviderParityAndInvariance() throws Exception {
         Block checkpoint = beads.get(16L);

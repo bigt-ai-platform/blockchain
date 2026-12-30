@@ -7007,126 +7007,8 @@ public class CasperService {
     private static StakeRecord canonicalBasisStake(BigInteger pre, byte[] pubkey, String pubHex,
             StakeRecord basisRow, long basisBound, AncestryFold.Derived derived,
             BlockStoreInterface store, NetworkParameters params) throws Exception {
-        StakeRecord out = new StakeRecord(pubkey, pre, basisRow.getWithdrawalCredentials());
-        out.setBlockHash(basisRow.getBlockHash());
-        out.setTxHash(basisRow.getTxHash());
-        out.setActivatedEpoch(basisRow.getActivatedEpoch());
-        out.setRandaoCommitment(basisRow.getRandaoCommitment());
-        // The seat read returns branch membership at the epoch basis, not the
-        // node's mutable C-tip lifecycle columns. Never carry slashed/exiting
-        // into the basis row: a validator slashed between the basis and C must
-        // still accept a same-boundary top-up exactly as an in-order apply did.
-        out.setSlashed(false);
-        out.setExiting(false);
-        out.setWithdrawableEpoch(-1L);
-
-        AncestryFold.BranchGeneration generation = basisGenerationAt(derived, pubHex, basisBound);
-        if (generation != null) {
-            Sha256Hash origin = generation.originStakeBlock();
-            boolean sameIdentity = origin != null && origin.equals(basisRow.getBlockHash());
-            if (origin != null) {
-                out.setBlockHash(origin);
-            }
-            if (generation.withdrawalCredentials() != null) {
-                out.setWithdrawalCredentials(generation.withdrawalCredentials());
-            }
-            if (generation.txHash() != null) {
-                out.setTxHash(generation.txHash());
-            }
-            if ((!sameIdentity || out.getActivatedEpoch() < 0)
-                    && generation.activationEpoch() >= 0) {
-                out.setActivatedEpoch(generation.activationEpoch());
-            }
-            if (out.getRandaoCommitment() == null && origin != null) {
-                Block stakeBlock = store.get(origin);
-                if (stakeBlock != null
-                        && stakeBlock.getBlockType() == BlockType.BLOCKTYPE_STAKE) {
-                    out.setRandaoCommitment(
-                            StakeService.randaoCommitmentFromStakeBlock(stakeBlock));
-                }
-            }
-            return out;
-        }
-
-        boolean rowSeed = out.getBlockHash() == null && out.getTxHash() != null;
-        boolean configuredSeed = net.bigtai.store.GenesisValidatorSeeds
-                .configuredSeed(pubkey) != null
-                || StakeService.seedReplacementAmountForPubkey(pubkey, store) != null;
-        boolean blockAfterBasis = false;
-        if (out.getBlockHash() != null) {
-            long confirmedAt = StakeService.earliestStakeConfirmationPosition(
-                    out.getBlockHash(), store);
-            blockAfterBasis = confirmedAt >= 0 && confirmedAt > basisBound;
-        }
-        if (rowSeed || (configuredSeed && (out.getBlockHash() == null || blockAfterBasis))) {
-            // A genesis seed has no STAKE generation at the basis. The live
-            // basis row (or an encoded snapshot) carries the synthetic seed
-            // marker; hydrate it from the seed configuration when a legacy
-            // snapshot dropped the tx hash.
-            out.setBlockHash(null);
-            Sha256Hash marker = net.bigtai.store.GenesisValidatorSeeds.seedMarker(pubkey);
-            if (marker != null) {
-                out.setTxHash(marker);
-            }
-            if (net.bigtai.store.GenesisValidatorSeeds.configuredSeed(pubkey) != null) {
-                out.setWithdrawalCredentials(net.bigtai.store.GenesisValidatorSeeds
-                        .withdrawalCredentials(pubkey));
-            }
-            if (out.getActivatedEpoch() < 0) {
-                out.setActivatedEpoch(0L);
-            }
-            return out;
-        }
-
-        if (out.getBlockHash() != null) {
-            // Legacy snapshot rows (pre-identity encoding) and fixture rows can
-            // be missing immutable identity. Hydrate only from a source that
-            // names the same STAKE generation, never from a replaced C-tip row.
-            try {
-                StakeRecord local = store.getStakeDeposit(pubkey);
-                if (local != null && out.getBlockHash().equals(local.getBlockHash())) {
-                    if (out.getWithdrawalCredentials() == null) {
-                        out.setWithdrawalCredentials(local.getWithdrawalCredentials());
-                    }
-                    if (out.getTxHash() == null) {
-                        out.setTxHash(local.getTxHash());
-                    }
-                    if (out.getActivatedEpoch() < 0 && local.getActivatedEpoch() >= 0) {
-                        out.setActivatedEpoch(local.getActivatedEpoch());
-                    }
-                    if (out.getRandaoCommitment() == null) {
-                        out.setRandaoCommitment(local.getRandaoCommitment());
-                    }
-                }
-            } catch (Exception ignore) {
-                // Missing local row is not proof of a different identity; the
-                // immutable fields below may still be recoverable from the body.
-            }
-            if (out.getWithdrawalCredentials() == null || out.getTxHash() == null
-                    || out.getActivatedEpoch() < 0 || out.getRandaoCommitment() == null) {
-                Block stakeBlock = store.get(out.getBlockHash());
-                if (stakeBlock != null
-                        && stakeBlock.getBlockType() == BlockType.BLOCKTYPE_STAKE) {
-                    StakeRecord fromBlock = StakeService.stakeRecordFromBlock(stakeBlock,
-                            store, params);
-                    if (fromBlock != null) {
-                        if (out.getWithdrawalCredentials() == null) {
-                            out.setWithdrawalCredentials(fromBlock.getWithdrawalCredentials());
-                        }
-                        if (out.getTxHash() == null) {
-                            out.setTxHash(fromBlock.getTxHash());
-                        }
-                        if (out.getActivatedEpoch() < 0) {
-                            out.setActivatedEpoch(fromBlock.getActivatedEpoch());
-                        }
-                        if (out.getRandaoCommitment() == null) {
-                            out.setRandaoCommitment(fromBlock.getRandaoCommitment());
-                        }
-                    }
-                }
-            }
-        }
-        return out;
+        return EpochBasisStakeIdentity.canonical(pre, pubkey, pubHex, basisRow, basisBound,
+                derived, store, params);
     }
 
     /**
@@ -7137,25 +7019,7 @@ public class CasperService {
      */
     private static AncestryFold.BranchGeneration basisGenerationAt(
             AncestryFold.Derived derived, String pubHex, long basisBound) {
-        if (derived == null || derived.generations() == null || pubHex == null) {
-            return null;
-        }
-        AncestryFold.BranchGeneration best = null;
-        for (AncestryFold.BranchGeneration g : derived.generations()) {
-            if (g == null || !pubHex.equals(g.pubkeyHex()) || g.originStakeBlock() == null) {
-                continue;
-            }
-            if (basisBound >= 0 && g.startPosition() > basisBound) {
-                continue;
-            }
-            if (best == null || g.startPosition() > best.startPosition()
-                    || (g.startPosition() == best.startPosition()
-                            && g.originStakeBlock().toString()
-                                    .compareTo(best.originStakeBlock().toString()) > 0)) {
-                best = g;
-            }
-        }
-        return best;
+        return EpochBasisStakeIdentity.generationAt(derived, pubHex, basisBound);
     }
 
     /**
@@ -7477,8 +7341,11 @@ public class CasperService {
     private static boolean bondExistsAtBoundary(net.bigtai.core.StakeBond bond,
             Sha256Hash boundaryHash, long boundaryChainlength, BlockStoreInterface store)
             throws Exception {
-        if (bond.getBlockHash() == null || boundaryChainlength < 0) {
-            return true;
+        if (bond.getBlockHash() == null) {
+            throw new TransientCheckException("leak-bond-creation-unavailable:null");
+        }
+        if (boundaryChainlength < 0) {
+            throw new TransientCheckException("leak-boundary-position-unavailable");
         }
         Block creation = store.get(bond.getBlockHash());
         if (creation != null) {
@@ -7495,7 +7362,9 @@ public class CasperService {
                 return StakeService.stakeConfirmedOnAncestry(bond.getBlockHash(), boundaryHash,
                         boundaryChainlength, store);
             }
-            return true;
+            throw new TransientCheckException(
+                    "leak-bond-creation-kind-unavailable:" + bond.getBlockHash()
+                            + ":" + creation.getBlockType());
         }
         // Creating block pruned: recover the kind and recorded confirmation
         // position from durable branch facts/ledger rows.
@@ -7539,7 +7408,8 @@ public class CasperService {
             Sha256Hash boundaryHash, long boundaryChainlength, BlockStoreInterface store)
             throws Exception {
         if (creationBeacon == null || boundaryHash == null) {
-            return false;
+            throw new TransientCheckException(
+                    "leak-bond-creation-ancestry-unavailable:null");
         }
         long position;
         Block creation = store.get(creationBeacon);
@@ -7550,7 +7420,11 @@ public class CasperService {
             position = fact != null ? fact.chainlength()
                     : StakeService.selfStakeConfirmationPosition(creationBeacon, store);
         }
-        if (position < 0 || position >= boundaryChainlength) {
+        if (position < 0) {
+            throw new TransientCheckException(
+                    "leak-bond-creation-position-unavailable:" + creationBeacon);
+        }
+        if (position >= boundaryChainlength) {
             return false;
         }
         return beaconOnBoundaryAncestry(creationBeacon, boundaryHash, store);
@@ -7560,21 +7434,31 @@ public class CasperService {
     private static boolean beaconOnBoundaryAncestry(Sha256Hash candidate, Sha256Hash boundaryHash,
             BlockStoreInterface store) throws Exception {
         if (candidate == null || boundaryHash == null) {
-            return false;
+            throw new TransientCheckException(
+                    "leak-bond-creation-ancestry-unavailable:null");
         }
         if (candidate.equals(boundaryHash)) {
             return true;
         }
         Sha256Hash cursor = boundaryHash;
         Set<Sha256Hash> visited = new HashSet<>();
-        while (cursor != null && visited.add(cursor)) {
+        while (cursor != null) {
+            if (!visited.add(cursor)) {
+                throw new TransientCheckException(
+                        "leak-bond-creation-ancestry-cycle:" + boundaryHash);
+            }
             if (cursor.equals(candidate)) {
                 return true;
             }
             net.bigtai.server.service.base.SettlementReferences.RewardStep step =
                     net.bigtai.server.service.base.SettlementReferences.rewardStep(cursor, store);
-            if (step == null || step.terminal()) {
-                return false;
+            if (step == null) {
+                throw new TransientCheckException(
+                        "leak-bond-creation-ancestry-step-missing:" + cursor);
+            }
+            if (step.terminal()) {
+                throw new TransientCheckException(
+                        "leak-bond-creation-ancestry-terminal:" + cursor);
             }
             cursor = step.prevRewardHash();
             if (visited.size() > 200_000) {

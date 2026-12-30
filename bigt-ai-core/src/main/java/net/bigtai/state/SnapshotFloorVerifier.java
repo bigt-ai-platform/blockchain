@@ -50,8 +50,8 @@ public final class SnapshotFloorVerifier {
     /**
      * Verifies the bundle. {@code expectedHighestFinalizedEpoch} and
      * {@code expectedFinalityComplete} come from the canonical A.9
-     * {@code lookback:finality} leaf (or null when the caller validated that
-     * leaf separately).
+     * {@code lookback:finality} leaf and are required: a caller that has not
+     * verified that leaf must fail closed instead of delegating the check.
      */
     public static void verify(SnapshotFloor floor, FloorMembership membership,
             Map<String, FloorMembershipImage> images, HeaderChainAnchor anchor,
@@ -61,11 +61,51 @@ public final class SnapshotFloorVerifier {
                 || terminator == null || identity == null) {
             throw new CorruptFloorException("missing floor bundle record");
         }
+        if (expectedHighestFinalizedEpoch == null || expectedFinalityComplete == null) {
+            throw new CorruptFloorException(
+                    "lookback:finality expectations are required for floor verification");
+        }
         // Trigger the floor's structural validation.
         try {
             floor.encode();
         } catch (RuntimeException e) {
             throw new CorruptFloorException("invalid SnapshotFloor: " + e.getMessage());
+        }
+        if (identity.slotsPerEpoch() <= 0) {
+            throw new CorruptFloorException("floor verification requires positive slotsPerEpoch");
+        }
+        if (floor.checkpointChainlength < 0) {
+            throw new CorruptFloorException("floor checkpointChainlength must be >= 0");
+        }
+        if (floor.checkpointSlot < 0) {
+            throw new CorruptFloorException("floor checkpointSlot must be >= 0");
+        }
+        if (floor.checkpointEpoch < 0) {
+            throw new CorruptFloorException("floor checkpointEpoch must be >= 0");
+        }
+        // The checkpoint epoch is normally chainlength / slotsPerEpoch. At a
+        // missed-slot epoch boundary the selected boundary beacon can sit
+        // below the epoch's chainlength boundary, so the canonical logical
+        // epoch can be one above the derived chainlength epoch. Never accept
+        // an epoch below the derived epoch or an unbounded forward lie.
+        long derivedEpoch = floor.checkpointChainlength / identity.slotsPerEpoch();
+        if (floor.checkpointEpoch < derivedEpoch
+                || floor.checkpointEpoch > derivedEpoch + 1L) {
+            throw new CorruptFloorException("floor checkpointEpoch "
+                    + floor.checkpointEpoch + " disagrees with chainlength epoch "
+                    + derivedEpoch);
+        }
+        if (floor.checkpointEpoch == derivedEpoch + 1L) {
+            long derivedBoundary = derivedEpoch * identity.slotsPerEpoch();
+            boolean missedBoundary = floor.checkpointChainlength > derivedBoundary
+                    && (floor.checkpointEpoch > Long.MAX_VALUE / identity.slotsPerEpoch()
+                            || floor.checkpointChainlength <= floor.checkpointEpoch
+                                    * identity.slotsPerEpoch());
+            if (!missedBoundary) {
+                throw new CorruptFloorException("floor checkpointEpoch "
+                        + floor.checkpointEpoch + " is not a missed-slot boundary epoch for "
+                        + "chainlength " + floor.checkpointChainlength);
+            }
         }
         if (floor.schemaVersion != identity.schemaVersion()
                 || floor.ruleVersion != identity.ruleVersion()
@@ -141,13 +181,11 @@ public final class SnapshotFloorVerifier {
         if (h.finalityComplete != ((floor.flags & SnapshotFloor.FLAG_VERIFIED) != 0)) {
             throw new CorruptFloorException("floor terminator finality flag disagrees with floor flags");
         }
-        if (expectedHighestFinalizedEpoch != null
-                && h.highestFinalizedEpoch != expectedHighestFinalizedEpoch) {
+        if (h.highestFinalizedEpoch != expectedHighestFinalizedEpoch) {
             throw new CorruptFloorException("floor terminator highestFinalizedEpoch disagrees "
                     + "with lookback:finality");
         }
-        if (expectedFinalityComplete != null
-                && h.finalityComplete != expectedFinalityComplete) {
+        if (h.finalityComplete != expectedFinalityComplete) {
             throw new CorruptFloorException("floor terminator finalityComplete disagrees "
                     + "with lookback:finality");
         }

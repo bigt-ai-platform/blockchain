@@ -261,7 +261,11 @@ public final class LocalFloorService {
             throw new BlockStoreException(
                     "floor bundle checkpoint disagrees with the requested checkpoint");
         }
-        verifyBundle(bundle, expectedHighestFinalizedEpoch, expectedFinalityComplete);
+        Long effectiveHighestFinalizedEpoch = expectedHighestFinalizedEpoch != null
+                ? expectedHighestFinalizedEpoch : bundle.expectedHighestFinalizedEpoch();
+        Boolean effectiveFinalityComplete = expectedFinalityComplete != null
+                ? expectedFinalityComplete : bundle.expectedFinalityComplete();
+        verifyBundle(bundle, effectiveHighestFinalizedEpoch, effectiveFinalityComplete);
 
         SnapshotFloor oldFloor = snapfloor.loadFloor();
         ImportJournal journalState = snapfloor.loadJournal();
@@ -277,7 +281,8 @@ public final class LocalFloorService {
 
         SnapshotImportCoordinator.Completion completion = new SnapshotImportCoordinator.Completion(
                 floor, bundle.membership(), bundle.membershipImages(), bundle.anchor(),
-                bundle.terminator(), null);
+                bundle.terminator(), effectiveHighestFinalizedEpoch,
+                effectiveFinalityComplete, null);
         journal.writeCompletion(completion);
         log.info("local floor advanced to checkpoint {} (cl {}) floorSource=0",
                 hexShort(floor.checkpointHash), floor.checkpointChainlength);

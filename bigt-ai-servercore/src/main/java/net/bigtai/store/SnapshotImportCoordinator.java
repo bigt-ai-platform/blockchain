@@ -78,7 +78,8 @@ public final class SnapshotImportCoordinator {
     /** The atomic completion transaction's payload (A.10 step 5). */
     public record Completion(SnapshotFloor floor, FloorMembership membership,
             Map<String, FloorMembershipImage> membershipImages, HeaderChainAnchor headerChainAnchor,
-            FloorTerminator floorTerminator, ImportJournal activeJournal) {
+            FloorTerminator floorTerminator, Long expectedHighestFinalizedEpoch,
+            Boolean expectedFinalityComplete, ImportJournal activeJournal) {
         public Completion {
             membershipImages = membershipImages == null
                     ? Map.of()
@@ -95,6 +96,7 @@ public final class SnapshotImportCoordinator {
             byte[] stateRoot, byte[] stateCoverageDigest, SnapshotFloor floor,
             FloorMembership membership, Map<String, FloorMembershipImage> membershipImages,
             HeaderChainAnchor headerChainAnchor, FloorTerminator floorTerminator,
+            long expectedHighestFinalizedEpoch, boolean expectedFinalityComplete,
             Map<String, List<StagedRow>> stagedRowsByStore) {
         public ImportRequest {
             membershipImages = membershipImages == null
@@ -250,11 +252,18 @@ public final class SnapshotImportCoordinator {
         SnapshotFloor floor = request.floor();
         validateCompletionBundle(new Completion(floor, request.membership(),
                 request.membershipImages(), request.headerChainAnchor(),
-                request.floorTerminator(), null), expectedSlotsPerEpoch);
+                request.floorTerminator(), request.expectedHighestFinalizedEpoch(),
+                request.expectedFinalityComplete(), null), expectedSlotsPerEpoch);
         // Recovery on this coordinator (crash between PREPARED/COMMITTED and
         // completion) must validate the same chain parameters the import was
         // accepted under, even when the coordinator was built with defaults.
         this.slotsPerEpoch = expectedSlotsPerEpoch;
+
+        // R17/R24: the authoritative floor may only be replaced by a strictly
+        // higher verified floor (or an identical idempotent floor). Enforce
+        // this before staging or journal mutation so a refused import leaves
+        // the existing floor, terminator, anchor and staging untouched.
+        SnapfloorCoreJournal.validateFloorMonotonic(coreJournal.loadFloor(), floor);
 
         ImportJournal existing = coreJournal.loadJournal();
         if (existing != null) {
@@ -295,7 +304,8 @@ public final class SnapshotImportCoordinator {
                     : null;
             Completion completion = new Completion(floor, request.membership(),
                     request.membershipImages(), request.headerChainAnchor(),
-                    request.floorTerminator(), activeJournal);
+                    request.floorTerminator(), request.expectedHighestFinalizedEpoch(),
+                    request.expectedFinalityComplete(), activeJournal);
             pendingCompletion = completion;
 
             coreJournal.saveJournal(prepared);
@@ -556,6 +566,11 @@ public final class SnapshotImportCoordinator {
                 || completion.floorTerminator() == null) {
             throw new BlockStoreException("incomplete snapshot completion bundle");
         }
+        if (completion.expectedHighestFinalizedEpoch() == null
+                || completion.expectedFinalityComplete() == null) {
+            throw new BlockStoreException(
+                    "completion bundle lacks verified lookback:finality expectations");
+        }
         SnapshotFloor floor = completion.floor();
         if (floor.floorSource != SnapshotFloor.FLOOR_SOURCE_SNAPSHOT) {
             throw new BlockStoreException("snapshot import completion requires floorSource=1");
@@ -567,7 +582,8 @@ public final class SnapshotImportCoordinator {
                     new SnapshotFloorVerifier.ChainIdentity((int) floor.schemaVersion,
                             (int) floor.ruleVersion, floor.parametersDigest, floor.chainId,
                             floor.eraId, floor.genesisHash, slotsPerEpoch),
-                    null, null);
+                    completion.expectedHighestFinalizedEpoch(),
+                    completion.expectedFinalityComplete());
         } catch (RuntimeException e) {
             throw new BlockStoreException("invalid snapshot floor completion bundle: "
                     + e.getMessage(), e);

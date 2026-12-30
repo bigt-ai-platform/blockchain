@@ -582,9 +582,12 @@ public class SlotService {
         // returns the live mutable stake rows, whose slashed/exiting columns
         // describe this node's confirmation tip rather than the epoch basis.
         // Seat consumers must see the same branch-only membership view as a
-        // frozen snapshot, so clear those mutable lifecycle flags here.
+        // frozen snapshot, so canonicalize the identity and clear those mutable
+        // lifecycle flags here too.
         List<StakeRecord> active = store.getActiveStakeDepositsOnAncestry(epoch, anchorHash);
-        return active != null ? chainMembershipCopies(active) : new java.util.ArrayList<>();
+        return active != null
+                ? canonicalSeatCopies(active, epoch, anchorHash, anchor, store, spe)
+                : new java.util.ArrayList<>();
     }
 
     /**
@@ -1097,6 +1100,106 @@ public class SlotService {
         return copies;
     }
 
+    /**
+     * Canonical seat copies for a non-snapshot read: same immutable identity,
+     * seed restoration and cleared lifecycle flags a frozen snapshot or the
+     * canonical leak replay uses at the epoch basis.
+     */
+    private static List<StakeRecord> canonicalSeatCopies(List<StakeRecord> records, long epoch,
+            Sha256Hash anchorHash, Block anchor, BlockStoreInterface store, long slotsPerEpoch)
+            throws BlockStoreException {
+        List<StakeRecord> copies = new java.util.ArrayList<>(records.size());
+        long anchorChainlength = -1L;
+        try {
+            anchorChainlength = store.getRewardChainLength(anchorHash);
+        } catch (UnsupportedOperationException unsupported) {
+            // Lightweight fixture/proxy stores fall back to the block header.
+        } catch (TransientCheckException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new TransientCheckException(
+                    "seat basis chainlength is not readable for " + anchorHash, e);
+        }
+        if (anchorChainlength < 0 && anchor != null) {
+            anchorChainlength = rewardChainlengthOf(anchor);
+        }
+        NetworkParameters params = null;
+        try {
+            params = store.getParams();
+        } catch (UnsupportedOperationException unsupported) {
+            params = null;
+        } catch (Exception e) {
+            throw new TransientCheckException(
+                    "seat basis parameters are not readable for " + anchorHash, e);
+        }
+        AncestryFold.Derived derived = null;
+        if (anchorHash != null && anchorChainlength >= 0 && params != null
+                && hasRewardAncestryLink(anchor)) {
+            try {
+                AncestryFold fold = AncestryFold.walk(anchorHash, anchorChainlength, store,
+                        params);
+                if (fold != null && fold.isComplete()) {
+                    derived = fold.derive(store);
+                }
+            } catch (UnsupportedOperationException unsupported) {
+                derived = null;
+            } catch (TransientCheckException e) {
+                throw e;
+            } catch (Exception e) {
+                throw new TransientCheckException(
+                        "seat basis ancestry is not readable for " + anchorHash, e);
+            }
+        }
+        long basisBound = anchorChainlength >= 0
+                ? BlockStoreInterface.activeSetPositionBound(anchorChainlength, epoch,
+                        slotsPerEpoch)
+                : -1L;
+        for (StakeRecord record : records) {
+            if (record == null || record.getPubkey() == null) {
+                continue;
+            }
+            try {
+                copies.add(EpochBasisStakeIdentity.canonical(record.getAmount(),
+                        record.getPubkey(), Utils.HEX.encode(record.getPubkey()), record,
+                        basisBound, derived, store, params));
+            } catch (TransientCheckException e) {
+                throw e;
+            } catch (Exception e) {
+                throw new TransientCheckException(
+                        "seat basis identity is unavailable for "
+                                + Utils.HEX.encode(record.getPubkey()), e);
+            }
+        }
+        return copies;
+    }
+
+    /**
+     * True when {@code anchor} carries a reward header that names an earlier
+     * reward position. Minimal fixture and bootstrap beacons may have a
+     * readable chainlength without an ancestry link (or no reward header at
+     * all); the seat read still canonicalizes their rows from local identity,
+     * but must not turn those synthetic anchors into a fail-closed ancestry
+     * read. A real anchor with a linked header still fails closed on a hole.
+     */
+    private static boolean hasRewardAncestryLink(Block anchor) {
+        if (anchor == null || anchor.getBlockType() == BlockType.BLOCKTYPE_INITIAL
+                || anchor.getTransactions() == null || anchor.getTransactions().isEmpty()
+                || anchor.getTransactions().get(0).getData() == null) {
+            return false;
+        }
+        try {
+            RewardInfo ri = new RewardInfo().parseChecked(
+                    anchor.getTransactions().get(0).getData());
+            if (ri == null || ri.getChainlength() < 0) {
+                return false;
+            }
+            Sha256Hash prev = ri.getPrevRewardHash();
+            return prev != null && !Sha256Hash.ZERO_HASH.equals(prev);
+        } catch (Exception unreadable) {
+            return false;
+        }
+    }
+
     private static byte[] encodeValidatorSnapshot(List<StakeRecord> active) {
         StringBuilder sb = new StringBuilder();
         for (StakeRecord v : active) {
@@ -1403,7 +1506,8 @@ public class SlotService {
             // See snapshotValidatorsForEpoch: the ancestry read is the branch
             // membership fact; mutable local lifecycle columns must not remove
             // a seated validator from the derived set.
-            eligible = chainMembershipCopies(eligible);
+            eligible = canonicalSeatCopies(eligible, epoch, boundary, beacon, store,
+                    slotsPerEpoch);
             // The derived read must produce the SAME seat state the writer
             // would freeze: a lease-aware transition from the prior epoch's
             // branch-keyed snapshot, or a staggered-lease bootstrap when there

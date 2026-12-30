@@ -296,4 +296,68 @@ public class SnapshotFloorVerifierTest {
                 () -> SnapshotFloorVerifier.verify(b.floor, membership, b.images, b.anchor,
                         b.terminator, b.identity, EPOCH - 1, true));
     }
+
+    @Test
+    void lookbackFinalityExpectationsAreRequiredAndChecked() {
+        Bundle b = bundle(true);
+        assertThrows(SnapshotFloorVerifier.CorruptFloorException.class,
+                () -> SnapshotFloorVerifier.verify(b.floor, b.membership, b.images, b.anchor,
+                        b.terminator, b.identity, null, true),
+                "null expectedHighestFinalizedEpoch must fail closed");
+        assertThrows(SnapshotFloorVerifier.CorruptFloorException.class,
+                () -> SnapshotFloorVerifier.verify(b.floor, b.membership, b.images, b.anchor,
+                        b.terminator, b.identity, EPOCH - 1, null),
+                "null expectedFinalityComplete must fail closed");
+        // A floorSource=1 bundle behaves identically.
+        Bundle snap = bundle(true);
+        snap.floor = withCheckpoint(snap.floor, CL, SLOT, EPOCH);
+        assertThrows(SnapshotFloorVerifier.CorruptFloorException.class,
+                () -> SnapshotFloorVerifier.verify(snap.floor, snap.membership, snap.images,
+                        snap.anchor, snap.terminator, snap.identity, null, null));
+    }
+
+    @Test
+    void structuralCheckpointFieldsAreValidated() {
+        Bundle base = bundle(true);
+        for (long[] bad : new long[][] {
+                {-1L, SLOT, EPOCH},
+                {CL, -1L, EPOCH},
+                {CL, SLOT, -1L},
+                {CL, SLOT, EPOCH - 1L},
+                {CL, SLOT, EPOCH + 2L},
+                {CL, SLOT, EPOCH + 1L},
+        }) {
+            Bundle b = bundle(true);
+            b.floor = withCheckpoint(base.floor, bad[0], bad[1], bad[2]);
+            b.terminator = new SnapshotRecords.FloorTerminator(
+                    new SnapshotRecords.FloorTerminator.Header(bytes(3), bad[0], bad[2], bad[1],
+                            bad[2] - 1L, true),
+                    List.of(), List.of(), List.of(),
+                    new SnapshotRecords.FloorTerminator.DigestRow(b.floor.stateRoot,
+                            b.floor.snapshotId, b.floor.snapshotCommitment,
+                            b.floor.stateCoverageDigest));
+            long cl = bad[0];
+            long slot = bad[1];
+            long epoch = bad[2];
+            b.anchor = new SnapshotRecords.HeaderChainAnchor(cl, bytes(3),
+                    SnapshotConstants.expectedHeaderAnchorChainlength(cl, SLOTS), bytes(12));
+            b.membership = new SnapshotRecords.FloorMembership(b.membership.floorStateRoot,
+                    b.membership.floorCoverageDigest, cl, b.membership.modules);
+            assertThrows(SnapshotFloorVerifier.CorruptFloorException.class,
+                    () -> SnapshotFloorVerifier.verify(b.floor, b.membership, b.images, b.anchor,
+                            b.terminator, b.identity, epoch - 1L, true),
+                    "structural checkpoint mismatch must reject cl=" + cl + " slot=" + slot
+                            + " epoch=" + epoch);
+        }
+    }
+
+    private static SnapshotRecords.SnapshotFloor withCheckpoint(
+            SnapshotRecords.SnapshotFloor f, long cl, long slot, long epoch) {
+        return new SnapshotRecords.SnapshotFloor(f.schemaVersion, f.ruleVersion,
+                f.parametersDigest, f.eraId, f.chainId, f.genesisHash, f.checkpointHash,
+                cl, slot, epoch, f.stateRoot, f.snapshotId, f.snapshotCommitment,
+                f.stateCoverageDigest, f.modules,
+                SnapshotConstants.expectedHeaderAnchorChainlength(Math.max(0L, cl), SLOTS),
+                f.headerChainDigest, f.floorSource, f.flags);
+    }
 }

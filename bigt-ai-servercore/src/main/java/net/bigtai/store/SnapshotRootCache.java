@@ -404,7 +404,7 @@ public final class SnapshotRootCache {
         try {
             SnapshotComputation.Result result = getOrCompute(key,
                     () -> SnapshotComputation.compute(pg, params, checkpoint, 0L, genesisHash,
-                            SnapshotFloor.FLOOR_SOURCE_LOCAL, moduleBodyBuilder()));
+                            SnapshotFloor.FLOOR_SOURCE_LOCAL, epoch, moduleBodyBuilder()));
             byte[] commitment = result.body().body().snapshotCommitment();
             if (commitment == null || commitment.length != 32 || allZero(commitment)) {
                 throw new TransientCheckException(

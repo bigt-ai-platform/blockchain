@@ -96,6 +96,7 @@ public final class SnapfloorCoreJournal implements SnapshotImportCoordinator.Cor
         try {
             SnapshotFloor oldFloor = snapfloor.loadFloor();
             SnapshotFloor floor = completion.floor();
+            validateFloorMonotonic(oldFloor, floor);
             FloorMembership membership = completion.membership();
             FloorTerminator terminator = completion.floorTerminator();
             HeaderChainAnchor anchor = completion.headerChainAnchor();
@@ -164,6 +165,40 @@ public final class SnapfloorCoreJournal implements SnapshotImportCoordinator.Cor
                 }
             }
             throw e;
+        }
+    }
+
+    /**
+     * R17/R24 floor replacement guard: the authoritative floor may advance to
+     * a strictly higher checkpoint or be rewritten identically, never move
+     * backward or change to a conflicting floor at the same chainlength.
+     */
+    public static void validateFloorMonotonic(SnapshotFloor current, SnapshotFloor incoming)
+            throws BlockStoreException {
+        if (incoming == null) {
+            throw new BlockStoreException("incoming floor is required");
+        }
+        if (current == null) {
+            return;
+        }
+        if (incoming.checkpointChainlength < current.checkpointChainlength) {
+            throw new BlockStoreException("refusing to move the floor backward from chainlength "
+                    + current.checkpointChainlength + " to " + incoming.checkpointChainlength);
+        }
+        if (incoming.checkpointChainlength == current.checkpointChainlength) {
+            byte[] currentBytes;
+            byte[] incomingBytes;
+            try {
+                currentBytes = current.encode();
+                incomingBytes = incoming.encode();
+            } catch (RuntimeException e) {
+                throw new BlockStoreException("floor monotonicity comparison failed: "
+                        + e.getMessage(), e);
+            }
+            if (!Arrays.equals(currentBytes, incomingBytes)) {
+                throw new BlockStoreException("refusing a conflicting floor at the same "
+                        + "chainlength " + incoming.checkpointChainlength);
+            }
         }
     }
 }

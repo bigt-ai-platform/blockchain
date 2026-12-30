@@ -252,7 +252,7 @@ public class SnapshotCommitmentService {
         }
         try {
             SnapshotComputation.Result result = SnapshotComputation.compute(pg, params,
-                    checkpoint, 0L, genesisHash, SnapshotFloor.FLOOR_SOURCE_LOCAL);
+                    checkpoint, 0L, genesisHash, SnapshotFloor.FLOOR_SOURCE_LOCAL, epoch);
             byte[] commitment = result.body().body().snapshotCommitment();
             if (commitment == null || commitment.length != 32 || allZero(commitment)) {
                 throw new TransientCheckException(
@@ -330,35 +330,27 @@ public class SnapshotCommitmentService {
             if (epoch <= 0) {
                 return null; // epoch 0 is the shared floor, not a finalized checkpoint
             }
-            if (rewardParentHash != null) {
-                // Candidate (proposed/validated, not yet stored): read the
-                // candidate's reward ancestry below it. When the candidate sits
-                // exactly at an epoch boundary its own hash would be that
-                // boundary; exclude that epoch so selection never depends on the
-                // not-yet-signed beacon hash.
-                long maxFinalizedEpoch = (beaconChainlength % slots == 0)
-                        ? epoch - 2 : epoch - 1;
-                if (maxFinalizedEpoch < 1) {
-                    return null;
-                }
-                SnapshotSelector.Anchor anchor = ancestry.finalizedAtOrBelow(store, params,
-                        rewardParentHash, beaconChainlength, maxFinalizedEpoch);
-                return toSelection(anchor, epoch);
+            // R4 single rule for candidate and stored beacons: the committed
+            // checkpoint is the latest finalized checkpoint strictly below the
+            // beacon's chain epoch e = chainlength / slotsPerEpoch. Both paths
+            // use the same inclusive upper bound e - 1, so an exact-boundary
+            // beacon and its stored counterpart select the same checkpoint.
+            long maxFinalizedEpoch = epoch - 1;
+            if (maxFinalizedEpoch < 1) {
+                return null;
             }
-            if (beaconHash == null) {
+            Sha256Hash ancestryTip;
+            if (rewardParentHash != null) {
+                ancestryTip = rewardParentHash;
+            } else if (beaconHash != null) {
+                ancestryTip = beaconHash;
+            } else {
                 throw new SnapshotSelector.DeferredSelectionException(
                         "beacon ancestry anchor is unavailable");
             }
-            return SnapshotSelector.select(beaconHash.getBytes(), beaconChainlength, beaconSlot,
-                    slots, (h, cl, spe, maxExclusiveEpoch) -> {
-                        if (maxExclusiveEpoch < 1) {
-                            return null;
-                        }
-                        // SnapshotSelector.select passes (beaconEpoch - 1) as
-                        // the inclusive upper bound.
-                        return ancestry.finalizedAtOrBelow(store, params, Sha256Hash.wrap(h), cl,
-                                maxExclusiveEpoch);
-                    });
+            SnapshotSelector.Anchor anchor = ancestry.finalizedAtOrBelow(store, params,
+                    ancestryTip, beaconChainlength, maxFinalizedEpoch);
+            return toSelection(anchor, epoch);
         };
     }
 

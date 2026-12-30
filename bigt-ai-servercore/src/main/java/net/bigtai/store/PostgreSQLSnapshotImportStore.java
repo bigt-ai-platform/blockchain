@@ -112,35 +112,24 @@ public class PostgreSQLSnapshotImportStore implements SnapshotImportStore {
             validateStagedRow(row);
         }
         inTransaction(connection -> {
-            Map<String, Map<String, StagedRow>> merged = new TreeMap<>(
-                    PostgreSQLSnapshotImportStore::compareUtf8);
-            // Existing rows keep their identity; the new input wins on the same key.
-            try (PreparedStatement select = connection.prepareStatement(
-                    "SELECT domain, leaf_key, leaf_value, row_hash FROM snapshot_staging"
-                            + " WHERE snapshot_id = ? AND store_name = ?")) {
-                select.setBytes(1, sid);
-                select.setString(2, storeName);
-                try (ResultSet rs = select.executeQuery()) {
-                    while (rs.next()) {
-                        String domain = rs.getString(1);
-                        byte[] leafKey = rs.getBytes(2);
-                        byte[] leafValue = rs.getBytes(3);
-                        byte[] rowHash = rs.getBytes(4);
-                        StagedRow existing = new StagedRow(domain, leafKey, leafValue, rowHash);
-                        validateStagedRow(existing);
-                        merged.computeIfAbsent(domain, k -> new TreeMap<>(
-                                PostgreSQLSnapshotImportStore::compareUtf8))
-                                .put(hex(leafKey), existing);
-                    }
-                }
+            // A stage call is a full replacement of this (snapshot, store)
+            // staging set: deleting first prevents stale rows from an earlier
+            // staging attempt surviving a re-stage that carries fewer keys.
+            try (PreparedStatement delete = connection.prepareStatement(
+                    "DELETE FROM snapshot_staging WHERE snapshot_id = ? AND store_name = ?")) {
+                delete.setBytes(1, sid);
+                delete.setString(2, storeName);
+                delete.executeUpdate();
             }
+            Map<String, Map<String, StagedRow>> rowsByDomain = new TreeMap<>(
+                    PostgreSQLSnapshotImportStore::compareUtf8);
             for (StagedRow row : input) {
-                merged.computeIfAbsent(row.domain, k -> new TreeMap<>(
+                rowsByDomain.computeIfAbsent(row.domain, k -> new TreeMap<>(
                         PostgreSQLSnapshotImportStore::compareUtf8))
                         .put(hex(row.leafKey), row);
             }
             try (PreparedStatement upsert = connection.prepareStatement(INSERT_STAGING_SQL)) {
-                for (Map.Entry<String, Map<String, StagedRow>> domainEntry : merged.entrySet()) {
+                for (Map.Entry<String, Map<String, StagedRow>> domainEntry : rowsByDomain.entrySet()) {
                     long ordinal = 0;
                     for (StagedRow row : domainEntry.getValue().values()) {
                         upsert.setBytes(1, sid);

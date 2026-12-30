@@ -208,7 +208,19 @@ public final class SnapshotStateCollector {
 
     /** Collects the Include leaves at checkpoint C. */
     public Result collect(Sha256Hash checkpoint) throws BlockStoreException {
-        CheckpointContext cp = resolveContext(checkpoint);
+        return collect(checkpoint, -1L);
+    }
+
+    /**
+     * Collects the Include leaves at checkpoint C with an explicit canonical
+     * checkpoint epoch selected from the finalized anchor. A negative value
+     * derives the epoch from {@code chainlength / slotsPerEpoch} (historical
+     * callers); a non-negative value is verified against the retained chain
+     * before use.
+     */
+    public Result collect(Sha256Hash checkpoint, long logicalEpoch)
+            throws BlockStoreException {
+        CheckpointContext cp = resolveContext(checkpoint, logicalEpoch);
         long windowStart = SnapshotSelector.confirmedWindowStart(cp.chainlength(),
                 cp.slotsPerEpoch());
         FloorView floor = FloorView.load(store, cp, windowStart);
@@ -304,7 +316,8 @@ public final class SnapshotStateCollector {
         return builder.build();
     }
 
-    private CheckpointContext resolveContext(Sha256Hash checkpoint) throws BlockStoreException {
+    private CheckpointContext resolveContext(Sha256Hash checkpoint, long logicalEpoch)
+            throws BlockStoreException {
         if (checkpoint == null) {
             throw new TransientCheckException("checkpoint hash is missing");
         }
@@ -321,6 +334,35 @@ public final class SnapshotStateCollector {
             throw new TransientCheckException("checkpoint retained slot is missing for " + checkpoint);
         }
         long epoch = chainlength / slots;
+        if (logicalEpoch >= 0) {
+            if (logicalEpoch < epoch || logicalEpoch > epoch + 1L) {
+                throw new TransientCheckException("logical checkpoint epoch " + logicalEpoch
+                        + " disagrees with chainlength epoch " + epoch + " for " + checkpoint);
+            }
+            if (logicalEpoch == epoch + 1L
+                    && chainlength == epoch * slots) {
+                throw new TransientCheckException("logical checkpoint epoch " + logicalEpoch
+                        + " is not a missed-slot boundary for chainlength " + chainlength
+                        + " at " + checkpoint);
+            }
+            long boundaryChainlength;
+            try {
+                boundaryChainlength = Math.multiplyExact(logicalEpoch, slots);
+            } catch (ArithmeticException overflow) {
+                throw new TransientCheckException(
+                        "checkpoint epoch overflows its chainlength boundary for " + checkpoint,
+                        overflow);
+            }
+            if (chainlength <= boundaryChainlength) {
+                Sha256Hash boundary = CasperService.canonicalEpochBoundaryHash(logicalEpoch,
+                        checkpoint, boundaryChainlength + 1L, store, params);
+                if (!checkpoint.equals(boundary)) {
+                    throw new TransientCheckException("checkpoint " + checkpoint
+                            + " is not the canonical boundary of logical epoch " + logicalEpoch);
+                }
+            }
+            epoch = logicalEpoch;
+        }
         return new CheckpointContext(checkpoint, chainlength, slot, epoch, slots);
     }
 

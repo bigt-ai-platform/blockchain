@@ -130,9 +130,54 @@ class SnapshotImportCoordinatorTest {
         for (String name : storeNames) {
             rows.put(name, f.rows());
         }
-        return new SnapshotImportCoordinator.ImportRequest(f.snapshotId(), f.commitment(), CL,
-                SLOT, EPOCH, f.stateRoot(), f.coverageDigest(), f.floor(), f.membership(),
-                f.images(), f.anchor(), f.terminator(), rows);
+        return new SnapshotImportCoordinator.ImportRequest(f.snapshotId(), f.commitment(),
+                f.floor().checkpointChainlength, f.floor().checkpointSlot,
+                f.floor().checkpointEpoch, f.stateRoot(), f.coverageDigest(), f.floor(),
+                f.membership(), f.images(), f.anchor(), f.terminator(),
+                f.floor().checkpointEpoch - 1, true, rows);
+    }
+
+    private static Fixture fixtureAt(long cl, long epoch, long slot, int seed) {
+        byte[] keyBytes = new StateCodec.Writer().str("demo-key").toBytes();
+        byte[] leafValue = new byte[] { (byte) seed, 8, 7, 6 };
+        String domainTag = "pos_state:demo";
+        String moduleName = "core";
+        String namespace = StateSnapshotBuilder.namespaceForModule(moduleName);
+        byte[] keyMaterial = StateTree.keyMaterial(domainTag, keyBytes);
+        StateTree.Leaf leaf = new StateTree.Leaf(keyMaterial, leafValue);
+        byte[] moduleRoot = StateTree.root(namespace, List.of(leaf));
+        byte[] keyHash = StateTree.keyHash(namespace, keyMaterial);
+        byte[] valueHash = StateTree.valueHash(leafValue);
+        byte[] keySetDigest = SnapshotRecords.keySetDigest(moduleName, 1L, List.of(keyHash));
+        FloorMembershipImage image = new FloorMembershipImage(moduleRoot, 1L,
+                List.of(new ImageLeaf(keyMaterial, valueHash)));
+        long imageBytes = FloorMembershipImage.encodedSize(image.leaves);
+        byte[] snapshotId = hash(seed + 4);
+        byte[] commitment = hash(seed + 5);
+        byte[] checkpointHash = hash(seed + 2);
+        byte[] coverageDigest = hash(seed + 6);
+        byte[] headerChainDigest = hash(seed + 7);
+        ModuleEntry module = new ModuleEntry(moduleName, 1L, moduleRoot, hash(seed + 20), 1L,
+                1L);
+        byte[] stateRoot = SnapshotRecords.stateRoot(List.of(module));
+        long anchorCl = SnapshotConstants.expectedHeaderAnchorChainlength(cl, 8L);
+        SnapshotFloor floor = new SnapshotFloor(SnapshotConstants.SCHEMA_VERSION_BASELINE, 1L,
+                hash(seed), 7L, "bigt-test", hash(seed + 1), checkpointHash, cl, slot, epoch,
+                stateRoot, snapshotId, commitment, coverageDigest, List.of(module), anchorCl,
+                headerChainDigest, SnapshotFloor.FLOOR_SOURCE_SNAPSHOT,
+                SnapshotFloor.FLAG_VERIFIED);
+        FloorMembership membership = new FloorMembership(stateRoot, coverageDigest, cl,
+                List.of(new MembershipModule(moduleName, moduleRoot, 1L, imageBytes,
+                        keySetDigest)));
+        HeaderChainAnchor anchor = new HeaderChainAnchor(cl, checkpointHash, anchorCl,
+                headerChainDigest);
+        FloorTerminator terminator = new FloorTerminator(
+                new FloorTerminator.Header(checkpointHash, cl, epoch, slot, epoch - 1, true),
+                List.of(), List.of(), List.of(),
+                new FloorTerminator.DigestRow(stateRoot, snapshotId, commitment, coverageDigest));
+        List<StagedRow> rows = List.of(new StagedRow(domainTag, keyBytes, leafValue));
+        return new Fixture(snapshotId, commitment, checkpointHash, stateRoot, coverageDigest,
+                floor, membership, Map.of(moduleName, image), anchor, terminator, rows);
     }
 
     private static ImportJournal activeJournal(Fixture f, long chainlength, long slot, long epoch) {
@@ -904,5 +949,92 @@ class SnapshotImportCoordinatorTest {
         assertNull(a.readAppliedMarker());
         assertNull(b.readAppliedMarker());
         assertEquals(0, core.completionWrites);
+    }
+
+    // ------------------------------------------------------------------
+    // C6: floor monotonicity before staging
+    // ------------------------------------------------------------------
+
+    @Test
+    void importRefusesLowerAndConflictingFloorsBeforeStaging() throws Exception {
+        Fixture high = fixtureAt(5008L, 626L, 5008L, 11);
+        Fixture low = fixtureAt(4992L, 624L, 4992L, 12);
+        Fixture conflict = fixtureAt(5008L, 626L, 5008L, 13);
+        FakeCoreJournal core = new FakeCoreJournal();
+        core.floor = high.floor();
+        FakeStore a = new FakeStore("a-store");
+        SnapshotImportCoordinator c = coordinator(core, a);
+
+        byte[] floorBytes = high.floor().encode();
+        assertThrows(BlockStoreException.class, () -> c.importSnapshot(request(low, "a-store")),
+                "a lower floor must be refused");
+        assertFalse(a.hasStaging(), "refused lower floor must not stage rows");
+        assertEquals(0, core.completionWrites);
+        assertNull(core.journal);
+        assertArrayEquals(floorBytes, core.floor.encode(),
+                "existing floor must remain untouched");
+
+        assertThrows(BlockStoreException.class,
+                () -> c.importSnapshot(request(conflict, "a-store")),
+                "a conflicting floor at the same height must be refused");
+        assertFalse(a.hasStaging(), "refused conflicting floor must not stage rows");
+        assertEquals(0, core.completionWrites);
+        assertArrayEquals(floorBytes, core.floor.encode(),
+                "existing floor must remain untouched after conflict");
+    }
+
+    @Test
+    void identicalFloorImportIsIdempotentAndHigherFloorImports() throws Exception {
+        Fixture f = fixture();
+        FakeCoreJournal core = new FakeCoreJournal();
+        core.floor = f.floor();
+        FakeStore a = new FakeStore("a-store");
+        SnapshotImportCoordinator c = coordinator(core, a);
+
+        c.importSnapshot(request(f, "a-store"));
+        assertEquals(1, core.completionWrites);
+        assertArrayEquals(f.floor().encode(), core.floor.encode());
+        assertMarker(core.journal, a, f);
+        assertFalse(a.hasStaging());
+
+        Fixture higher = fixtureAt(5008L, 626L, 5008L, 21);
+        FakeStore b = new FakeStore("b-store");
+        SnapshotImportCoordinator c2 = coordinator(core, b);
+        c2.importSnapshot(request(higher, "b-store"));
+        assertEquals(2, core.completionWrites);
+        assertArrayEquals(higher.floor().encode(), core.floor.encode());
+        assertNotNull(b.readAppliedMarker());
+        assertFalse(b.hasStaging());
+    }
+
+    @Test
+    void committedRecoveryRejectsMismatchedFinalityAndKeepsJournal() throws Exception {
+        Fixture f = fixture();
+        FakeCoreJournal core = new FakeCoreJournal();
+        core.journal = new ImportJournal(ImportJournal.PHASE_COMMITTED, f.snapshotId(),
+                f.commitment(), CL, SLOT, EPOCH, f.stateRoot(), f.coverageDigest(), List.of());
+        FakeStore a = new FakeStore("a-store");
+        SnapshotImportCoordinator c = coordinator(core, a);
+
+        SnapshotImportCoordinator.Completion mismatched =
+                new SnapshotImportCoordinator.Completion(f.floor(), f.membership(), f.images(),
+                        f.anchor(), f.terminator(), EPOCH - 2L, true, null);
+        assertThrows(BlockStoreException.class, () -> c.recover(mismatched),
+                "COMMITTED recovery must reject a lookback:finality mismatch");
+        assertEquals(ImportJournal.PHASE_COMMITTED, core.journal.phase,
+                "failed recovery must leave the COMMITTED journal for retry");
+        assertEquals(0, core.completionWrites);
+        assertNull(core.floor);
+        assertNull(a.readAppliedMarker());
+
+        SnapshotImportCoordinator.Completion correct =
+                new SnapshotImportCoordinator.Completion(f.floor(), f.membership(), f.images(),
+                        f.anchor(), f.terminator(), EPOCH - 1, true, null);
+        SnapshotImportCoordinator.RecoveryResult result = c.recover(correct);
+        assertEquals(SnapshotImportCoordinator.RecoveryAction.ROLLED_FORWARD_COMMITTED_IMPORT,
+                result.action());
+        assertEquals(1, core.completionWrites);
+        assertNotNull(core.floor);
+        assertNull(core.journal);
     }
 }

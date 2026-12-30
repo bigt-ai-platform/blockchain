@@ -488,7 +488,9 @@ public final class SnapshotSyncService {
                         fetched.body().checkpointSlot(), fetched.body().checkpointEpoch(),
                         fetched.body().stateRoot(), fetched.body().stateCoverageDigest(),
                         bundle.floor(), bundle.membership(), bundle.membershipImages(),
-                        bundle.anchor(), bundle.terminator(), staged);
+                        bundle.anchor(), bundle.terminator(),
+                        bundle.expectedHighestFinalizedEpoch(),
+                        bundle.expectedFinalityComplete(), staged);
         coordinator.importSnapshot(request, config.slotsPerEpoch);
 
         // Post-import: no PREPARED/COMMITTED journal may remain and the floor
@@ -498,8 +500,8 @@ public final class SnapshotSyncService {
         try {
             SnapshotFloorVerifier.verify(bundle.floor(), bundle.membership(),
                     bundle.membershipImages(), bundle.anchor(), bundle.terminator(),
-                    bundle.identity(), bundle.terminator().header.highestFinalizedEpoch,
-                    bundle.terminator().header.finalityComplete);
+                    bundle.identity(), bundle.expectedHighestFinalizedEpoch(),
+                    bundle.expectedFinalityComplete());
         } catch (SnapshotFloorVerifier.CorruptFloorException e) {
             throw new Refusal("post-import floor/terminator verification failed: "
                     + e.getMessage());

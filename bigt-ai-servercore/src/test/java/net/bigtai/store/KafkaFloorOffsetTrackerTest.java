@@ -135,7 +135,7 @@ class KafkaFloorOffsetTrackerTest {
                 new FloorTerminator.DigestRow(floor.stateRoot, floor.snapshotId,
                         floor.snapshotCommitment, floor.stateCoverageDigest));
         SnapshotImportCoordinator.Completion completion = new SnapshotImportCoordinator.Completion(
-                floor, membership, Map.of(), anchor, terminator, null);
+                floor, membership, Map.of(), anchor, terminator, CL / SLOTS - 1, true, null);
 
         // Default constructor without installed tracker stays unbound.
         new SnapfloorCoreJournal(store).writeCompletion(completion);

@@ -167,7 +167,7 @@ public final class LookbackStateBuilder {
                     "lookback finality ancestry is incomplete at " + checkpoint);
         }
         long highestFinalizedEpoch = finality.highestFinalizedEpoch;
-        if (highestFinalizedEpoch > checkpointEpoch) {
+        if (highestFinalizedEpoch > checkpointEpoch - 1L) {
             throw new TransientCheckException(
                     "lookback finalized epoch " + highestFinalizedEpoch
                             + " exceeds checkpoint epoch " + checkpointEpoch);

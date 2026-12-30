@@ -82,6 +82,32 @@ class KafkaFloorOffsetMarkerTest {
                 SnapshotFloor.FLAG_VERIFIED);
     }
 
+    private static SnapshotFloor floorAt(long cl, int seed) {
+        long anchorCl = SnapshotConstants.expectedHeaderAnchorChainlength(cl, SLOTS);
+        return new SnapshotFloor(SnapshotConstants.SCHEMA_VERSION_BASELINE, 2L, hash(1), 7L,
+                "bigt-test", hash(2), hash(seed), cl, 40_000L, cl / SLOTS, hash(4), hash(5),
+                hash(6), hash(7),
+                List.of(new ModuleEntry("core", 1L, hash(20), hash(21), 5L, 2L)),
+                anchorCl, hash(8), SnapshotFloor.FLOOR_SOURCE_SNAPSHOT,
+                SnapshotFloor.FLAG_VERIFIED);
+    }
+
+    private static SnapshotImportCoordinator.Completion completion(SnapshotFloor floor) {
+        FloorMembership membership = new FloorMembership(floor.stateRoot,
+                floor.stateCoverageDigest, floor.checkpointChainlength, List.of());
+        HeaderChainAnchor anchor = new HeaderChainAnchor(floor.checkpointChainlength,
+                floor.checkpointHash, floor.headerAnchorChainlength, floor.headerChainDigest);
+        FloorTerminator terminator = new FloorTerminator(
+                new FloorTerminator.Header(floor.checkpointHash, floor.checkpointChainlength,
+                        floor.checkpointEpoch, floor.checkpointSlot, floor.checkpointEpoch - 1,
+                        true),
+                List.of(), List.of(), List.of(),
+                new FloorTerminator.DigestRow(floor.stateRoot, floor.snapshotId,
+                        floor.snapshotCommitment, floor.stateCoverageDigest));
+        return new SnapshotImportCoordinator.Completion(floor, membership, Map.of(), anchor,
+                terminator, floor.checkpointEpoch - 1, true, null);
+    }
+
     private void storeFloor(SnapshotFloor floor) throws Exception {
         pos.put(SnapfloorState.SERVICE + "\0" + SnapfloorState.FLOOR_KEY, floor.encode());
     }
@@ -206,7 +232,7 @@ class KafkaFloorOffsetMarkerTest {
         SnapfloorCoreJournal journal = new SnapfloorCoreJournal(store,
                 f -> KafkaFloorOffsetMarker.OffsetBindings.of(2, 777L));
         journal.writeCompletion(new SnapshotImportCoordinator.Completion(floor, membership,
-                Map.of(), anchor, terminator, null));
+                Map.of(), anchor, terminator, CL / SLOTS - 1, true, null));
 
         KafkaFloorOffsetMarker.Marker marker = KafkaFloorOffsetMarker.load(store).orElseThrow();
         assertArrayEquals(floor.checkpointHash, marker.floorCheckpointHash());
@@ -217,8 +243,28 @@ class KafkaFloorOffsetMarkerTest {
         // Default journal records the floor identity unbound (fail-closed until bound).
         settings.clear();
         new SnapfloorCoreJournal(store).writeCompletion(new SnapshotImportCoordinator.Completion(
-                floor, membership, Map.of(), anchor, terminator, null));
+                floor, membership, Map.of(), anchor, terminator, CL / SLOTS - 1, true, null));
         assertFalse(KafkaFloorOffsetMarker.load(store).orElseThrow().isBound());
+    }
+
+    @Test
+    void floorCompletionRefusesNonMonotonicFloors() throws Exception {
+        SnapshotFloor high = floorAt(5008L, 3);
+        storeFloor(high);
+        SnapfloorCoreJournal journal = new SnapfloorCoreJournal(store);
+        journal.writeCompletion(completion(high)); // identical rewrite is idempotent
+
+        SnapshotFloor low = floorAt(4992L, 4);
+        org.junit.jupiter.api.Assertions.assertThrows(BlockStoreException.class,
+                () -> journal.writeCompletion(completion(low)),
+                "moving the floor backward must be refused");
+        SnapshotFloor conflict = floorAt(5008L, 5);
+        org.junit.jupiter.api.Assertions.assertThrows(BlockStoreException.class,
+                () -> journal.writeCompletion(completion(conflict)),
+                "a conflicting floor at the same chainlength must be refused");
+        assertArrayEquals(high.encode(),
+                pos.get(SnapfloorState.SERVICE + "\0" + SnapfloorState.FLOOR_KEY),
+                "the authoritative floor must remain untouched");
     }
 
     @Test

@@ -169,7 +169,7 @@ class SnapshotCommitmentServiceTest {
     }
 
     @Test
-    void candidateSelectorPassesStrictlyBelowExclusiveEpochAndExcludesExactBoundary() throws Exception {
+    void candidateSelectorPassesStrictlyBelowExclusiveEpochIncludingExactBoundary() throws Exception {
         AtomicLong seenMaxEpoch = new AtomicLong(-1);
         SnapshotCommitmentService service = new SnapshotCommitmentService(
                 (store, params, cp, cl, slot, epoch) -> commitment(7),
@@ -184,14 +184,79 @@ class SnapshotCommitmentServiceTest {
         assertEquals(Sha256Hash.wrap(commitment(7)), c);
         assertEquals(1L, seenMaxEpoch.get());
 
-        // Exact epoch boundary chainlength 16: the candidate's own unknown hash
-        // would be the epoch-2 boundary, so epoch 1 is not used and max is e-2.
+        // Exact epoch boundary chainlength 16 uses the same strict-below rule
+        // (e - 1) as the stored path, so the same beacon yields one commitment.
         seenMaxEpoch.set(-1);
         Sha256Hash exact = service.expectedCommitmentForCandidate(store, configuredParams(),
                 SLOTS, 2 * SLOTS, Sha256Hash.of(fill(2)));
-        assertEquals(Sha256Hash.ZERO_HASH, exact,
-                "chainlength exactly at the beacon epoch boundary cannot finalize e-1 yet");
-        assertEquals(-1L, seenMaxEpoch.get());
+        assertEquals(Sha256Hash.wrap(commitment(7)), exact);
+        assertEquals(1L, seenMaxEpoch.get(),
+                "exact-boundary candidate must use e-1, not a special e-2 case");
+    }
+
+    @Test
+    void candidateAndStoredSelectorAgreeAtAndOffEpochBoundary() throws Exception {
+        for (long slots : new long[] {8L, 32L, 6L}) {
+            for (long chainlength : new long[] {3L * slots, 3L * slots + 1L}) {
+                TestParams params = new TestParams();
+                params.setSlotsPerEpoch(slots);
+                byte[] key = new byte[net.bigtai.crypto.pq.PQConstants.ML_DSA_87_PUBKEY_BYTES];
+                key[0] = 1;
+                params.setModuleSetAuthorityPubkey(key);
+
+                byte[] cpHash = fill(51);
+                byte[] commitment = commitment(52);
+                AtomicLong candidateMax = new AtomicLong(-1);
+                AtomicLong storedMax = new AtomicLong(-1);
+                AtomicLong candidateEpoch = new AtomicLong(-1);
+                AtomicLong storedEpoch = new AtomicLong(-1);
+                byte[][] candidateCp = new byte[1][];
+                byte[][] storedCp = new byte[1][];
+
+                SnapshotCommitmentService candidateService = new SnapshotCommitmentService(
+                        (store, p, cp, cl, slot, epoch) -> {
+                            candidateCp[0] = cp.getBytes();
+                            candidateEpoch.set(epoch);
+                            return commitment;
+                        },
+                        SnapshotCommitmentService.defaultSelector(
+                                (store, p, tip, cl, maxEpoch) -> {
+                                    candidateMax.set(maxEpoch);
+                                    return new SnapshotSelector.Anchor(cpHash, 2L * slots,
+                                            slots, maxEpoch);
+                                }));
+                SnapshotCommitmentService storedService = new SnapshotCommitmentService(
+                        (store, p, cp, cl, slot, epoch) -> {
+                            storedCp[0] = cp.getBytes();
+                            storedEpoch.set(epoch);
+                            return commitment;
+                        },
+                        SnapshotCommitmentService.defaultSelector(
+                                (store, p, tip, cl, maxEpoch) -> {
+                                    storedMax.set(maxEpoch);
+                                    return new SnapshotSelector.Anchor(cpHash, 2L * slots,
+                                            slots, maxEpoch);
+                                }));
+                BlockStoreInterface store = mock(BlockStoreInterface.class);
+                when(store.getBlockSlot(any())).thenReturn(slots);
+                when(store.getPosState(anyString(), anyString())).thenReturn(null);
+
+                Sha256Hash candidate = candidateService.expectedCommitmentForCandidate(store,
+                        params, slots, chainlength, Sha256Hash.of(fill(53)));
+                Sha256Hash stored = storedService.expectedCommitmentForStored(store, params,
+                        Sha256Hash.of(fill(53)), chainlength, slots);
+                assertEquals(3L - 1L, candidateMax.get(),
+                        "candidate strict-below epoch for slots=" + slots
+                                + " chainlength=" + chainlength);
+                assertEquals(candidateMax.get(), storedMax.get(),
+                        "candidate/stored max epoch must agree for slots=" + slots
+                                + " chainlength=" + chainlength);
+                assertArrayEquals(candidateCp[0], storedCp[0]);
+                assertEquals(candidateEpoch.get(), storedEpoch.get());
+                assertEquals(Sha256Hash.wrap(commitment), candidate);
+                assertEquals(candidate, stored);
+            }
+        }
     }
 
     @Test

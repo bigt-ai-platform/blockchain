@@ -109,6 +109,21 @@ public final class SnapshotComputation {
             NetworkParameters params, Sha256Hash checkpoint, long eraId, byte[] genesisHash,
             int floorSource) throws BlockStoreException {
         return compute(store, rowSource, params, checkpoint, eraId, genesisHash, floorSource,
+                -1L,
+                (collector, merged, coverage, chainId, eId, gen, pd, rv) -> collector.buildBody(
+                        merged, coverage, chainId, eId, gen, pd, rv));
+    }
+
+    /**
+     * Same computation with an explicit canonical checkpoint epoch selected
+     * from the finalized anchor. Negative values derive the historical
+     * {@code chainlength / slotsPerEpoch} epoch.
+     */
+    public static Result compute(BlockStoreInterface store, SnapshotStateRowSource rowSource,
+            NetworkParameters params, Sha256Hash checkpoint, long eraId, byte[] genesisHash,
+            int floorSource, long logicalCheckpointEpoch) throws BlockStoreException {
+        return compute(store, rowSource, params, checkpoint, eraId, genesisHash, floorSource,
+                logicalCheckpointEpoch,
                 (collector, merged, coverage, chainId, eId, gen, pd, rv) -> collector.buildBody(
                         merged, coverage, chainId, eId, gen, pd, rv));
     }
@@ -122,6 +137,15 @@ public final class SnapshotComputation {
     public static Result compute(BlockStoreInterface store, SnapshotStateRowSource rowSource,
             NetworkParameters params, Sha256Hash checkpoint, long eraId, byte[] genesisHash,
             int floorSource, BodyBuilder bodyBuilder) throws BlockStoreException {
+        return compute(store, rowSource, params, checkpoint, eraId, genesisHash, floorSource,
+                -1L, bodyBuilder);
+    }
+
+    /** Body-builder overload with an explicit canonical checkpoint epoch. */
+    public static Result compute(BlockStoreInterface store, SnapshotStateRowSource rowSource,
+            NetworkParameters params, Sha256Hash checkpoint, long eraId, byte[] genesisHash,
+            int floorSource, long logicalCheckpointEpoch, BodyBuilder bodyBuilder)
+            throws BlockStoreException {
         if (store == null || rowSource == null || params == null || checkpoint == null
                 || genesisHash == null || bodyBuilder == null) {
             throw new IllegalArgumentException("store, row source, params, checkpoint and genesis"
@@ -129,7 +153,8 @@ public final class SnapshotComputation {
         }
         CoverageManifest coverage = defaultCoverage();
         SnapshotStateCollector collector = new SnapshotStateCollector(store, rowSource, params);
-        SnapshotStateCollector.Result collected = collector.collect(checkpoint);
+        SnapshotStateCollector.Result collected = collector.collect(checkpoint,
+                logicalCheckpointEpoch);
         if (collected.hasDeferred()) {
             throw new SnapshotDeferredException("snapshot state collection deferred: "
                     + String.join("; ", collected.deferred()));
@@ -242,12 +267,28 @@ public final class SnapshotComputation {
                 eraId, genesisHash, floorSource);
     }
 
+    /** Convenience with an explicit canonical checkpoint epoch. */
+    public static Result compute(PostgreSQLFullBlockStore store, NetworkParameters params,
+            Sha256Hash checkpoint, long eraId, byte[] genesisHash, int floorSource,
+            long logicalCheckpointEpoch) throws BlockStoreException {
+        return compute(store, new PostgreSQLSnapshotStateRowSource(store), params, checkpoint,
+                eraId, genesisHash, floorSource, logicalCheckpointEpoch);
+    }
+
     /** Convenience with an explicit body/chunk builder seam. */
     public static Result compute(PostgreSQLFullBlockStore store, NetworkParameters params,
             Sha256Hash checkpoint, long eraId, byte[] genesisHash, int floorSource,
             BodyBuilder bodyBuilder) throws BlockStoreException {
         return compute(store, new PostgreSQLSnapshotStateRowSource(store), params, checkpoint,
                 eraId, genesisHash, floorSource, bodyBuilder);
+    }
+
+    /** Convenience with an explicit body/chunk builder and canonical epoch. */
+    public static Result compute(PostgreSQLFullBlockStore store, NetworkParameters params,
+            Sha256Hash checkpoint, long eraId, byte[] genesisHash, int floorSource,
+            long logicalCheckpointEpoch, BodyBuilder bodyBuilder) throws BlockStoreException {
+        return compute(store, new PostgreSQLSnapshotStateRowSource(store), params, checkpoint,
+                eraId, genesisHash, floorSource, logicalCheckpointEpoch, bodyBuilder);
     }
 
     /** Builds a snapshot source floor (floorSource=1) or local floor (0). */

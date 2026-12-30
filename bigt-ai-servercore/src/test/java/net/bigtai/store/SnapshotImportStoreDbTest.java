@@ -180,4 +180,34 @@ class SnapshotImportStoreDbTest {
         importStore.clearAppliedMarker();
         assertNull(importStore.readAppliedMarker());
     }
+
+    @Test
+    void stagingReplacesPriorRowsAndIsolatesOtherSnapshots() throws Exception {
+        byte[] sid1 = hash(31);
+        byte[] sid2 = hash(32);
+        List<StagedRow> superset = List.of(
+                row("a-key", new byte[] { 1 }),
+                row("b-key", new byte[] { 2 }),
+                row("c-key", new byte[] { 3 }));
+        importStore.stage(sid1, superset);
+        importStore.stage(sid2, List.of(row("x-key", new byte[] { 9 })));
+
+        List<StagedRow> smaller = List.of(row("b-key", new byte[] { 4 }));
+        importStore.stage(sid1, smaller);
+
+        List<StagedRow> staged = importStore.readStaged(sid1);
+        assertEquals(1, staged.size(),
+                "re-stage must not retain keys absent from the new input: " + staged.size());
+        assertArrayEquals(posKey("b-key"), staged.get(0).leafKey);
+        assertArrayEquals(row("b-key", new byte[] { 4 }).leafValue,
+                staged.get(0).leafValue);
+        assertArrayEquals(SnapshotRecords.stagedHash(smaller),
+                SnapshotRecords.stagedHash(staged));
+
+        List<StagedRow> other = importStore.readStaged(sid2);
+        assertEquals(1, other.size(), "another snapshot id must remain isolated");
+        assertArrayEquals(posKey("x-key"), other.get(0).leafKey);
+        assertArrayEquals(row("x-key", new byte[] { 9 }).leafValue,
+                other.get(0).leafValue);
+    }
 }
