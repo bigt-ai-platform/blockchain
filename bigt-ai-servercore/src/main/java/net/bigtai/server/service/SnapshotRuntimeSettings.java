@@ -3,6 +3,9 @@ package net.bigtai.server.service;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 import org.springframework.stereotype.Component;
 
+import net.bigtai.params.NetworkParameters;
+import net.bigtai.state.CoverageManifest;
+
 /**
  * Opt-in settings for the chain-agnostic snapshot runtime wiring.
  *
@@ -46,9 +49,15 @@ public class SnapshotRuntimeSettings {
      * local floors agree on one identity.
      */
     private long eraId = 0L;
-    /** {@code < 0} uses the compiled {@code defaultCoverage().schemaVersion()}. */
+    /**
+     * {@code < 0} uses the compiled {@code defaultCoverage().schemaVersion()};
+     * any explicit value must equal it (unsupported overrides fail fast).
+     */
     private int schemaVersion = -1;
-    /** {@code < 0} uses {@code NetworkParameters.getSnapshotRuleVersion()}. */
+    /**
+     * {@code < 0} uses {@code NetworkParameters.getSnapshotRuleVersion()};
+     * any explicit value must equal it (unsupported overrides fail fast).
+     */
     private int ruleVersion = -1;
 
     /**
@@ -210,6 +219,34 @@ public class SnapshotRuntimeSettings {
 
     public void setRuleVersion(int ruleVersion) {
         this.ruleVersion = ruleVersion;
+    }
+
+    /**
+     * Rejects an explicit protocol-version override that this runtime cannot
+     * produce or verify. The coverage schema version is fixed by the compiled
+     * {@link CoverageManifest}, and the snapshot rule version is committed in
+     * {@link NetworkParameters#consensusDigest()}; a configured value that
+     * disagrees with either cannot match a floor, a snapshot body or the
+     * snapshot serving credentials. Defaults ({@code < 0}) and values equal to
+     * the compiled/parameter value are accepted.
+     */
+    public void validateSupportedProtocolVersions(NetworkParameters params) {
+        if (schemaVersion >= 0 && schemaVersion != CoverageManifest.SCHEMA_VERSION) {
+            throw new IllegalArgumentException("snapshot.schemaVersion " + schemaVersion
+                    + " is not supported; the compiled coverage schemaVersion is "
+                    + CoverageManifest.SCHEMA_VERSION);
+        }
+        if (ruleVersion >= 0) {
+            if (params == null) {
+                throw new IllegalArgumentException(
+                        "snapshot.ruleVersion requires readable NetworkParameters");
+            }
+            if (ruleVersion != params.getSnapshotRuleVersion()) {
+                throw new IllegalArgumentException("snapshot.ruleVersion " + ruleVersion
+                        + " disagrees with NetworkParameters.snapshotRuleVersion "
+                        + params.getSnapshotRuleVersion());
+            }
+        }
     }
 
     @Override

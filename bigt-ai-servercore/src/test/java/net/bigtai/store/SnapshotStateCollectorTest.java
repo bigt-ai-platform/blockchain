@@ -27,6 +27,7 @@ import net.bigtai.server.data.TransientCheckException;
 import net.bigtai.state.CoverageEntries;
 import net.bigtai.state.CoverageEntry;
 import net.bigtai.state.CoverageManifest;
+import net.bigtai.state.LookbackCodec;
 import net.bigtai.state.SnapshotRecords;
 import net.bigtai.state.SnapshotRecords.FloorMembership;
 import net.bigtai.state.SnapshotRecords.SnapshotFloor;
@@ -454,8 +455,19 @@ class SnapshotStateCollectorTest {
         List<SnapshotFloor.ModuleEntry> floorModules = new ArrayList<>();
         List<FloorMembership.MembershipModule> membershipModules = new ArrayList<>();
         Map<String, SnapshotRecords.FloorMembershipImage> images = new LinkedHashMap<>();
+        long epoch = floorCl / SLOTS;
+        long anchorCl = net.bigtai.state.SnapshotConstants.expectedHeaderAnchorChainlength(
+                floorCl, SLOTS);
+        byte[] headerChainDigest = hb(253);
+        Map<String, List<StateTree.Leaf>> withLookback = new LinkedHashMap<>();
+        for (Map.Entry<String, List<StateTree.Leaf>> e : leavesByModule.entrySet()) {
+            withLookback.put(e.getKey(), new ArrayList<>(e.getValue()));
+        }
+        withLookback.computeIfAbsent("lookback", k -> new ArrayList<>())
+                .addAll(floorLookbackMetadata(floorCl, floorHash, epoch, SLOTS, anchorCl,
+                        headerChainDigest));
         List<Map.Entry<String, List<StateTree.Leaf>>> ordered =
-                new ArrayList<>(leavesByModule.entrySet());
+                new ArrayList<>(withLookback.entrySet());
         ordered.sort(Map.Entry.comparingByKey());
         for (Map.Entry<String, List<StateTree.Leaf>> e : ordered) {
             String module = e.getKey();
@@ -487,10 +499,6 @@ class SnapshotStateCollectorTest {
         }
         byte[] stateRoot = SnapshotRecords.stateRoot(floorModules);
         byte[] coverageDigest = hb(250);
-        long epoch = floorCl / SLOTS;
-        long anchorCl = net.bigtai.state.SnapshotConstants.expectedHeaderAnchorChainlength(
-                floorCl, SLOTS);
-        byte[] headerChainDigest = hb(253);
         NetworkParameters p = params();
         SnapshotFloor floor = new SnapshotFloor(
                 CoverageManifest.SCHEMA_VERSION, p.getSnapshotRuleVersion(),
@@ -518,6 +526,42 @@ class SnapshotStateCollectorTest {
         for (Map.Entry<String, SnapshotRecords.FloorMembershipImage> e : images.entrySet()) {
             sf.posState("snapfloor", "mtree_" + e.getKey(), e.getValue().encode());
         }
+    }
+
+    /**
+     * Authenticated lookback leaves a verified floor baseline must carry. The
+     * floor terminator installed by this helper is empty, so the floorterm
+     * leaf carries empty rows.
+     */
+    private static List<StateTree.Leaf> floorLookbackMetadata(long cl, Sha256Hash checkpointHash,
+            long epoch, long slots, long anchorCl, byte[] headerChainDigest) {
+        List<StateTree.Leaf> out = new ArrayList<>();
+        long highestFinalized = epoch > 0L ? epoch - 1L : -1L;
+        byte[] finalizedHash = highestFinalized >= 0L ? hb(240) : new byte[32];
+        out.add(new LookbackCodec.FinalityEntry(highestFinalized, finalizedHash, true).toLeaf());
+        out.add(new LookbackCodec.HdrchainEntry(anchorCl, headerChainDigest).toLeaf());
+        long boundaryCl = Math.min(cl, epoch * slots);
+        byte[] boundaryHash = boundaryCl == cl ? checkpointHash.getBytes() : hb(241);
+        boolean finalized = epoch == 0L
+                || (highestFinalized >= 0L && epoch <= highestFinalized);
+        out.add(new LookbackCodec.CkptEntry(epoch, boundaryHash, boundaryCl, true, finalized)
+                .toLeaf());
+        long sourceEpoch = highestFinalized >= 0L && highestFinalized < epoch
+                ? highestFinalized : -1L;
+        out.add(new LookbackCodec.JustEntry(epoch, sourceEpoch,
+                sourceEpoch >= 0L ? finalizedHash : new byte[32], epoch, boundaryHash, true)
+                .toLeaf());
+        if (highestFinalized >= 0L) {
+            long finalizedBoundaryCl = Math.min(cl, highestFinalized * slots);
+            out.add(new LookbackCodec.CkptEntry(highestFinalized, finalizedHash,
+                    finalizedBoundaryCl, true, true).toLeaf());
+            long finalizedSource = highestFinalized > 0L ? highestFinalized - 1L : -1L;
+            out.add(new LookbackCodec.JustEntry(highestFinalized, finalizedSource,
+                    finalizedSource >= 0L ? hb(242) : new byte[32], highestFinalized,
+                    finalizedHash, true).toLeaf());
+        }
+        out.add(new LookbackCodec.FloorTermEntry(List.of(), List.of(), List.of()).toLeaf());
+        return out;
     }
 
     private static final Map<String, StateRows.Kind> ANCHOR_KINDS = kinds(

@@ -210,8 +210,9 @@ public final class SnapshotFloorVerifier {
      * re-validation used when a node reloads its own floor as the R21
      * baseline; unlike {@link #verify} it cannot decode the leaf-only lookback
      * values, so it binds the stored terminator and header anchor to their
-     * authenticated lookback membership leaves and requires the finality and
-     * checkpoint leaves to be present exactly once.
+     * authenticated lookback floorterm/hdrchain leaves and requires the
+     * finality, floorterm, hdrchain and checkpoint leaves to be present
+     * exactly once.
      */
     public static void verifyStoredFloorBundle(SnapshotFloor floor, FloorMembership membership,
             Map<String, FloorMembershipImage> images, HeaderChainAnchor anchor,
@@ -255,6 +256,113 @@ public final class SnapshotFloorVerifier {
             throw new CorruptFloorException("durable HeaderChainAnchor disagrees with the floor");
         }
         verifyTerminator(terminator, identity.slotsPerEpoch());
+        verifyStoredLookbackBinding(floor, images, anchor, terminator);
+    }
+
+    /**
+     * Binds a stored floor bundle (terminator rows and header-chain anchor)
+     * to the authenticated {@code lookback} membership leaves. The leaf-only
+     * image cannot decode values, so the canonical value hashes are recomputed
+     * from the stored records and compared with the membership leaves; the
+     * finality singleton and the floor/highest-finalized checkpoint leaves
+     * must exist exactly once.
+     */
+    private static void verifyStoredLookbackBinding(SnapshotFloor floor,
+            Map<String, FloorMembershipImage> images, HeaderChainAnchor anchor,
+            SnapshotRecords.FloorTerminator terminator) {
+        FloorMembershipImage lookback = images.get("lookback");
+        if (lookback == null) {
+            throw new CorruptFloorException(
+                    "floor membership images lack the authenticated lookback module");
+        }
+        verifyLookbackEpochLeaves(lookback);
+        requireStoredLookbackLeaf(lookback, LookbackCodec.DOMAIN_FINALITY, new byte[0],
+                "lookback:finality");
+        byte[] storedFloorTerm;
+        byte[] storedHdrchain;
+        byte[] storedCheckpointCkpt;
+        byte[] storedCheckpointJust;
+        try {
+            storedFloorTerm = requireStoredLookbackLeaf(lookback,
+                    LookbackCodec.DOMAIN_FLOORTERM, new byte[0], "lookback:floorterm");
+            storedHdrchain = requireStoredLookbackLeaf(lookback,
+                    LookbackCodec.DOMAIN_HDRCHAIN, new byte[0], "lookback:hdrchain");
+            byte[] checkpointKey = new StateCodec.Writer()
+                    .u64(floor.checkpointEpoch).toBytes();
+            storedCheckpointCkpt = requireStoredLookbackLeaf(lookback,
+                    LookbackCodec.DOMAIN_CKPT, checkpointKey,
+                    "checkpoint-epoch lookback:ckpt");
+            storedCheckpointJust = requireStoredLookbackLeaf(lookback,
+                    LookbackCodec.DOMAIN_JUST, checkpointKey,
+                    "checkpoint-epoch lookback:just");
+        } catch (RuntimeException e) {
+            if (e instanceof CorruptFloorException) {
+                throw e;
+            }
+            throw new CorruptFloorException("malformed lookback leaf lookup: " + e.getMessage());
+        }
+        byte[] floorTermValue;
+        try {
+            floorTermValue = new LookbackCodec.FloorTermEntry(terminator.beacons,
+                    terminator.confirmed, terminator.events).valueBytes();
+        } catch (RuntimeException e) {
+            throw new CorruptFloorException("floor terminator rows are not canonical lookback "
+                    + "rows: " + e.getMessage());
+        }
+        if (!Arrays.equals(storedFloorTerm, StateTree.valueHash(floorTermValue))) {
+            throw new CorruptFloorException("stored floor terminator rows disagree with the "
+                    + "authenticated lookback:floorterm leaf");
+        }
+        byte[] hdrchainValue;
+        try {
+            hdrchainValue = new LookbackCodec.HdrchainEntry(anchor.anchorChainlength,
+                    anchor.headerChainDigest).valueBytes();
+        } catch (RuntimeException e) {
+            throw new CorruptFloorException("header-chain anchor is not a canonical lookback "
+                    + "entry: " + e.getMessage());
+        }
+        if (!Arrays.equals(storedHdrchain, StateTree.valueHash(hdrchainValue))) {
+            throw new CorruptFloorException("durable header-chain anchor disagrees with the "
+                    + "authenticated lookback:hdrchain leaf");
+        }
+        // The required leaves are present exactly once; the remaining value
+        // hashes bind through the canonical records above and the verifier's
+        // structural checks. Keep the references explicit so the binding list
+        // cannot silently drift.
+        if (storedCheckpointCkpt == null || storedCheckpointJust == null) {
+            throw new CorruptFloorException("missing required lookback checkpoint leaves");
+        }
+    }
+
+    private static byte[] requireStoredLookbackLeaf(FloorMembershipImage image,
+            String domainTag, byte[] keyBytes, String description) {
+        byte[] keyMaterial = StateTree.keyMaterial(domainTag, keyBytes);
+        byte[] valueHash = null;
+        int matches = 0;
+        for (FloorMembershipImage.ImageLeaf leaf : image.leaves) {
+            if (leaf == null || leaf.keyMaterial == null) {
+                throw new CorruptFloorException(
+                        "malformed floor membership leaf while looking up " + description);
+            }
+            if (!Arrays.equals(leaf.keyMaterial, keyMaterial)) {
+                continue;
+            }
+            matches++;
+            valueHash = leaf.valueHash;
+        }
+        if (matches == 0) {
+            throw new CorruptFloorException("missing authenticated " + description
+                    + " leaf in the lookback membership image");
+        }
+        if (matches > 1) {
+            throw new CorruptFloorException("duplicate authenticated " + description
+                    + " leaf in the lookback membership image");
+        }
+        if (allZero(valueHash)) {
+            throw new CorruptFloorException("authenticated " + description
+                    + " leaf carries an all-zero value hash");
+        }
+        return valueHash;
     }
 
     /**
@@ -683,7 +791,7 @@ public final class SnapshotFloorVerifier {
      * epochs; a second leaf for the same epoch (whatever its value) is a
      * conflicting lookback claim.
      */
-    private static void verifyLookbackEpochLeaves(FloorMembershipImage image) {
+    static void verifyLookbackEpochLeaves(FloorMembershipImage image) {
         Set<Long> ckptEpochs = new HashSet<>();
         Set<Long> justEpochs = new HashSet<>();
         for (FloorMembershipImage.ImageLeaf leaf : image.leaves) {

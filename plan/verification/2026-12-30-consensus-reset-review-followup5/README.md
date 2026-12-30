@@ -102,6 +102,112 @@ changes are chain-agnostic (`bigt-ai-core`/`bigt-ai-servercore`).
 - Added `plan/consensus-review-2026-12-30-followup5.md`, plan §16.22 and this
   card.
 
+## Latest review follow-up (second pass, 2026-12-30)
+
+The latest review of the T1-T6 tree raised four remaining critiques; all are
+resolved. No consensus rule, genesis rule, production script, deployment,
+chain reset, image push or running-chain mutation is involved.
+
+### Finding 1: stored floor baseline lookback binding
+
+- `SnapshotFloorVerifier.verifyStoredFloorBundle` now runs
+  `verifyLookbackEpochLeaves` and requires exactly one `lookback:finality`,
+  `lookback:floorterm`, `lookback:hdrchain`, checkpoint-epoch `lookback:ckpt`
+  and checkpoint-epoch `lookback:just` leaf in the authenticated lookback
+  membership image (non-zero value hashes).
+- The stored `floor_<C>` terminator rows are re-encoded through
+  `LookbackCodec.FloorTermEntry` and the durable header-chain anchor through
+  `LookbackCodec.HdrchainEntry`; their value hashes must equal the matching
+  lookback membership leaves.
+- `VerifiedFloorBaselineTest` now builds coherent core+lookback bundles
+  (including the `lookback:hdrchain` leaf) and rejects tampered terminator
+  rows, tampered floor/anchor header-chain digests, missing required
+  finality/floorterm/hdrchain/checkpoint leaves and a missing lookback image
+  with zero live-store writes. `SnapshotStateCollectorTest` and
+  `SnapshotStateCollectorCanonicalTest` fixtures install coherent lookback
+  metadata, and the canonical terminator installer rewrites the floorterm leaf
+  and bundle roots atomically. `LookbackCodec.HdrchainEntry` gained the same
+  `toLeaf()` helper as the other codec entries.
+
+### Finding 2: unsupported non-default schema/rule settings fail fast
+
+- `CoverageManifest` fixes the compiled schema version and
+  `NetworkParameters.consensusDigest()` commits the snapshot rule version, so
+  an explicit `SnapshotRuntimeSettings` override that disagrees cannot be
+  produced or verified by the floor/body/serving paths. The fail-fast option
+  was chosen instead of threading an identity that no installed producer or
+  credential validator can emit.
+- Added `SnapshotRuntimeSettings.validateSupportedProtocolVersions`:
+  defaults (`< 0`) and explicit values equal to the compiled/parameter values
+  are accepted; conflicting schema/rule overrides are rejected.
+  `SnapshotRuntimeBootstrap.wireAndRecover` validates before loading the floor
+  or journal (failing closed with `FAILED`, no store writes and no attach), and
+  `LocalFloorAdvanceHook` refuses before invoking an advancer.
+- Tests: bootstrap/sync expectation parity now uses default or explicitly
+  equal schema/rule values and covers configured eras; new bootstrap and hook
+  tests assert fail-fast rejection with zero writes/no advancer call; a
+  `VerifiedFloorBaselineTest` round trip uses a non-default
+  `NetworkParameters.getSnapshotRuleVersion()` (5), proving a supported
+  non-default chain rule version round-trips through floor production identity
+  and baseline verification.
+
+### Finding 3: fresh-reset plan rewritten as historical record
+
+- `plan/fresh-reset-l0-order.md` is now an explicitly historical decision
+  record. The removed gate matrix, obsolete gate/open-decision rows, retired
+  carry-over enabling default, manual database/topic reset procedure and stale
+  verification checklist are gone; D5/D6 and the open decisions carry current
+  dispositions.
+- The file states the current mandatory inputs (fixed 100B supply,
+  `GENESIS_VALIDATORS`, bridge vault/`BRIDGE_BOOTSTRAP_STATES`, coordinated
+  L0+ORDER+SOCIAL reset with `ORDER_RESET_KEEP_BIG=0`) and points to
+  `helper/prod/l0-reset.md`, `helper/prod/reset-order.md`, `AGENTS.md`,
+  `plan/staking-economics-100b.md` and
+  `plan/staking-bridge-committee-design.md`.
+
+### Finding 4: lookback-leaf and corrupt pending-completion tests
+
+- `SnapshotFloorVerifierTest.duplicateOrNonCanonicalLookbackEpochLeavesAreRejected`
+  now builds complete coherent membership/floor bundles for non-canonical and
+  negative epoch-key rejection through the public verifier, asserting the
+  specific epoch-key errors. Same-epoch duplicate `ckpt`/`just` leaves are
+  exercised directly through the package-private
+  `verifyLookbackEpochLeaves` and assert the specific duplicate-epoch error;
+  the earlier incoherent duplicate-image fixtures were removed.
+- `SnapfloorStateTest.corruptStoredBytesAreReportedNotTreatedAsAbsent` now
+  includes corrupt `pendingcompletion` bytes.
+
+### Second-pass commands and results
+
+| Command | Exit | Result |
+|---|---|---|
+| `mvn -B -pl bigt-ai-servercore -am -Dtest='SnapshotFloorVerifierTest,LookbackCodecTest,SnapshotImportCoordinatorTest,SnapfloorStateTest,SnapshotStateCollectorCanonicalTest,VerifiedFloorBaselineTest,LocalFloorServiceTest,SnapshotFloorAssemblerTest,SnapshotFloorTerminatorDerivationTest,SnapshotRuntimeBootstrapTest,LocalFloorAdvanceHookTest,SnapshotSyncServiceTest,SnapshotServingCredentialsTest,SnapshotServingSourceRebuilderTest,SnapshotComputationTest,ValidatorModuleBuilderTest,LookbackStateBuilderTest,SnapshotRuntimeCoordinatorTest,SnapshotStateCollectorTest' -Dsurefire.failIfNoSpecifiedTests=false test` | 0 | `BUILD SUCCESS`; bigt-ai-core 29 tests + bigt-ai-servercore 223 tests = 252 tests, 0 failures, 0 errors, 0 skipped |
+| `mvn -q -DskipTests package` | 0 | package succeeded |
+| `helper/check-layer-deps.sh` | 0 | `layer-dependency guard: OK` |
+| `git diff --check` | 0 | no whitespace errors |
+| `mvn -B verify` | 0 | `BUILD SUCCESS` across the 8-module reactor (`bigt-ai-core` 679, `bigt-ai-servercore` 1863 + 16 failsafe, `bigt-ai-bridge` 294, `layer0-server` 292 + 98 failsafe, `l1-order-server` 274 + 3 failsafe, `l1-payment-server` 8, `l1-social-server` 66 = 3593 tests, 0 failures, 0 errors, 27 skipped; 41m51s) |
+
+### Second-pass artifact SHA-256 hashes
+
+| File | SHA-256 |
+|---|---|
+| `bigt-ai-core/src/main/java/net/bigtai/state/LookbackCodec.java` | `28d19e6a14d548b2702bc52a76c53c096fd5a95cc4534e7d0cd23e8262795f47` |
+| `bigt-ai-core/src/main/java/net/bigtai/state/SnapshotFloorVerifier.java` | `814f09d55c59b5bd80561bf40582a37ba8ffce06bddcc0d8b0b55eb83bfb827d` |
+| `bigt-ai-core/src/test/java/net/bigtai/state/SnapshotFloorVerifierTest.java` | `eab5c6ae3366d007e9b23556116bc2ba1571a9b10cee19b4b04fb3d2c694da70` |
+| `bigt-ai-servercore/src/main/java/net/bigtai/server/service/LocalFloorAdvanceHook.java` | `ba9c6b6b5d32a83c51aef4fb3320554ad44bbe1d80c129a5632e9a3b0c49c31e` |
+| `bigt-ai-servercore/src/main/java/net/bigtai/server/service/SnapshotRuntimeBootstrap.java` | `bc6fc21d0c06a3d25f9b0a7d9dc2d7fe03a715055a43d4066733709493654b78` |
+| `bigt-ai-servercore/src/main/java/net/bigtai/server/service/SnapshotRuntimeSettings.java` | `ac4267c6007c0f315ca22f0bd8d080218bf1b7b29f50d7114aefd57a67cc8dc5` |
+| `bigt-ai-servercore/src/test/java/net/bigtai/server/service/LocalFloorAdvanceHookTest.java` | `e99f1b97e84843575d79c4b944fe958e6ed5127c1d5886bac47f0232a894bc9a` |
+| `bigt-ai-servercore/src/test/java/net/bigtai/server/service/SnapshotRuntimeBootstrapTest.java` | `771bd8f4c97df7a671942540d39ae1282f35d7afff8b2f4ae5c289cc3a69587d` |
+| `bigt-ai-servercore/src/test/java/net/bigtai/store/LocalFloorServiceTest.java` | `1c72ad9e6113f70aea5a747466981fbb28b424c1d07b03c43c623277ad441de6` |
+| `bigt-ai-servercore/src/test/java/net/bigtai/store/SnapfloorStateTest.java` | `d233cdb46348f1ce29cb76cffcfaa8cb8fa7e3165efcaf3e62cfc419af505828` |
+| `bigt-ai-servercore/src/test/java/net/bigtai/store/SnapshotStateCollectorCanonicalTest.java` | `05196c7a0211f173b03c85c89aed8e473bc0d96276a878e6de56b293ec666ea8` |
+| `bigt-ai-servercore/src/test/java/net/bigtai/store/SnapshotStateCollectorTest.java` | `6fb95a108a135100507e7a05b304097086acdb4500d8568454454f1757499e25` |
+| `bigt-ai-servercore/src/test/java/net/bigtai/store/VerifiedFloorBaselineTest.java` | `91f10325142a7200ab5d89ebf92e6c910e137eacd7ba62aa068d519ceed39509` |
+| `plan/fresh-reset-l0-order.md` | `903e985eeb2bdf0bbe12d80a499ded3f07741c4176af117fd2fb441d61f131c8` |
+| `plan/consensus-review-2026-12-30-followup5.md` | `d730db05e94d42c74c584f69954abf53748d7496ab4e6ed59b5256e22621bcd1` |
+| `plan/consensus-state-snapshot-history-compaction.md` | `57d7d632197a0fc3235ad486c210ac36d4973ce417f5489f6bc2c841d2c2bafc` |
+
 ## Commands and results
 
 | Command | Tree | Exit | Result |

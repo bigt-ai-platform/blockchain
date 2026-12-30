@@ -55,6 +55,7 @@ import net.bigtai.script.ScriptBuilder;
 import net.bigtai.state.CoverageManifest;
 import net.bigtai.state.CoverageEntries;
 import net.bigtai.state.CoverageEntry;
+import net.bigtai.state.LookbackCodec;
 import net.bigtai.state.SnapshotConstants;
 import net.bigtai.state.SnapshotRecords;
 import net.bigtai.state.SnapshotRecords.FloorMembership;
@@ -63,6 +64,7 @@ import net.bigtai.state.SnapshotRecords.FloorTerminator;
 import net.bigtai.state.SnapshotRecords.HeaderChainAnchor;
 import net.bigtai.state.SnapshotRecords.SnapshotFloor;
 import net.bigtai.state.SnapshotSelector;
+import net.bigtai.state.StateSnapshotBuilder;
 import net.bigtai.state.StateRows;
 import net.bigtai.state.StateTree;
 import net.bigtai.store.SnapshotStateRowSource.Row;
@@ -440,14 +442,18 @@ class SnapshotStateCollectorCanonicalTest {
                     fe.bondOutputIndex(), fe.applied()));
         }
         events = SnapshotComputation.windowFloorEvents(events, windowStart, floorCl);
-        FloorTerminator terminator = new FloorTerminator(
-                new FloorTerminator.Header(floorBeacon.getHash().getBytes(), floorCl,
-                        floorCl / slots, slot, highestFinalizedEpoch, finalityComplete),
-                beacons, confirmed, events,
-                new FloorTerminator.DigestRow(floor.stateRoot, floor.snapshotId,
-                        floor.snapshotCommitment, floor.stateCoverageDigest));
-        f.pos.put("ancckpt/" + FloorTerminator.floorKey(floorBeacon.getHash().getBytes()),
-                terminator.toBytes());
+        Map<String, FloorMembershipImage> images = new LinkedHashMap<>();
+        for (SnapshotFloor.ModuleEntry module : floor.modules) {
+            images.put(module.name,
+                    FloorMembershipImage.decode(f.pos.get("snapfloor/mtree_" + module.name)));
+        }
+        updateLookbackFloorterm(images,
+                StateTree.valueHash(new LookbackCodec.FloorTermEntry(beacons, confirmed, events)
+                        .valueBytes()));
+        writeFloorBundle(f, floorCl, slot, floorCl / slots,
+                floor.headerAnchorChainlength, floor.headerChainDigest,
+                floor.stateCoverageDigest, floorBeacon.getHash(), highestFinalizedEpoch,
+                finalityComplete, images, beacons, confirmed, events);
     }
 
     /**
@@ -511,57 +517,165 @@ class SnapshotStateCollectorCanonicalTest {
     /** Installs a verified local floor + membership/image for one module's leaves. */
     private static void installFloor(Fixture f, String module, long cl, long slot,
             Block checkpointBeacon, List<StateTree.Leaf> leaves) {
-        StateTree.Leaf[] ordered = leaves.toArray(new StateTree.Leaf[0]);
-        Arrays.sort(ordered, (a, b) -> Arrays.compareUnsigned(
-                StateTree.keyHash(module, a.keyMaterial()),
-                StateTree.keyHash(module, b.keyMaterial())));
-        byte[] moduleRoot = StateTree.root(module, Arrays.asList(ordered));
-        List<FloorMembershipImage.ImageLeaf> imageLeaves = new ArrayList<>();
-        List<byte[]> keyHashes = new ArrayList<>();
-        for (StateTree.Leaf leaf : ordered) {
-            imageLeaves.add(new FloorMembershipImage.ImageLeaf(leaf.keyMaterial(),
-                    StateTree.valueHash(leaf.valueBytes())));
-            keyHashes.add(StateTree.keyHash(module, leaf.keyMaterial()));
-        }
-        FloorMembershipImage image = new FloorMembershipImage(moduleRoot, imageLeaves);
-        byte[] keySetDigest = SnapshotRecords.keySetDigest(module, imageLeaves.size(),
-                keyHashes);
-        FloorMembership.MembershipModule membershipModule = new FloorMembership.MembershipModule(
-                module, moduleRoot, imageLeaves.size(),
-                FloorMembershipImage.encodedSize(image.leaves), keySetDigest);
-        SnapshotFloor.ModuleEntry floorModule = new SnapshotFloor.ModuleEntry(module, 1L,
-                moduleRoot, new byte[32], imageLeaves.size(), 0L);
-        byte[] stateRoot = SnapshotRecords.stateRoot(List.of(floorModule));
-        byte[] coverageDigest = h(200).getBytes();
         long slots = f.params.getSlotsPerEpoch();
         long epoch = cl / slots;
-        byte[] headerChainDigest = h(203).getBytes();
         long anchorCl = SnapshotConstants.expectedHeaderAnchorChainlength(cl, slots);
-        SnapshotFloor floor = new SnapshotFloor(CoverageManifest.SCHEMA_VERSION,
-                f.params.getSnapshotRuleVersion(),
-                f.params.consensusDigest(), 0L, f.params.getChainId(),
-                f.genesis.getHash().getBytes(),
-                checkpointBeacon.getHash().getBytes(), cl, slot, epoch, stateRoot,
-                new byte[32], new byte[32], coverageDigest, List.of(floorModule),
-                anchorCl, headerChainDigest, SnapshotFloor.FLOOR_SOURCE_LOCAL,
-                SnapshotFloor.FLAG_VERIFIED);
-        FloorMembership membership = new FloorMembership(stateRoot, coverageDigest, cl,
-                List.of(membershipModule));
-        HeaderChainAnchor anchor = new HeaderChainAnchor(cl,
-                checkpointBeacon.getHash().getBytes(), anchorCl, headerChainDigest);
+        byte[] headerChainDigest = h(203).getBytes();
+        Map<String, FloorMembershipImage> images = new LinkedHashMap<>();
+        images.put(module, imageFromLeaves(module, leaves));
+        images.put("lookback", imageFromLeaves("lookback",
+                floorLookbackLeaves(cl, checkpointBeacon.getHash(), epoch, slots, anchorCl,
+                        headerChainDigest)));
+        writeFloorBundle(f, cl, slot, epoch, anchorCl, headerChainDigest, h(200).getBytes(),
+                checkpointBeacon.getHash(), epoch > 0L ? epoch - 1L : -1L, true, images,
+                List.of(), List.of(), List.of());
+    }
+
+    private static List<StateTree.Leaf> floorLookbackLeaves(long cl, Sha256Hash checkpointHash,
+            long epoch, long slots, long anchorCl, byte[] headerChainDigest) {
+        List<StateTree.Leaf> out = new ArrayList<>();
         long highestFinalized = epoch > 0L ? epoch - 1L : -1L;
+        byte[] finalizedHash = highestFinalized >= 0L ? h(240).getBytes() : new byte[32];
+        out.add(new LookbackCodec.FinalityEntry(highestFinalized, finalizedHash, true).toLeaf());
+        out.add(new LookbackCodec.HdrchainEntry(anchorCl, headerChainDigest).toLeaf());
+        long boundaryCl = Math.min(cl, epoch * slots);
+        byte[] boundaryHash = boundaryCl == cl ? checkpointHash.getBytes() : h(241).getBytes();
+        boolean finalized = epoch == 0L
+                || (highestFinalized >= 0L && epoch <= highestFinalized);
+        out.add(new LookbackCodec.CkptEntry(epoch, boundaryHash, boundaryCl, true, finalized)
+                .toLeaf());
+        long sourceEpoch = highestFinalized >= 0L && highestFinalized < epoch
+                ? highestFinalized : -1L;
+        out.add(new LookbackCodec.JustEntry(epoch, sourceEpoch,
+                sourceEpoch >= 0L ? finalizedHash : new byte[32], epoch, boundaryHash, true)
+                .toLeaf());
+        if (highestFinalized >= 0L) {
+            long finalizedBoundaryCl = Math.min(cl, highestFinalized * slots);
+            out.add(new LookbackCodec.CkptEntry(highestFinalized, finalizedHash,
+                    finalizedBoundaryCl, true, true).toLeaf());
+            long finalizedSource = highestFinalized > 0L ? highestFinalized - 1L : -1L;
+            out.add(new LookbackCodec.JustEntry(highestFinalized, finalizedSource,
+                    finalizedSource >= 0L ? h(242).getBytes() : new byte[32], highestFinalized,
+                    finalizedHash, true).toLeaf());
+        }
+        out.add(new LookbackCodec.FloorTermEntry(List.of(), List.of(), List.of()).toLeaf());
+        return out;
+    }
+
+    private static FloorMembershipImage imageFromLeaves(String module, List<StateTree.Leaf> leaves) {
+        String namespace = StateSnapshotBuilder.namespaceForModule(module);
+        List<StateTree.Leaf> sorted = new ArrayList<>(leaves);
+        sorted.sort((a, b) -> Arrays.compareUnsigned(
+                StateTree.keyHash(namespace, a.keyMaterial()),
+                StateTree.keyHash(namespace, b.keyMaterial())));
+        byte[] root = StateTree.root(namespace, sorted);
+        List<FloorMembershipImage.ImageLeaf> imageLeaves = new ArrayList<>();
+        for (StateTree.Leaf leaf : sorted) {
+            imageLeaves.add(new FloorMembershipImage.ImageLeaf(leaf.keyMaterial(),
+                    StateTree.valueHash(leaf.valueBytes())));
+        }
+        return new FloorMembershipImage(root, imageLeaves);
+    }
+
+    private static void updateLookbackFloorterm(Map<String, FloorMembershipImage> images,
+            byte[] floorTermValueHash) {
+        FloorMembershipImage lookback = images.get("lookback");
+        if (lookback == null) {
+            throw new IllegalStateException("floor fixture lacks a lookback module");
+        }
+        byte[] floortermKey = StateTree.keyMaterial(LookbackCodec.DOMAIN_FLOORTERM,
+                new byte[0]);
+        List<FloorMembershipImage.ImageLeaf> leaves = new ArrayList<>();
+        boolean replaced = false;
+        for (FloorMembershipImage.ImageLeaf leaf : lookback.leaves) {
+            if (Arrays.equals(leaf.keyMaterial, floortermKey)) {
+                leaves.add(new FloorMembershipImage.ImageLeaf(leaf.keyMaterial,
+                        floorTermValueHash));
+                replaced = true;
+            } else {
+                leaves.add(new FloorMembershipImage.ImageLeaf(leaf.keyMaterial, leaf.valueHash));
+            }
+        }
+        if (!replaced) {
+            leaves.add(new FloorMembershipImage.ImageLeaf(floortermKey, floorTermValueHash));
+        }
+        images.put("lookback", new FloorMembershipImage(lookback.moduleRoot, leaves));
+    }
+
+    private static void writeFloorBundle(Fixture f, long cl, long slot, long epoch, long anchorCl,
+            byte[] headerChainDigest, byte[] coverageDigest, Sha256Hash checkpointHash,
+            long highestFinalized, boolean finalityComplete,
+            Map<String, FloorMembershipImage> images,
+            List<FloorTerminator.BeaconRow> beacons,
+            List<FloorTerminator.ConfirmedRow> confirmed,
+            List<FloorTerminator.EventRow> events) {
+        List<String> moduleNames = new ArrayList<>(images.keySet());
+        moduleNames.sort(String::compareTo);
+        List<SnapshotFloor.ModuleEntry> floorModules = new ArrayList<>();
+        List<FloorMembership.MembershipModule> membershipModules = new ArrayList<>();
+        Map<String, FloorMembershipImage> canonicalImages = new LinkedHashMap<>();
+        for (String name : moduleNames) {
+            String namespace = StateSnapshotBuilder.namespaceForModule(name);
+            List<FloorMembershipImage.ImageLeaf> sorted =
+                    new ArrayList<>(images.get(name).leaves);
+            sorted.sort((a, b) -> Arrays.compareUnsigned(
+                    StateTree.keyHash(namespace, a.keyMaterial),
+                    StateTree.keyHash(namespace, b.keyMaterial)));
+            List<byte[]> keyMaterials = new ArrayList<>();
+            List<byte[]> valueHashes = new ArrayList<>();
+            List<byte[]> keyHashes = new ArrayList<>();
+            List<FloorMembershipImage.ImageLeaf> imageLeaves = new ArrayList<>();
+            for (FloorMembershipImage.ImageLeaf leaf : sorted) {
+                validateFloorImageLeaf(leaf);
+                keyMaterials.add(leaf.keyMaterial);
+                valueHashes.add(leaf.valueHash);
+                keyHashes.add(StateTree.keyHash(namespace, leaf.keyMaterial));
+                imageLeaves.add(new FloorMembershipImage.ImageLeaf(leaf.keyMaterial,
+                        leaf.valueHash));
+            }
+            byte[] moduleRoot = StateTree.rootFromKeyMaterialsAndValueHashes(namespace,
+                    keyMaterials, valueHashes);
+            byte[] keySetDigest = SnapshotRecords.keySetDigest(name, imageLeaves.size(),
+                    keyHashes);
+            FloorMembershipImage canonical = new FloorMembershipImage(moduleRoot, imageLeaves);
+            canonicalImages.put(name, canonical);
+            floorModules.add(new SnapshotFloor.ModuleEntry(name, 1L, moduleRoot, new byte[32],
+                    imageLeaves.size(), 0L));
+            membershipModules.add(new FloorMembership.MembershipModule(name, moduleRoot,
+                    imageLeaves.size(), FloorMembershipImage.encodedSize(imageLeaves),
+                    keySetDigest));
+        }
+        byte[] stateRoot = SnapshotRecords.stateRoot(floorModules);
+        SnapshotFloor floor = new SnapshotFloor(CoverageManifest.SCHEMA_VERSION,
+                f.params.getSnapshotRuleVersion(), f.params.consensusDigest(), 0L,
+                f.params.getChainId(), f.genesis.getHash().getBytes(),
+                checkpointHash.getBytes(), cl, slot, epoch, stateRoot, new byte[32],
+                new byte[32], coverageDigest, floorModules, anchorCl, headerChainDigest,
+                SnapshotFloor.FLOOR_SOURCE_LOCAL, SnapshotFloor.FLAG_VERIFIED);
+        FloorMembership membership = new FloorMembership(stateRoot, coverageDigest, cl,
+                membershipModules);
+        HeaderChainAnchor anchor = new HeaderChainAnchor(cl, checkpointHash.getBytes(), anchorCl,
+                headerChainDigest);
         FloorTerminator terminator = new FloorTerminator(
-                new FloorTerminator.Header(checkpointBeacon.getHash().getBytes(), cl, epoch,
-                        slot, highestFinalized, true),
-                List.of(), List.of(), List.of(),
+                new FloorTerminator.Header(checkpointHash.getBytes(), cl, epoch, slot,
+                        highestFinalized, finalityComplete),
+                beacons, confirmed, events,
                 new FloorTerminator.DigestRow(stateRoot, new byte[32], new byte[32],
                         coverageDigest));
         f.pos.put("snapfloor/floor", floor.encode());
         f.pos.put("snapfloor/membership", membership.encode());
-        f.pos.put("snapfloor/mtree_" + module, image.encode());
+        for (Map.Entry<String, FloorMembershipImage> e : canonicalImages.entrySet()) {
+            f.pos.put("snapfloor/mtree_" + e.getKey(), e.getValue().encode());
+        }
         f.pos.put("snapfloor/" + HeaderChainAnchor.stateKey(anchorCl), anchor.encode());
-        f.pos.put("ancckpt/" + FloorTerminator.floorKey(checkpointBeacon.getHash().getBytes()),
+        f.pos.put("ancckpt/" + FloorTerminator.floorKey(checkpointHash.getBytes()),
                 terminator.toBytes());
+    }
+
+    private static void validateFloorImageLeaf(FloorMembershipImage.ImageLeaf leaf) {
+        if (leaf == null || leaf.keyMaterial == null || leaf.valueHash == null) {
+            throw new IllegalStateException("malformed floor fixture leaf");
+        }
     }
 
     // ---------------------------------------------------------------

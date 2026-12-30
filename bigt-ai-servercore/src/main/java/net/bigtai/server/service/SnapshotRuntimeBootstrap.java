@@ -169,6 +169,9 @@ public class SnapshotRuntimeBootstrap {
                 return new WiringResult(Status.DISABLED, false, false, false,
                         "StoreService returned no store");
             }
+            if (settings != null) {
+                settings.validateSupportedProtocolVersions(coreStore.getParams());
+            }
             SnapfloorState snapfloor = new SnapfloorState(coreStore);
             SnapshotFloor floor = snapfloor.loadFloor();
             ImportJournal journal = snapfloor.loadJournal();

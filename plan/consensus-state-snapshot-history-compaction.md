@@ -2754,6 +2754,15 @@ rule, genesis rule, production script or deployment.
 | T5: bootstrap expectation and local-floor hook hardcoded era/schema/rule and disagreed with snapshot sync | resolved (implementation) | R24, A.10, §16.21 | `SnapshotRuntimeSettings` carries `eraId`, `schemaVersion`, `ruleVersion`; `SnapshotRuntimeBootstrap` derives the expectation from those settings, local parameters/genesis and the configured trust anchor, validating identity agreement. `LocalFloorAdvanceHook` gained `EraAdvancer` and passes the configured era. Bootstrap/sync parity and hook era tests added |
 | T6: `plan/fresh-reset-l0-order.md` stale/unsafe (removed gates, manual reset steps, stale ORDER carry-over, missing 100B staking/bridge genesis rules) | resolved (documentation) | fresh-reset plan record | Marked §2–§8 superseded as an operating procedure with a disposition table and current sources (`helper/prod/l0-reset.md`, `helper/prod/reset-order.md`, `AGENTS.md`, `plan/staking-economics-100b.md`, `plan/staking-bridge-committee-design.md`), and called out the mandatory fixed-100B supply/staking/bridge genesis inputs. Added `plan/consensus-review-2026-12-30-followup5.md`, this section and the followup5 verification record |
 
+Latest follow-up review (second pass, 2026-12-30) disposition:
+
+| Finding | Status | Plan location | Resolution / artifact |
+|---|---|---|---|
+| Stored floor bundle verifier did not bind the stored terminator/header-chain anchor to the authenticated lookback image leaves or require the finality/checkpoint leaves | resolved (implementation) | R21, A.9, A.10, §16.22 | `SnapshotFloorVerifier.verifyStoredFloorBundle` now runs the epoch-leaf validation, requires the finality/floorterm/hdrchain and checkpoint ckpt/just leaves exactly once with non-zero value hashes, and recomputes `FloorTermEntry`/`HdrchainEntry` value hashes against the image. Coherent fixtures in `VerifiedFloorBaselineTest` cover tampered terminator/header-digest and missing required leaves with zero store writes; collector fixtures now install coherent lookback metadata |
+| Non-default `schemaVersion`/`ruleVersion` settings could never match a produced/imported floor | resolved (fail-fast) | R24, A.10, §16.22 | Coverage schema is fixed by `CoverageManifest` and the rule version is committed in `NetworkParameters.consensusDigest()`. `SnapshotRuntimeSettings.validateSupportedProtocolVersions` rejects conflicting overrides; `SnapshotRuntimeBootstrap` fails closed before recovery with no writes and `LocalFloorAdvanceHook` refuses before any advancer call. Tests cover default/equal values, unsupported schema/rule rejection and a non-default `NetworkParameters` rule-version floor round trip |
+| `plan/fresh-reset-l0-order.md` still had operative-looking stale gate/manual/carry-over text | resolved (documentation) | fresh-reset plan record | Rewrote the file as an explicitly historical decision record with current dispositions and pointers to `helper/prod/l0-reset.md`, `helper/prod/reset-order.md`, `AGENTS.md`, `plan/staking-economics-100b.md` and `plan/staking-bridge-committee-design.md`; removed the obsolete gate matrix/manual procedure and retired carry-over setting |
+| Duplicate/non-canonical lookback-leaf tests did not reach the epoch-validation branch; corrupt `pendingcompletion` bytes untested | resolved (tests) | A.9, A.10, §16.22 | `SnapshotFloorVerifierTest` now builds coherent bundles for non-canonical/negative epoch-key rejection and asserts the specific duplicate `ckpt`/`just` epoch error through the package-private validator; `SnapfloorStateTest` covers corrupt `pendingcompletion` bytes |
+
 Cross-cutting rule after T1-T5: a persisted floor is trusted only through
 centralized fail-closed `VerifiedFloorBaseline` validation, never its
 `FLAG_VERIFIED` bit alone. `COMMITTED` recovery requires a trusted chain
@@ -2761,7 +2770,7 @@ expectation plus a configured persisted completion or fails closed without
 mutating floor/journal/staging/markers/live stores. A `derivedEpoch + 1` floor
 requires an authenticated crossing witness or pinned anchor proof, and
 bootstrap/hook schema/rule/era must come from the same configured values as
-snapshot sync.
+snapshot sync; conflicting explicit schema/rule overrides fail fast.
 
 ## Appendix A. Complete state coverage manifest
 

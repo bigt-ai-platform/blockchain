@@ -96,6 +96,9 @@ class LocalFloorServiceTest {
         byte[] finalizedHash = highestFinalized >= 0L ? h(6) : new byte[32];
         lookback.add(new LookbackCodec.FinalityEntry(highestFinalized, finalizedHash, true)
                 .toLeaf());
+        lookback.add(new LookbackCodec.HdrchainEntry(
+                SnapshotConstants.expectedHeaderAnchorChainlength(chainlength, SLOTS), h(6))
+                .toLeaf());
         // The authenticated ckpt entry binds the epoch boundary: the checkpoint
         // itself at an exact boundary, otherwise the ancestor at epoch * SLOTS.
         long boundaryChainlength = Math.min(chainlength, epoch * SLOTS);

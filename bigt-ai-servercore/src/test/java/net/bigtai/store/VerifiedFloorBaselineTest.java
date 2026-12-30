@@ -14,6 +14,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 import java.util.Arrays;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -27,6 +28,7 @@ import net.bigtai.params.NetworkParameters;
 import net.bigtai.params.TestParams;
 import net.bigtai.server.data.TransientCheckException;
 import net.bigtai.state.CoverageManifest;
+import net.bigtai.state.LookbackCodec;
 import net.bigtai.state.SnapshotConstants;
 import net.bigtai.state.SnapshotRecords.FloorMembership;
 import net.bigtai.state.SnapshotRecords.FloorMembershipImage;
@@ -34,6 +36,8 @@ import net.bigtai.state.SnapshotRecords.FloorTerminator;
 import net.bigtai.state.SnapshotRecords.HeaderChainAnchor;
 import net.bigtai.state.SnapshotRecords.SnapshotFloor;
 import net.bigtai.state.SnapshotSelector;
+import net.bigtai.state.StateCodec;
+import net.bigtai.state.StateSnapshotBuilder;
 import net.bigtai.state.StateTree;
 
 /** Fail-closed validation of the persisted verified floor baseline. */
@@ -84,13 +88,18 @@ class VerifiedFloorBaselineTest {
         SnapshotFloor floor;
         FloorMembership membership;
         FloorMembershipImage image;
+        Map<String, FloorMembershipImage> images = new LinkedHashMap<>();
         HeaderChainAnchor anchor;
         FloorTerminator terminator;
         String anchorKey;
         String terminatorKey;
 
         Fixture() throws Exception {
-            params = new TestParams();
+            this(new TestParams());
+        }
+
+        Fixture(NetworkParameters supplied) throws Exception {
+            params = supplied;
             params.setSlotsPerEpoch(SLOTS);
             when(store.getParams()).thenReturn(params);
             when(store.getPosState(anyString(), anyString())).thenAnswer(inv ->
@@ -152,34 +161,90 @@ class VerifiedFloorBaselineTest {
         }
 
         void buildBundle(long cl, long epoch, long slot) {
-            StateTree.Leaf leaf = new StateTree.Leaf(KEY_MATERIAL, LEAF_VALUE);
-            byte[] moduleRoot = StateTree.root("core", List.of(leaf));
-            SnapshotFloor.ModuleEntry module = new SnapshotFloor.ModuleEntry("core", 1L,
-                    moduleRoot, new byte[32], 1L, 0L);
-            byte[] stateRoot = net.bigtai.state.SnapshotRecords.stateRoot(List.of(module));
             byte[] snapshotId = new byte[32];
             byte[] snapshotCommitment = new byte[32];
             byte[] coverageDigest = hashBytes(13);
             byte[] headerChainDigest = hashBytes(14);
             long anchorCl = SnapshotConstants.expectedHeaderAnchorChainlength(cl, SLOTS);
             boolean verified = true;
+            long highestFinalized = epoch > 0L ? epoch - 1L : -1L;
+
+            Map<String, List<StateTree.Leaf>> moduleLeaves = new LinkedHashMap<>();
+            moduleLeaves.put("core", List.of(new StateTree.Leaf(KEY_MATERIAL, LEAF_VALUE)));
+            List<StateTree.Leaf> lookbackLeaves = new ArrayList<>();
+            byte[] finalizedHash = highestFinalized >= 0L ? hashBytes(15) : new byte[32];
+            lookbackLeaves.add(new LookbackCodec.FinalityEntry(highestFinalized, finalizedHash,
+                    true).toLeaf());
+            lookbackLeaves.add(new LookbackCodec.HdrchainEntry(anchorCl, headerChainDigest)
+                    .toLeaf());
+            long checkpointBoundaryCl = Math.min(cl, epoch * SLOTS);
+            byte[] checkpointBoundaryHash = checkpointBoundaryCl == cl
+                    ? FLOOR_HASH.getBytes() : hashBytes(16);
+            boolean checkpointFinalized = epoch == 0L
+                    || (highestFinalized >= 0L && epoch <= highestFinalized);
+            lookbackLeaves.add(new LookbackCodec.CkptEntry(epoch, checkpointBoundaryHash,
+                    checkpointBoundaryCl, true, checkpointFinalized).toLeaf());
+            long checkpointSourceEpoch = highestFinalized >= 0L && highestFinalized < epoch
+                    ? highestFinalized : -1L;
+            byte[] checkpointSourceHash = checkpointSourceEpoch >= 0L
+                    ? finalizedHash : new byte[32];
+            lookbackLeaves.add(new LookbackCodec.JustEntry(epoch, checkpointSourceEpoch,
+                    checkpointSourceHash, epoch, checkpointBoundaryHash, true).toLeaf());
+            if (highestFinalized >= 0L) {
+                long finalizedBoundaryCl = Math.min(cl, highestFinalized * SLOTS);
+                lookbackLeaves.add(new LookbackCodec.CkptEntry(highestFinalized, finalizedHash,
+                        finalizedBoundaryCl, true, true).toLeaf());
+                long finalizedSourceEpoch = highestFinalized > 0L ? highestFinalized - 1L : -1L;
+                byte[] finalizedSourceHash = finalizedSourceEpoch >= 0L
+                        ? hashBytes(17) : new byte[32];
+                lookbackLeaves.add(new LookbackCodec.JustEntry(highestFinalized,
+                        finalizedSourceEpoch, finalizedSourceHash, highestFinalized,
+                        finalizedHash, true).toLeaf());
+            }
+            lookbackLeaves.add(new LookbackCodec.FloorTermEntry(List.of(), List.of(), List.of())
+                    .toLeaf());
+            moduleLeaves.put("lookback", lookbackLeaves);
+
+            List<SnapshotFloor.ModuleEntry> floorModules = new ArrayList<>();
+            List<FloorMembership.MembershipModule> membershipModules = new ArrayList<>();
+            images = new LinkedHashMap<>();
+            for (Map.Entry<String, List<StateTree.Leaf>> e : moduleLeaves.entrySet()) {
+                String moduleName = e.getKey();
+                String namespace = StateSnapshotBuilder.namespaceForModule(moduleName);
+                List<StateTree.Leaf> sorted = new ArrayList<>(e.getValue());
+                sorted.sort((a, b) -> StateCodec.compareUnsigned(
+                        StateTree.keyHash(namespace, a.keyMaterial()),
+                        StateTree.keyHash(namespace, b.keyMaterial())));
+                byte[] moduleRoot = StateTree.root(namespace, sorted);
+                List<FloorMembershipImage.ImageLeaf> imageLeaves = new ArrayList<>();
+                List<byte[]> keyHashes = new ArrayList<>();
+                for (StateTree.Leaf leaf : sorted) {
+                    imageLeaves.add(new FloorMembershipImage.ImageLeaf(leaf.keyMaterial(),
+                            StateTree.valueHash(leaf.valueBytes())));
+                    keyHashes.add(StateTree.keyHash(namespace, leaf.keyMaterial()));
+                }
+                FloorMembershipImage moduleImage = new FloorMembershipImage(moduleRoot,
+                        imageLeaves);
+                byte[] keySetDigest = net.bigtai.state.SnapshotRecords.keySetDigest(moduleName,
+                        imageLeaves.size(), keyHashes);
+                floorModules.add(new SnapshotFloor.ModuleEntry(moduleName, 1L, moduleRoot,
+                        new byte[32], imageLeaves.size(), 0L));
+                membershipModules.add(new FloorMembership.MembershipModule(moduleName,
+                        moduleRoot, imageLeaves.size(),
+                        FloorMembershipImage.encodedSize(moduleImage.leaves), keySetDigest));
+                images.put(moduleName, moduleImage);
+            }
+            image = images.get("core");
+            byte[] stateRoot = net.bigtai.state.SnapshotRecords.stateRoot(floorModules);
             floor = new SnapshotFloor(CoverageManifest.SCHEMA_VERSION,
                     params.getSnapshotRuleVersion(), params.consensusDigest(), 0L,
                     params.getChainId(), GENESIS_HASH.getBytes(), FLOOR_HASH.getBytes(), cl,
                     slot, epoch, stateRoot, snapshotId, snapshotCommitment, coverageDigest,
-                    List.of(module), anchorCl, headerChainDigest, SnapshotFloor.FLOOR_SOURCE_LOCAL,
+                    floorModules, anchorCl, headerChainDigest, SnapshotFloor.FLOOR_SOURCE_LOCAL,
                     SnapshotFloor.FLAG_VERIFIED);
-            image = new FloorMembershipImage(moduleRoot,
-                    List.of(new FloorMembershipImage.ImageLeaf(KEY_MATERIAL, LEAF_VALUE_HASH)));
-            byte[] keySetDigest = net.bigtai.state.SnapshotRecords.keySetDigest("core", 1,
-                    List.of(StateTree.keyHash("core", KEY_MATERIAL)));
-            FloorMembership.MembershipModule memModule = new FloorMembership.MembershipModule(
-                    "core", moduleRoot, 1L, FloorMembershipImage.encodedSize(image.leaves),
-                    keySetDigest);
-            membership = new FloorMembership(stateRoot, coverageDigest, cl, List.of(memModule));
+            membership = new FloorMembership(stateRoot, coverageDigest, cl, membershipModules);
             anchor = new HeaderChainAnchor(cl, FLOOR_HASH.getBytes(), anchorCl,
                     headerChainDigest);
-            long highestFinalized = epoch > 0L ? epoch - 1L : -1L;
             terminator = new FloorTerminator(
                     new FloorTerminator.Header(FLOOR_HASH.getBytes(), cl, epoch, slot,
                             highestFinalized, verified),
@@ -194,7 +259,12 @@ class VerifiedFloorBaselineTest {
         void write() {
             pos.put("snapfloor/floor", floor.encode());
             pos.put("snapfloor/membership", membership.encode());
-            pos.put("snapfloor/mtree_core", image.encode());
+            if (image != null) {
+                images.put("core", image);
+            }
+            for (Map.Entry<String, FloorMembershipImage> e : images.entrySet()) {
+                pos.put("snapfloor/mtree_" + e.getKey(), e.getValue().encode());
+            }
             pos.put(anchorKey, anchor.encode());
             pos.put(terminatorKey, terminator.toBytes());
         }
@@ -204,6 +274,65 @@ class VerifiedFloorBaselineTest {
                     + (prevReward == null ? "-" : prevReward) + "\n";
             pos.put("brfact/b_" + Utils.HEX.encode(beacon.getBytes()),
                     text.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        }
+
+        void removeLookbackLeaf(byte[] keyMaterial) {
+            FloorMembershipImage lookback = images.get("lookback");
+            List<FloorMembershipImage.ImageLeaf> leaves = new ArrayList<>();
+            for (FloorMembershipImage.ImageLeaf leaf : lookback.leaves) {
+                if (!Arrays.equals(leaf.keyMaterial, keyMaterial)) {
+                    leaves.add(new FloorMembershipImage.ImageLeaf(leaf.keyMaterial,
+                            leaf.valueHash));
+                }
+            }
+            String namespace = StateSnapshotBuilder.namespaceForModule("lookback");
+            leaves.sort((a, b) -> StateCodec.compareUnsigned(
+                    StateTree.keyHash(namespace, a.keyMaterial),
+                    StateTree.keyHash(namespace, b.keyMaterial)));
+            List<byte[]> keyMaterials = new ArrayList<>();
+            List<byte[]> valueHashes = new ArrayList<>();
+            List<byte[]> keyHashes = new ArrayList<>();
+            for (FloorMembershipImage.ImageLeaf leaf : leaves) {
+                keyMaterials.add(leaf.keyMaterial);
+                valueHashes.add(leaf.valueHash);
+                keyHashes.add(StateTree.keyHash(namespace, leaf.keyMaterial));
+            }
+            byte[] root = StateTree.rootFromKeyMaterialsAndValueHashes(namespace,
+                    keyMaterials, valueHashes);
+            FloorMembershipImage updated = new FloorMembershipImage(root, leaves);
+            images.put("lookback", updated);
+
+            List<FloorMembership.MembershipModule> memModules = new ArrayList<>();
+            for (FloorMembership.MembershipModule m : membership.modules) {
+                memModules.add("lookback".equals(m.moduleName)
+                        ? new FloorMembership.MembershipModule("lookback", root, leaves.size(),
+                                FloorMembershipImage.encodedSize(leaves),
+                                net.bigtai.state.SnapshotRecords.keySetDigest("lookback",
+                                        leaves.size(), keyHashes))
+                        : m);
+            }
+            List<SnapshotFloor.ModuleEntry> floorModules = new ArrayList<>();
+            for (SnapshotFloor.ModuleEntry m : floor.modules) {
+                floorModules.add("lookback".equals(m.name)
+                        ? new SnapshotFloor.ModuleEntry("lookback", m.version, root,
+                                m.chunkManifestRoot, leaves.size(), m.chunkCount)
+                        : m);
+            }
+            byte[] stateRoot = net.bigtai.state.SnapshotRecords.stateRoot(floorModules);
+            floor = new SnapshotFloor(floor.schemaVersion, floor.ruleVersion,
+                    floor.parametersDigest, floor.eraId, floor.chainId, floor.genesisHash,
+                    floor.checkpointHash, floor.checkpointChainlength, floor.checkpointSlot,
+                    floor.checkpointEpoch, stateRoot, floor.snapshotId,
+                    floor.snapshotCommitment, floor.stateCoverageDigest, floorModules,
+                    floor.headerAnchorChainlength, floor.headerChainDigest, floor.floorSource,
+                    floor.flags);
+            membership = new FloorMembership(stateRoot, membership.floorCoverageDigest,
+                    membership.floorChainlength, memModules);
+            terminator = new FloorTerminator(terminator.header, terminator.beacons,
+                    terminator.confirmed, terminator.events,
+                    new FloorTerminator.DigestRow(stateRoot, terminator.digest.snapshotId,
+                            terminator.digest.snapshotCommitment,
+                            terminator.digest.coverageDigest));
         }
 
         VerifiedFloorBaseline load() {
@@ -226,6 +355,14 @@ class VerifiedFloorBaselineTest {
                 b.flags);
     }
 
+    private static SnapshotFloor withHeaderChainDigest(SnapshotFloor b, byte[] digest) {
+        return new SnapshotFloor(b.schemaVersion, b.ruleVersion, b.parametersDigest, b.eraId,
+                b.chainId, b.genesisHash, b.checkpointHash, b.checkpointChainlength,
+                b.checkpointSlot, b.checkpointEpoch, b.stateRoot, b.snapshotId,
+                b.snapshotCommitment, b.stateCoverageDigest, b.modules,
+                b.headerAnchorChainlength, digest, b.floorSource, b.flags);
+    }
+
     @Test
     void validPersistedBaselineLoadsAndExposesLeafValues() throws Exception {
         Fixture f = new Fixture();
@@ -239,6 +376,25 @@ class VerifiedFloorBaselineTest {
         assertFalse(baseline.hasModule("missing"));
         assertArrayEquals(LEAF_VALUE_HASH, baseline.valueHash("core", KEY_MATERIAL));
         assertEquals(null, baseline.valueHash("core", new byte[] {9}));
+        assertEquals(0, f.writes, "baseline load must not mutate live store state");
+    }
+
+    @Test
+    void nonDefaultParameterRuleVersionRoundTripsThroughFloorVerification() throws Exception {
+        NetworkParameters custom = new TestParams() {
+            @Override
+            public int getSnapshotRuleVersion() {
+                return 5;
+            }
+        };
+        Fixture f = new Fixture(custom);
+        f.write();
+
+        VerifiedFloorBaseline baseline = f.load();
+
+        assertNotNull(baseline);
+        assertEquals(5L, baseline.floor.ruleVersion,
+                "a non-default parameter rule version must round-trip through the floor");
         assertEquals(0, f.writes, "baseline load must not mutate live store state");
     }
 
@@ -322,24 +478,83 @@ class VerifiedFloorBaselineTest {
 
         Fixture keySet = new Fixture();
         FloorMembership.MembershipModule original = keySet.membership.modules.get(0);
+        List<FloorMembership.MembershipModule> keySetModules = new ArrayList<>();
+        for (FloorMembership.MembershipModule m : keySet.membership.modules) {
+            keySetModules.add(m == original
+                    ? new FloorMembership.MembershipModule(original.moduleName,
+                            original.moduleRoot, original.leafCount, original.imageBytes,
+                            hashBytes(84))
+                    : m);
+        }
         keySet.membership = new FloorMembership(keySet.membership.floorStateRoot,
                 keySet.membership.floorCoverageDigest, keySet.membership.floorChainlength,
-                List.of(new FloorMembership.MembershipModule(original.moduleName,
-                        original.moduleRoot, original.leafCount, original.imageBytes,
-                        hashBytes(84))));
+                keySetModules);
         keySet.write();
         assertRejected(keySet);
 
         Fixture leafCount = new Fixture();
         FloorMembership.MembershipModule counted = leafCount.membership.modules.get(0);
+        List<FloorMembership.MembershipModule> leafCountModules = new ArrayList<>();
+        for (FloorMembership.MembershipModule m : leafCount.membership.modules) {
+            leafCountModules.add(m == counted
+                    ? new FloorMembership.MembershipModule(counted.moduleName,
+                            counted.moduleRoot, counted.leafCount + 1L, counted.imageBytes,
+                            counted.keySetDigest)
+                    : m);
+        }
         leafCount.membership = new FloorMembership(leafCount.membership.floorStateRoot,
                 leafCount.membership.floorCoverageDigest,
-                leafCount.membership.floorChainlength,
-                List.of(new FloorMembership.MembershipModule(counted.moduleName,
-                        counted.moduleRoot, counted.leafCount + 1L, counted.imageBytes,
-                        counted.keySetDigest)));
+                leafCount.membership.floorChainlength, leafCountModules);
         leafCount.write();
         assertRejected(leafCount);
+    }
+
+    @Test
+    void tamperedStoredTerminatorAndHeaderDigestFailLookbackBinding() throws Exception {
+        // A canonical B| row inside the R15 window that the authenticated
+        // lookback:floorterm leaf (empty rows) does not carry.
+        Fixture terminatorRows = new Fixture();
+        terminatorRows.terminator = new FloorTerminator(terminatorRows.terminator.header,
+                List.of(new FloorTerminator.BeaconRow(hashBytes(90), FLOOR_CL, FLOOR_EPOCH,
+                        true)),
+                List.of(), List.of(), terminatorRows.terminator.digest);
+        terminatorRows.write();
+        assertRejected(terminatorRows);
+
+        // The floor and durable anchor agree on a tampered header-chain digest,
+        // but the authenticated lookback:hdrchain leaf still carries the old
+        // digest.
+        Fixture headerDigest = new Fixture();
+        byte[] tamperedDigest = hashBytes(91);
+        headerDigest.floor = withHeaderChainDigest(headerDigest.floor, tamperedDigest);
+        headerDigest.anchor = new HeaderChainAnchor(headerDigest.anchor.checkpointChainlength,
+                headerDigest.anchor.checkpointHash, headerDigest.anchor.anchorChainlength,
+                tamperedDigest);
+        headerDigest.write();
+        assertRejected(headerDigest);
+    }
+
+    @Test
+    void missingRequiredLookbackBindingLeavesFailClosed() throws Exception {
+        byte[] epochKey = new StateCodec.Writer().u64(FLOOR_EPOCH).toBytes();
+        byte[][] requiredKeys = {
+                StateTree.keyMaterial(LookbackCodec.DOMAIN_FINALITY, new byte[0]),
+                StateTree.keyMaterial(LookbackCodec.DOMAIN_FLOORTERM, new byte[0]),
+                StateTree.keyMaterial(LookbackCodec.DOMAIN_HDRCHAIN, new byte[0]),
+                StateTree.keyMaterial(LookbackCodec.DOMAIN_CKPT, epochKey),
+                StateTree.keyMaterial(LookbackCodec.DOMAIN_JUST, epochKey),
+        };
+        for (byte[] key : requiredKeys) {
+            Fixture f = new Fixture();
+            f.removeLookbackLeaf(key);
+            f.write();
+            assertRejected(f);
+        }
+
+        Fixture missingImage = new Fixture();
+        missingImage.write();
+        missingImage.pos.remove("snapfloor/mtree_lookback");
+        assertRejected(missingImage);
     }
 
     @Test

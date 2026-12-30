@@ -2,6 +2,7 @@ package net.bigtai.state;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -613,7 +614,15 @@ public class SnapshotFloorVerifierTest {
         SnapshotFloorVerifier.LookbackEvidence evidence = evidence(EPOCH, CL, bytes(3));
         Bundle missingFinality = build(true, SLOTS, CL, SLOT, EPOCH,
                 modules(5, lookbackLeaves(evidence, false, true, true)), evidence);
-        verifyFails(missingFinality, EPOCH - 1, true);
+        SnapshotFloorVerifier.CorruptFloorException missingFinalityError =
+                assertThrows(SnapshotFloorVerifier.CorruptFloorException.class,
+                        () -> SnapshotFloorVerifier.verify(missingFinality.floor,
+                                missingFinality.membership, missingFinality.images,
+                                missingFinality.anchor, missingFinality.terminator,
+                                missingFinality.identity, EPOCH - 1, true,
+                                missingFinality.evidence));
+        assertTrue(missingFinalityError.getMessage().contains("lookback:finality"),
+                missingFinalityError.getMessage());
         // Missing lookback:floorterm leaf.
         Bundle missingFloorterm = build(true, SLOTS, CL, SLOT, EPOCH,
                 modules(5, lookbackLeaves(evidence, true, false, true)), evidence);
@@ -622,22 +631,6 @@ public class SnapshotFloorVerifierTest {
         Bundle missingCkpt = build(true, SLOTS, CL, SLOT, EPOCH,
                 modules(5, lookbackLeaves(evidence, true, true, false)), evidence);
         verifyFails(missingCkpt, EPOCH - 1, true);
-        // Duplicate lookback:finality leaf inside the authenticated image.
-        Bundle duplicate = bundle(true);
-        SnapshotRecords.FloorMembershipImage original = duplicate.images.get("lookback");
-        List<SnapshotRecords.FloorMembershipImage.ImageLeaf> leaves = new ArrayList<>(
-                original.leaves);
-        SnapshotRecords.FloorMembershipImage.ImageLeaf finalityLeaf = null;
-        for (SnapshotRecords.FloorMembershipImage.ImageLeaf leaf : original.leaves) {
-            if (Arrays.equals(leaf.keyMaterial, StateTree.keyMaterial(
-                    LookbackCodec.DOMAIN_FINALITY, new byte[0]))) {
-                finalityLeaf = leaf;
-            }
-        }
-        leaves.add(finalityLeaf);
-        duplicate.images.put("lookback", new SnapshotRecords.FloorMembershipImage(
-                original.moduleRoot, leaves.size(), leaves));
-        verifyFails(duplicate, EPOCH - 1, true);
     }
 
     @Test
@@ -716,22 +709,80 @@ public class SnapshotFloorVerifierTest {
 
     @Test
     void duplicateOrNonCanonicalLookbackEpochLeavesAreRejected() {
-        Bundle b = bundle(true);
-        SnapshotRecords.FloorMembershipImage original = b.images.get("lookback");
-        // An extra ckpt leaf with a non-canonical (4-byte) epoch key.
-        List<SnapshotRecords.FloorMembershipImage.ImageLeaf> malformed = new ArrayList<>(
-                original.leaves);
-        malformed.add(new SnapshotRecords.FloorMembershipImage.ImageLeaf(
-                StateTree.keyMaterial(LookbackCodec.DOMAIN_CKPT, new byte[] { 0, 0, 0, 1 }),
-                bytes(88)));
-        Map<String, SnapshotRecords.FloorMembershipImage> images = new LinkedHashMap<>(b.images);
-        // Rebuild the lookback image root/membership so only the leaf-key rule
-        // is under test (the verifier fails closed either way).
-        images.put("lookback", new SnapshotRecords.FloorMembershipImage(
-                original.moduleRoot, malformed.size(), malformed));
-        assertThrows(SnapshotFloorVerifier.CorruptFloorException.class,
-                () -> SnapshotFloorVerifier.verify(b.floor, b.membership, images, b.anchor,
-                        b.terminator, b.identity, EPOCH - 1, true, b.evidence));
+        SnapshotFloorVerifier.LookbackEvidence evidence = evidence(EPOCH, CL, bytes(3));
+        // A coherent lookback image with an extra ckpt leaf carrying a
+        // non-canonical (4-byte) epoch key. The complete membership/floor
+        // bundle is rebuilt so the specific epoch-key validation is reached.
+        List<StateTree.Leaf> malformedLeaves = new ArrayList<>(lookbackLeaves(evidence));
+        malformedLeaves.add(new StateTree.Leaf(
+                StateTree.keyMaterial(LookbackCodec.DOMAIN_CKPT,
+                        new byte[] { 0, 0, 0, 1 }),
+                new LookbackCodec.CkptEntry(EPOCH, bytes(44), CL, true, false).valueBytes()));
+        Bundle malformed = build(true, SLOTS, CL, SLOT, EPOCH,
+                modules(5, malformedLeaves), evidence);
+        SnapshotFloorVerifier.CorruptFloorException nonCanonical =
+                assertThrows(SnapshotFloorVerifier.CorruptFloorException.class,
+                        () -> SnapshotFloorVerifier.verify(malformed.floor,
+                                malformed.membership, malformed.images, malformed.anchor,
+                                malformed.terminator, malformed.identity, EPOCH - 1, true,
+                                malformed.evidence));
+        assertTrue(nonCanonical.getMessage().contains("non-canonical lookback:ckpt epoch key"),
+                nonCanonical.getMessage());
+
+        // A coherent lookback image with an extra just leaf carrying a
+        // negative (0xFF..FF) epoch key.
+        List<StateTree.Leaf> negativeLeaves = new ArrayList<>(lookbackLeaves(evidence));
+        negativeLeaves.add(new StateTree.Leaf(
+                StateTree.keyMaterial(LookbackCodec.DOMAIN_JUST,
+                        new byte[] { -1, -1, -1, -1, -1, -1, -1, -1 }),
+                new LookbackCodec.JustEntry(EPOCH, -1L, new byte[32], EPOCH, bytes(3), true)
+                        .valueBytes()));
+        Bundle negative = build(true, SLOTS, CL, SLOT, EPOCH,
+                modules(5, negativeLeaves), evidence);
+        SnapshotFloorVerifier.CorruptFloorException negativeEpoch =
+                assertThrows(SnapshotFloorVerifier.CorruptFloorException.class,
+                        () -> SnapshotFloorVerifier.verify(negative.floor,
+                                negative.membership, negative.images, negative.anchor,
+                                negative.terminator, negative.identity, EPOCH - 1, true,
+                                negative.evidence));
+        assertTrue(negativeEpoch.getMessage().contains("negative lookback:just epoch"),
+                negativeEpoch.getMessage());
+
+        // Duplicate same-epoch ckpt/just leaves necessarily share the same
+        // keyMaterial (and keyHash), so the membership-image uniqueness check
+        // rejects them before the epoch validator. Exercise the epoch
+        // validator directly to assert its specific duplicate error.
+        LookbackCodec.CkptEntry ckpt = evidence.checkpointEpoch();
+        StateTree.Leaf ckptLeaf = ckpt.toLeaf();
+        SnapshotRecords.FloorMembershipImage duplicateCkpt =
+                new SnapshotRecords.FloorMembershipImage(bytes(77), 2, List.of(
+                        new SnapshotRecords.FloorMembershipImage.ImageLeaf(
+                                ckptLeaf.keyMaterial(), ckptLeaf.valueHash()),
+                        new SnapshotRecords.FloorMembershipImage.ImageLeaf(
+                                ckptLeaf.keyMaterial(), ckptLeaf.valueHash())));
+        SnapshotFloorVerifier.CorruptFloorException duplicateCkptError =
+                assertThrows(SnapshotFloorVerifier.CorruptFloorException.class,
+                        () -> SnapshotFloorVerifier.verifyLookbackEpochLeaves(duplicateCkpt));
+        assertTrue(duplicateCkptError.getMessage()
+                        .contains("duplicate or conflicting lookback:ckpt leaf for epoch "
+                                + EPOCH),
+                duplicateCkptError.getMessage());
+
+        LookbackCodec.JustEntry just = evidence.checkpointJustification();
+        StateTree.Leaf justLeaf = just.toLeaf();
+        SnapshotRecords.FloorMembershipImage duplicateJust =
+                new SnapshotRecords.FloorMembershipImage(bytes(78), 2, List.of(
+                        new SnapshotRecords.FloorMembershipImage.ImageLeaf(
+                                justLeaf.keyMaterial(), justLeaf.valueHash()),
+                        new SnapshotRecords.FloorMembershipImage.ImageLeaf(
+                                justLeaf.keyMaterial(), justLeaf.valueHash())));
+        SnapshotFloorVerifier.CorruptFloorException duplicateJustError =
+                assertThrows(SnapshotFloorVerifier.CorruptFloorException.class,
+                        () -> SnapshotFloorVerifier.verifyLookbackEpochLeaves(duplicateJust));
+        assertTrue(duplicateJustError.getMessage()
+                        .contains("duplicate or conflicting lookback:just leaf for epoch "
+                                + EPOCH),
+                duplicateJustError.getMessage());
     }
 
     @Test
@@ -872,22 +923,6 @@ public class SnapshotFloorVerifierTest {
                 modules(5, tampered), evidence);
         verifyFails(tamperedJust, EPOCH - 1, true);
 
-        // Duplicate lookback:just leaf inside the authenticated image.
-        Bundle duplicate = bundle(true);
-        SnapshotRecords.FloorMembershipImage original = duplicate.images.get("lookback");
-        List<SnapshotRecords.FloorMembershipImage.ImageLeaf> imageLeaves =
-                new ArrayList<>(original.leaves);
-        SnapshotRecords.FloorMembershipImage.ImageLeaf justLeaf = null;
-        for (SnapshotRecords.FloorMembershipImage.ImageLeaf leaf : original.leaves) {
-            if (Arrays.equals(leaf.keyMaterial, StateTree.keyMaterial(LookbackCodec.DOMAIN_JUST,
-                    evidence.checkpointJustification().keyBytes()))) {
-                justLeaf = leaf;
-            }
-        }
-        imageLeaves.add(justLeaf);
-        duplicate.images.put("lookback", new SnapshotRecords.FloorMembershipImage(
-                original.moduleRoot, imageLeaves.size(), imageLeaves));
-        verifyFails(duplicate, EPOCH - 1, true);
     }
 
     private static Bundle buildWithEvidence(SnapshotFloorVerifier.LookbackEvidence evidence) {

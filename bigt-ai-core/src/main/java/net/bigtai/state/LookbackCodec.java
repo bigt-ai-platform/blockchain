@@ -327,6 +327,11 @@ public final class LookbackCodec {
                     .toBytes();
         }
 
+        public StateTree.Leaf toLeaf() {
+            return new StateTree.Leaf(
+                    StateTree.keyMaterial(DOMAIN_HDRCHAIN, keyBytes()), valueBytes());
+        }
+
         public static HdrchainEntry decode(byte[] keyBytes, byte[] valueBytes) {
             Reader key = new Reader(keyBytes);
             key.requireFinished();

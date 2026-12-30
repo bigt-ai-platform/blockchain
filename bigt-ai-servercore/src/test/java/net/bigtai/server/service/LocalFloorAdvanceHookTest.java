@@ -19,6 +19,7 @@ import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
 
 import net.bigtai.core.Sha256Hash;
+import net.bigtai.params.TestParams;
 import net.bigtai.server.data.TransientCheckException;
 import net.bigtai.server.service.schedule.SlotTickService;
 import net.bigtai.state.CoverageManifest;
@@ -69,6 +70,37 @@ class LocalFloorAdvanceHookTest {
                 hook.onFinalizedCheckpoint(5L, Sha256Hash.of(new byte[] { 1 }), mockStore());
         assertEquals(LocalFloorAdvanceHook.Outcome.DISABLED, result.outcome());
         assertFalse(hook.isEnabled());
+    }
+
+    @Test
+    void unsupportedProtocolVersionOverrideRefusesBeforeAdvancer() throws Exception {
+        TestParams params = new TestParams();
+        int schema = CoverageManifest.SCHEMA_VERSION;
+        int rule = params.getSnapshotRuleVersion();
+        for (int variant = 0; variant < 2; variant++) {
+            SnapshotRuntimeSettings settings = new SnapshotRuntimeSettings();
+            settings.setLocalFloorAdvanceEnabled(true);
+            if (variant == 0) {
+                settings.setSchemaVersion(schema + 1);
+            } else {
+                settings.setRuleVersion(rule + 1);
+            }
+            AtomicInteger calls = new AtomicInteger();
+            LocalFloorAdvanceHook hook = new LocalFloorAdvanceHook();
+            hook.configure(settings, params, null, (store, epoch, cp) -> {
+                calls.incrementAndGet();
+                return LocalFloorAdvanceHook.AdvanceResult
+                        .floorOnly(SnapshotFloorFixture.floor());
+            });
+
+            LocalFloorAdvanceHook.Result result = hook.onFinalizedCheckpoint(5L,
+                    Sha256Hash.of(new byte[] { (byte) (variant + 1) }), mockStore());
+            assertEquals(LocalFloorAdvanceHook.Outcome.FAILED, result.outcome());
+            assertTrue(result.reason().contains(
+                    variant == 0 ? "schemaVersion" : "ruleVersion"), result.reason());
+            assertEquals(0, calls.get(),
+                    "unsupported protocol version must refuse before computing a floor");
+        }
     }
 
     @Test

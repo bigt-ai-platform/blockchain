@@ -246,5 +246,9 @@ class SnapfloorStateTest {
 
         pos.put(SnapfloorState.SERVICE + "\0hdranchain_notanumber", new byte[] { 7, 8 });
         assertThrows(BlockStoreException.class, () -> state.loadHeaderChainAnchors());
+
+        pos.put(SnapfloorState.SERVICE + "\0" + SnapfloorState.PENDING_COMPLETION_KEY,
+                new byte[] { 9, 10 });
+        assertThrows(BlockStoreException.class, () -> state.loadPendingCompletion());
     }
 }

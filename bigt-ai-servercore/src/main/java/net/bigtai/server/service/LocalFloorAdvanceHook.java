@@ -201,6 +201,14 @@ public class LocalFloorAdvanceHook {
         if (!isEnabled()) {
             return new Result(Outcome.DISABLED, null, "local floor advancement disabled");
         }
+        try {
+            if (settings != null) {
+                settings.validateSupportedProtocolVersions(networkParameters);
+            }
+        } catch (IllegalArgumentException e) {
+            log.warn("local floor advance refused: {}", e.getMessage());
+            return new Result(Outcome.FAILED, null, e.getMessage());
+        }
         if (store == null || checkpoint == null || finalizedEpoch <= 0L) {
             return new Result(Outcome.NOT_APPLICABLE, null,
                     "missing store/checkpoint or non-positive finalized epoch");

@@ -3,6 +3,7 @@ package net.bigtai.server.service;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -205,7 +206,7 @@ class SnapshotRuntimeBootstrapTest {
     }
 
     @Test
-    void chainExpectationParityWithSyncServiceAcrossConfiguredEraRuleAndSchema()
+    void chainExpectationParityWithSyncServiceAcrossConfiguredEra()
             throws Exception {
         NetworkParameters params = new TestParams();
         long slots = params.getSlotsPerEpoch();
@@ -215,17 +216,17 @@ class SnapshotRuntimeBootstrapTest {
         int defaultRule = params.getSnapshotRuleVersion();
 
         long[] eras = {0L, 7L};
-        int[] rules = {defaultRule, 5};
-        int[] schemas = {schema, schema + 1};
+        int[] configuredRules = {-1, defaultRule};
+        int[] configuredSchemas = {-1, schema};
         for (int i = 0; i < eras.length; i++) {
             SnapshotRuntimeSettings settings = new SnapshotRuntimeSettings();
             settings.setEnabled(true);
             settings.setRecoverOnStartup(false);
             settings.setEraId(eras[i]);
-            settings.setRuleVersion(rules[i]);
-            settings.setSchemaVersion(schemas[i]);
+            settings.setRuleVersion(configuredRules[i]);
+            settings.setSchemaVersion(configuredSchemas[i]);
             TrustAnchorCodec.TrustAnchor anchor = trustAnchor(params.getChainId(), eras[i],
-                    schemas[i], rules[i], genesis, parametersDigest);
+                    schema, defaultRule, genesis, parametersDigest);
             settings.getServing().setTrustAnchorBase64(
                     Base64.getEncoder().encodeToString(anchor.encode()));
 
@@ -236,15 +237,62 @@ class SnapshotRuntimeBootstrapTest {
             SnapshotImportCoordinator.ChainExpectation bootstrapped =
                     coordinatorExpectation(bootstrap.importCoordinator());
             SnapshotImportCoordinator.ChainExpectation synced = syncExpectation(
-                    params, anchor, eras[i], schemas[i], rules[i], genesis, parametersDigest,
+                    params, anchor, eras[i], schema, defaultRule, genesis, parametersDigest,
                     slots);
 
             assertNotNull(bootstrapped, "bootstrap must publish a chain expectation");
             assertSameExpectation(bootstrapped, synced);
             assertEquals(eras[i], bootstrapped.eraId());
-            assertEquals(rules[i], bootstrapped.ruleVersion());
-            assertEquals(schemas[i], bootstrapped.schemaVersion());
+            assertEquals(defaultRule, bootstrapped.ruleVersion());
+            assertEquals(schema, bootstrapped.schemaVersion());
             bootstrap.shutdown();
+        }
+    }
+
+    @Test
+    void unsupportedNonDefaultSchemaOrRuleVersionFailsFastWithoutWrites()
+            throws Exception {
+        NetworkParameters params = new TestParams();
+        byte[] genesis = UtilGeneseBlock.createGenesis(params).getHash().getBytes();
+        byte[] parametersDigest = params.consensusDigest();
+        int schema = CoverageManifest.SCHEMA_VERSION;
+        int rule = params.getSnapshotRuleVersion();
+
+        for (int variant = 0; variant < 2; variant++) {
+            SnapshotRuntimeSettings settings = new SnapshotRuntimeSettings();
+            settings.setEnabled(true);
+            settings.setRecoverOnStartup(false);
+            if (variant == 0) {
+                settings.setSchemaVersion(schema + 1);
+            } else {
+                settings.setRuleVersion(rule + 1);
+            }
+            TrustAnchorCodec.TrustAnchor anchor = trustAnchor(params.getChainId(), 0L,
+                    variant == 0 ? schema + 1 : schema, variant == 0 ? rule : rule + 1,
+                    genesis, parametersDigest);
+            settings.getServing().setTrustAnchorBase64(
+                    Base64.getEncoder().encodeToString(anchor.encode()));
+
+            FakeStore store = new FakeStore();
+            store.params = params;
+            store.put(SnapfloorState.SERVICE, SnapfloorState.FLOOR_KEY, floor().encode());
+            RecordingRuntimeService runtime = new RecordingRuntimeService();
+            SnapshotRuntimeBootstrap bootstrap = new SnapshotRuntimeBootstrap();
+            bootstrap.runtimeService = runtime;
+            bootstrap.storeService = new FakeStoreService(store.proxy);
+            bootstrap.settings = settings;
+            bootstrap.storeProviders = List.of(core -> List.of(new FakeImportStore()));
+
+            SnapshotRuntimeBootstrap.WiringResult result = bootstrap.wireAndRecover();
+            assertEquals(SnapshotRuntimeBootstrap.Status.FAILED, result.status());
+            assertFalse(result.attached());
+            assertFalse(result.recovered());
+            assertTrue(result.reason().contains(variant == 0 ? "schemaVersion" : "ruleVersion"),
+                    result.reason());
+            assertEquals(0, store.writes.get(),
+                    "unsupported protocol version override must not mutate store state");
+            assertEquals(0, runtime.recoverCalls);
+            assertNull(runtime.attached);
         }
     }
 
