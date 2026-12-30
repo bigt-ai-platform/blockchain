@@ -313,6 +313,51 @@ class SnapshotCommitmentServiceTest {
     }
 
     @Test
+    void candidateWitnessUsesParentActualChainlengthAndDefersBelowMissedBoundary()
+            throws Exception {
+        byte[] parent = fill(41);
+        byte[] cpHash = fill(42);
+        AtomicLong witnessChainlength = new AtomicLong(-1L);
+        byte[][] witnessHash = new byte[1][];
+        AtomicInteger providerCalls = new AtomicInteger();
+        SnapshotCommitmentService service = new SnapshotCommitmentService(
+                (store, params, cp, cl, slot, epoch, witness) -> {
+                    providerCalls.incrementAndGet();
+                    assertNotNull(witness);
+                    witnessChainlength.set(witness.chainlength());
+                    witnessHash[0] = witness.hash();
+                    return commitment(43);
+                },
+                SnapshotCommitmentService.defaultSelector(
+                        (store, params, tip, cl, maxEpoch) ->
+                                new SnapshotSelector.Anchor(cpHash, 23L, 23L, 3L)));
+        BlockStoreInterface store = mock(BlockStoreInterface.class);
+        when(store.getBlockSlot(any())).thenReturn(32L);
+        when(store.getPosState(anyString(), anyString())).thenReturn(null);
+        when(store.get(any())).thenReturn(null);
+        // The candidate's reward parent sits at chainlength 33 while the
+        // candidate itself declares chainlength 34.
+        when(store.getRewardChainLength(Sha256Hash.wrap(parent))).thenReturn(33L);
+
+        Sha256Hash commitment = service.expectedCommitmentForCandidate(store,
+                configuredParams(), 32L, 34L, Sha256Hash.wrap(parent));
+        assertEquals(Sha256Hash.wrap(commitment(43)), commitment);
+        assertEquals(33L, witnessChainlength.get(),
+                "the witness must carry the parent's actual chain state chainlength, not 34");
+        assertArrayEquals(parent, witnessHash[0]);
+
+        // A reward parent exactly at the missed-slot epoch boundary (24) has
+        // not crossed it, so the anchor (block 23, logical epoch 3) cannot be
+        // proven: the selection defers without running the provider.
+        when(store.getRewardChainLength(Sha256Hash.wrap(parent))).thenReturn(24L);
+        assertThrows(TransientCheckException.class,
+                () -> service.expectedCommitmentForCandidate(store, configuredParams(),
+                        32L, 34L, Sha256Hash.wrap(parent)));
+        assertEquals(1, providerCalls.get(),
+                "a deferred witness must not reach the commitment provider");
+    }
+
+    @Test
     void storedBeaconUsesRetainedSlotEvenWhenBodyIsBlanked() throws Exception {
         byte[] beaconHash = fill(11);
         BlockStoreInterface store = mock(BlockStoreInterface.class);

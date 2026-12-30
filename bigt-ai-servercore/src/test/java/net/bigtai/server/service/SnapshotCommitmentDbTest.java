@@ -51,6 +51,7 @@ import net.bigtai.state.CoverageEntry;
 import net.bigtai.state.SnapshotFloorVerifier;
 import net.bigtai.state.SnapshotRecords.FloorTerminator;
 import net.bigtai.state.SnapshotRecords.SnapshotFloor;
+import net.bigtai.state.SnapshotSelector;
 import net.bigtai.store.LocalFloorService;
 import net.bigtai.store.PostgreSQLFullBlockStore;
 import net.bigtai.store.PostgreSQLSnapshotImportStore;
@@ -379,6 +380,110 @@ class SnapshotCommitmentDbTest {
             FloorTerminator terminator = FloorTerminator.fromBytes(raw);
             assertEquals(3L, terminator.header.epoch);
             assertEquals(23L, terminator.header.chainlength);
+        } finally {
+            if (store != null) {
+                store.close();
+            }
+        }
+    }
+
+    /**
+     * Candidate-path missed-slot regression: the default selector derives the
+     * reward-ancestry witness chainlength from the stored reward parent's
+     * chain state, not the candidate's declared chainlength. The chain skips
+     * chainlength 24 (the epoch-3 boundary), so the finalized anchor is block
+     * 23 at logical epoch 3 and the candidate's parent block 33 witnesses it.
+     */
+    @Test
+    void candidateCommitmentOnMissedSlotAncestryUsesActualRewardParentChainlength()
+            throws Exception {
+        String base = "jdbc:postgresql://" + HOST + ":" + PORT + "/";
+        String db = "bigtangle_snapshot_missed_slot_candidate_it";
+        try (Connection maintenance = openOrSkip(base)) {
+            try (Statement s = maintenance.createStatement()) {
+                s.execute("SELECT pg_terminate_backend(pid) FROM pg_stat_activity"
+                        + " WHERE datname = '" + db + "' AND pid <> pg_backend_pid()");
+                s.execute("DROP DATABASE IF EXISTS " + db);
+                s.execute("CREATE DATABASE " + db);
+            }
+        }
+        PostgreSQLFullBlockStore store = null;
+        try (Connection conn = DriverManager.getConnection(base + db, USER, PASSWORD)) {
+            store = new PostgreSQLFullBlockStore(params, conn);
+            store.create();
+            ensureIncludeTableSchemas(conn);
+
+            Block genesis = UtilGeneseBlock.createGenesis(params);
+            store.put(genesis);
+            store.updateBlockEvaluationChainlength(genesis.getHash(), 0L);
+            store.updateBlockEvaluationConfirmed(genesis.getHash(), true);
+            store.insertReward(genesis.getHash(), Sha256Hash.ZERO_HASH, 0L);
+            store.updateRewardConfirmed(genesis.getHash(), true);
+            StakeRecord active = new StakeRecord(validatorPubkey, StakeService.MIN_STAKE, null);
+            active.setActivatedEpoch(0);
+            store.saveStakeDeposit(active);
+
+            Block prev = genesis;
+            Block checkpoint = null;
+            Block rewardParent = null;
+            for (long cl = 1L; cl <= 33L; cl++) {
+                if (cl == 24L) {
+                    continue;
+                }
+                Block b = beacon(prev, cl);
+                store.put(b);
+                store.updateBlockEvaluationChainlength(b.getHash(), cl);
+                store.updateBlockEvaluationConfirmed(b.getHash(), true);
+                store.insertReward(b.getHash(), prev.getHash(), cl);
+                store.updateRewardConfirmed(b.getHash(), true);
+                if (cl == 23L) {
+                    checkpoint = b;
+                    // The historical fold at block 23 records no finalized
+                    // epoch above the shared floor yet (the state at that
+                    // chain position).
+                    saveFold(store, b, cl, 0L, 0L);
+                }
+                if (cl == 33L) {
+                    rewardParent = b;
+                    // By chainlength 33 the missed-slot boundary block 23 is
+                    // finalized as logical epoch 3; the selection scan from
+                    // the candidate parent sees this durable fold.
+                    saveFold(store, b, cl, 3L, 3L);
+                }
+                prev = b;
+            }
+            assertNotNull(checkpoint, "missed-slot checkpoint block 23 must exist");
+            assertNotNull(rewardParent, "reward parent block 33 must exist");
+            Block missedCheckpoint = checkpoint;
+            Block candidateParent = rewardParent;
+            byte[] genesisHash = genesis.getHash().getBytes();
+
+            // Candidate at declared chainlength 34 (epoch 4, validated
+            // epoch-start slot 32) selects the latest finalized epoch <= 3:
+            // the missed-slot boundary block 23 at logical epoch 3. Its
+            // witness chainlength must be the reward parent's actual chain
+            // state (33), not the candidate's declared 34.
+            SnapshotCommitmentService candidateService = new SnapshotCommitmentService(
+                    (s, p, cp, cl, slot, epoch, witness) ->
+                            SnapshotCommitmentService.computePostgreSqlSnapshotCommitment(s, p,
+                                    cp, cl, slot, epoch, witness),
+                    SnapshotCommitmentService.defaultSelector(
+                            SnapshotCommitmentService.defaultAncestryProvider()));
+            Sha256Hash commitment = candidateService.expectedCommitmentForCandidate(store,
+                    params, 32L, 34L, candidateParent.getHash());
+            assertFalse(Sha256Hash.ZERO_HASH.equals(commitment),
+                    "a proven missed-slot candidate must commit a nonzero snapshot");
+
+            SnapshotSelector.Witness witness =
+                    new SnapshotSelector.Witness(candidateParent.getHash().getBytes(), 33L);
+            SnapshotComputation.Result independent = SnapshotComputation.compute(store, params,
+                    missedCheckpoint.getHash(), 0L, genesisHash,
+                    SnapshotFloor.FLOOR_SOURCE_LOCAL, 3L, witness);
+            assertEquals(3L, independent.collected().checkpoint().epoch());
+            assertArrayEquals(independent.body().body().snapshotCommitment(),
+                    commitment.getBytes(),
+                    "candidate selector must match the real SnapshotComputation at the missed "
+                            + "boundary");
         } finally {
             if (store != null) {
                 store.close();

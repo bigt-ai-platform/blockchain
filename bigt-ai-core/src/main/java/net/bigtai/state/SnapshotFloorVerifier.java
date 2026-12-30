@@ -310,6 +310,16 @@ public final class SnapshotFloorVerifier {
                         + "the floor checkpoint to logical epoch " + floor.checkpointEpoch);
             }
         } else {
+            if (ckpt.boundaryChainlength < 0) {
+                throw new CorruptFloorException("authenticated lookback:ckpt entry claims a "
+                        + "negative mid-epoch boundary chainlength for logical epoch "
+                        + floor.checkpointEpoch);
+            }
+            if (allZero(ckpt.checkpointHash)) {
+                throw new CorruptFloorException("authenticated lookback:ckpt entry claims an "
+                        + "all-zero mid-epoch boundary hash for logical epoch "
+                        + floor.checkpointEpoch);
+            }
             if (ckpt.boundaryChainlength > boundaryChainlength
                     || ckpt.boundaryChainlength >= floor.checkpointChainlength) {
                 throw new CorruptFloorException("authenticated lookback:ckpt entry does not bind "

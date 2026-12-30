@@ -367,15 +367,52 @@ public class SnapshotCommitmentService {
                 throw new SnapshotSelector.DeferredSelectionException(
                         "beacon ancestry anchor is unavailable");
             }
+            // Candidate path: ancestryTip is the stored reward parent, whose
+            // chain-state chainlength is NOT the candidate's declared
+            // chainlength (an honest candidate is one above its parent). The
+            // ancestry read and the missed-slot witness must both use the
+            // tip's real chain state; a witness whose claimed chainlength
+            // disagrees with the parent's actual chainlength is refused by
+            // CasperService.witnessedEpochBoundaryHash.
+            long ancestryTipChainlength = beaconChainlength;
+            if (rewardParentHash != null) {
+                ancestryTipChainlength = rewardParentChainlength(store, rewardParentHash);
+            }
             SnapshotSelector.Anchor anchor = ancestry.finalizedAtOrBelow(store, params,
-                    ancestryTip, beaconChainlength, maxFinalizedEpoch);
-            return toSelection(anchor, epoch,
-                    new SnapshotSelector.Witness(ancestryTip.getBytes(), beaconChainlength));
+                    ancestryTip, ancestryTipChainlength, maxFinalizedEpoch);
+            return toSelection(anchor, epoch, ancestryTip, ancestryTipChainlength, slots);
         };
     }
 
+    /**
+     * Canonical chain-state chainlength of the reward parent named by a
+     * candidate beacon. Missing/unreadable parent state defers rather than
+     * fabricating a witness.
+     */
+    private static long rewardParentChainlength(BlockStoreInterface store,
+            Sha256Hash parentHash) {
+        long chainlength;
+        try {
+            chainlength = CanonicalConfirmation.rewardChainlengthOf(parentHash, store);
+        } catch (TransientCheckException e) {
+            throw new SnapshotSelector.DeferredSelectionException(
+                    "reward parent chainlength is unreadable at " + parentHash + ": "
+                            + e.getMessage());
+        } catch (RuntimeException e) {
+            throw new SnapshotSelector.DeferredSelectionException(
+                    "reward parent chainlength is unreadable at " + parentHash + ": "
+                            + e.getMessage());
+        }
+        if (chainlength < 0) {
+            throw new SnapshotSelector.DeferredSelectionException(
+                    "reward parent chainlength is unavailable at " + parentHash);
+        }
+        return chainlength;
+    }
+
     private static SnapshotSelector.Selection toSelection(SnapshotSelector.Anchor anchor,
-            long beaconEpoch, SnapshotSelector.Witness witness) {
+            long beaconEpoch, Sha256Hash witnessHash, long witnessChainlength,
+            long slotsPerEpoch) {
         if (anchor == null) {
             return null;
         }
@@ -392,8 +429,41 @@ public class SnapshotCommitmentService {
             throw new SnapshotSelector.DeferredSelectionException(
                     "checkpoint chainlength is not retained");
         }
+        SnapshotSelector.Witness witness = witnessForAnchor(anchor, witnessHash,
+                witnessChainlength, slotsPerEpoch);
         return new SnapshotSelector.Selection(anchor.checkpointHash(), anchor.chainlength(),
                 anchor.slot(), anchor.epoch(), witness);
+    }
+
+    /**
+     * Builds the reward-ancestry witness for a selected checkpoint. The
+     * witness tip (the stored beacon, or the candidate's reward parent) must
+     * cross the checkpoint's own logical epoch boundary
+     * ({@code anchor.epoch() * slotsPerEpoch}) and report its actual chain
+     * state chainlength. A missed-slot boundary with a tip that does not cross
+     * its boundary cannot be proven and defers; an exact/mid-epoch checkpoint
+     * does not need a witness and gets {@code null} when the tip is
+     * inconsistent with the boundary.
+     */
+    private static SnapshotSelector.Witness witnessForAnchor(SnapshotSelector.Anchor anchor,
+            Sha256Hash witnessHash, long witnessChainlength, long slotsPerEpoch) {
+        long boundary;
+        try {
+            boundary = Math.multiplyExact(anchor.epoch(), slotsPerEpoch);
+        } catch (ArithmeticException overflow) {
+            throw new SnapshotSelector.DeferredSelectionException(
+                    "checkpoint epoch " + anchor.epoch() + " overflows its chainlength boundary");
+        }
+        if (witnessChainlength > boundary) {
+            return new SnapshotSelector.Witness(witnessHash.getBytes(), witnessChainlength);
+        }
+        if (anchor.chainlength() < boundary) {
+            throw new SnapshotSelector.DeferredSelectionException(
+                    "reward-ancestry witness at chainlength " + witnessChainlength
+                            + " does not cross the epoch " + anchor.epoch()
+                            + " boundary at " + boundary);
+        }
+        return null;
     }
 
     /** Default ancestry reader backed by {@link CasperService} + retained slots. */

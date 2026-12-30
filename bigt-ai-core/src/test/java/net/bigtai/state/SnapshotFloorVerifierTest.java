@@ -225,6 +225,19 @@ public class SnapshotFloorVerifierTest {
                 evidence(EPOCH, cl, bytes(44));
         verifyFails(build(true, SLOTS, cl, SLOT, EPOCH,
                 modules(5, lookbackLeaves(ownChainlength)), ownChainlength), EPOCH - 1, true);
+
+        // A negative boundary chainlength is not a canonical chain position
+        // even when it sits below the epoch threshold.
+        SnapshotFloorVerifier.LookbackEvidence negativeBoundary =
+                evidence(EPOCH, -1L, bytes(44));
+        verifyFails(build(true, SLOTS, cl, SLOT, EPOCH,
+                modules(5, lookbackLeaves(negativeBoundary)), negativeBoundary), EPOCH - 1, true);
+
+        // An all-zero boundary hash is not a canonical block hash.
+        SnapshotFloorVerifier.LookbackEvidence zeroBoundaryHash =
+                evidence(EPOCH, CL - 1L, new byte[32]);
+        verifyFails(build(true, SLOTS, cl, SLOT, EPOCH,
+                modules(5, lookbackLeaves(zeroBoundaryHash)), zeroBoundaryHash), EPOCH - 1, true);
     }
 
     private static Bundle emptyModuleBundle() {
