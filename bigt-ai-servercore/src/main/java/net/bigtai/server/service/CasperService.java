@@ -4665,6 +4665,18 @@ public class CasperService {
         }
     }
 
+    /**
+     * One canonical STAKE/SLASHING/EXIT transition confirmed on the boundary
+     * beacon's ancestry between the epoch basis position and the leak
+     * boundary. These transitions run before the leak at the same chainlength
+     * (PosTransitionService orders transitions before a leak), so the leak's
+     * application-time current row includes them even though the epoch basis
+     * {@code pre} (bounded at the epoch end) does not.
+     */
+    private record CanonicalBoundaryTransition(Sha256Hash blockHash, long position, char kind,
+            Sha256Hash confirmingBeacon, StakeRecord stake) {
+    }
+
     public record CanonicalLeakOutcome(boolean available, String deferReason,
             long finalizedEpoch, boolean justified, boolean finalized, Sha256Hash targetBoundary,
             long delay, long delayCanonical, boolean leakActive,
@@ -4744,6 +4756,18 @@ public class CasperService {
             Map<String, CanonicalLeakDelta> deltas = new java.util.LinkedHashMap<>();
             Map<String, String> deltaDeferReasons = new java.util.LinkedHashMap<>();
             if (leakActive) {
+                Map<String, List<CanonicalBoundaryTransition>> boundaryTransitions;
+                try {
+                    boundaryTransitions = canonicalBoundaryTransitions(epoch, boundaryBeacon,
+                            boundaryChainlength, slotsPerEpoch, store, params);
+                } catch (TransientCheckException e) {
+                    return CanonicalLeakOutcome.unavailable(
+                            "leak-boundary-transitions-unavailable:" + e.getMessage());
+                } catch (Exception e) {
+                    return CanonicalLeakOutcome.unavailable(
+                            "leak-boundary-transitions-unavailable:"
+                                    + (e.getMessage() == null ? "unreadable" : e.getMessage()));
+                }
                 for (Map.Entry<String, BigInteger> entry : basis.entrySet()) {
                     String pubHex = entry.getKey();
                     if (voters.contains(pubHex)) {
@@ -4769,9 +4793,11 @@ public class CasperService {
                                     "leak-stake-unavailable:" + pubHex);
                             continue;
                         }
+                        List<CanonicalBoundaryTransition> transitions =
+                                boundaryTransitions.getOrDefault(pubHex, List.of());
                         CanonicalLeakDelta delta = canonicalLeakDelta(epoch, boundaryBeacon,
                                 boundaryChainlength, pre, delayCanonical, slotsPerEpoch, v, pubkey,
-                                store, params);
+                                transitions, store, params);
                         if (delta != null) {
                             deltas.put(pubHex, delta);
                         }
@@ -4797,6 +4823,247 @@ public class CasperService {
             return CanonicalLeakOutcome.unavailable(
                     "leak-outcome-unavailable:" + e.getMessage());
         }
+    }
+
+    /**
+     * Collects the canonical transition stream that ran before the leak at
+     * {@code boundaryChainlength}: accepted STAKE/SLASHING/EXIT references
+     * confirmed on the boundary ancestry strictly above the epoch basis
+     * position and at or below the leak boundary. Sorted exactly like
+     * {@code PosTransitionService} (position, then block hash), so a
+     * same-position top-up or slash is replayed in the order the live apply
+     * used.
+     */
+    private static Map<String, List<CanonicalBoundaryTransition>> canonicalBoundaryTransitions(
+            long epoch, Block boundaryBeacon, long boundaryChainlength, long slotsPerEpoch,
+            BlockStoreInterface store, NetworkParameters params) throws Exception {
+        long basisBound = BlockStoreInterface.activeSetPositionBound(boundaryChainlength, epoch,
+                slotsPerEpoch);
+        if (boundaryChainlength <= basisBound) {
+            return Map.of();
+        }
+        // Walk only the narrow reward-ancestry window above the epoch basis
+        // first. Most boundaries confirm no transitions at all, so this avoids
+        // folding or deriving the whole ancestry for every leak epoch.
+        Map<Sha256Hash, WindowTransitionRef> windowRefs = new java.util.LinkedHashMap<>();
+        Sha256Hash cursor = boundaryBeacon.getHash();
+        Set<Sha256Hash> visited = new HashSet<>();
+        int steps = 0;
+        while (cursor != null && visited.add(cursor)) {
+            if (++steps > 100_000) {
+                throw new TransientCheckException(
+                        "leak-boundary-window-walk-exhausted:" + boundaryBeacon.getHash());
+            }
+            Block block = store.get(cursor);
+            long position = -1L;
+            Sha256Hash prevReward = null;
+            java.util.Collection<Sha256Hash> declared = null;
+            if (block != null) {
+                if (block.getBlockType() == BlockType.BLOCKTYPE_INITIAL) {
+                    break;
+                }
+                if (block.getBlockType() != BlockType.BLOCKTYPE_BEACON) {
+                    cursor = block.getPrevBlockHash();
+                    continue;
+                }
+                if (block.getTransactions() != null && !block.getTransactions().isEmpty()
+                        && block.getTransactions().get(0).getData() != null) {
+                    try {
+                        net.bigtai.core.RewardInfo ri = new net.bigtai.core.RewardInfo()
+                                .parseChecked(block.getTransactions().get(0).getData());
+                        if (ri != null) {
+                            position = ri.getChainlength();
+                            prevReward = ri.getPrevRewardHash();
+                            declared = ri.getBlocks();
+                        }
+                    } catch (Exception ignore) {
+                        // fall through to the durable branch fact
+                    }
+                }
+            }
+            if (position < 0) {
+                BranchFacts.BeaconFact fact = BranchFacts.read(cursor, store);
+                if (fact != null) {
+                    position = fact.chainlength();
+                    prevReward = fact.prevReward();
+                    declared = fact.references();
+                }
+            }
+            if (position < 0) {
+                throw new TransientCheckException(
+                        "leak-boundary-window-position-unavailable:" + cursor);
+            }
+            if (position <= basisBound) {
+                break;
+            }
+            if (position <= boundaryChainlength && declared != null && !declared.isEmpty()) {
+                Set<Sha256Hash> accepted = net.bigtai.server.service.base.ReferenceVerdicts
+                        .acceptedReferencesOnBranch(store, cursor, declared);
+                for (Sha256Hash ref : accepted) {
+                    if (ref == null) {
+                        continue;
+                    }
+                    WindowTransitionRef prior = windowRefs.get(ref);
+                    if (prior == null || position < prior.position()) {
+                        windowRefs.put(ref, new WindowTransitionRef(ref, position, cursor));
+                    }
+                }
+            }
+            if (prevReward == null || Sha256Hash.ZERO_HASH.equals(prevReward)) {
+                break;
+            }
+            cursor = prevReward;
+        }
+        if (windowRefs.isEmpty()) {
+            return Map.of();
+        }
+        // A reference confirmed in the window may also have an EARLIER
+        // confirmation at or below the basis bound. Resolve the earliest
+        // confirmation positions from the ancestry fold before replaying it.
+        AncestryFold fold = AncestryFold.walk(boundaryBeacon.getHash(), boundaryChainlength,
+                store, params);
+        if (!fold.isComplete()) {
+            throw new TransientCheckException(
+                    "leak-boundary-ancestry-incomplete:" + boundaryBeacon.getHash());
+        }
+        Map<Sha256Hash, Long> confirmed = fold.confirmedBlocks();
+        Map<Sha256Hash, Sha256Hash> confirmingBeacons = fold.confirmingBeacons();
+        List<WindowTransitionRef> refs = new ArrayList<>();
+        for (WindowTransitionRef candidate : windowRefs.values()) {
+            Long earliest = confirmed.get(candidate.blockHash());
+            long position = earliest != null ? earliest : candidate.position();
+            if (position <= basisBound || position > boundaryChainlength) {
+                continue;
+            }
+            Sha256Hash confirmingBeacon = confirmingBeacons.get(candidate.blockHash());
+            if (confirmingBeacon == null) {
+                confirmingBeacon = candidate.confirmingBeacon();
+            }
+            refs.add(new WindowTransitionRef(candidate.blockHash(), position, confirmingBeacon));
+        }
+        refs.sort(Comparator.comparingLong(WindowTransitionRef::position)
+                .thenComparing(ref -> ref.blockHash().toString()));
+        Map<String, List<CanonicalBoundaryTransition>> byPubkey = new java.util.LinkedHashMap<>();
+        for (WindowTransitionRef ref : refs) {
+            Block block = store.get(ref.blockHash());
+            BranchFacts.ActionFact action = null;
+            if (block == null) {
+                action = BranchFacts.readAction(ref.blockHash(), store);
+                if (action == null) {
+                    throw new TransientCheckException(
+                            "leak-boundary-transition-block-missing:" + ref.blockHash());
+                }
+            }
+            BlockType type = block != null ? block.getBlockType() : actionBlockType(action);
+            if (type != BlockType.BLOCKTYPE_STAKE && type != BlockType.BLOCKTYPE_SLASHING
+                    && type != BlockType.BLOCKTYPE_EXIT) {
+                continue;
+            }
+            long opPosition = block != null ? chainlengthOfBlock(block, store) : ref.position();
+            if (opPosition < 0) {
+                opPosition = ref.position();
+            }
+            if (opPosition > boundaryChainlength) {
+                continue; // sorted after the leak at this boundary
+            }
+            String pubHex;
+            char kind;
+            StakeRecord stake = null;
+            if (type == BlockType.BLOCKTYPE_STAKE) {
+                if (block != null) {
+                    stake = StakeService.stakeRecordFromBlock(block, store, params);
+                } else if (action != null && action.pubkey() != null) {
+                    stake = new StakeRecord(action.pubkey(), action.amount(),
+                            action.withdrawalCredentials());
+                    stake.setTxHash(action.txHash());
+                    stake.setActivatedEpoch(action.activation());
+                    stake.setBlockHash(ref.blockHash());
+                }
+                if (stake == null || stake.getPubkey() == null || stake.getAmount() == null) {
+                    continue;
+                }
+                pubHex = Utils.HEX.encode(stake.getPubkey());
+                kind = 'S';
+            } else if (type == BlockType.BLOCKTYPE_SLASHING) {
+                byte[] pubkey = canonicalTransitionPubkey(block, action, ref.blockHash(), store);
+                if (pubkey == null) {
+                    throw new TransientCheckException(
+                            "leak-boundary-slash-pubkey-unavailable:" + ref.blockHash());
+                }
+                pubHex = Utils.HEX.encode(pubkey);
+                kind = 'L';
+            } else {
+                byte[] pubkey = canonicalTransitionPubkey(block, action, ref.blockHash(), store);
+                if (pubkey == null) {
+                    // EXIT does not change the amount; an unidentifiable exit
+                    // can only matter to a later same-window STAKE. Fail closed
+                    // so the delta is deferred instead of guessing.
+                    throw new TransientCheckException(
+                            "leak-boundary-exit-pubkey-unavailable:" + ref.blockHash());
+                }
+                pubHex = Utils.HEX.encode(pubkey);
+                kind = 'X';
+            }
+            byPubkey.computeIfAbsent(pubHex, k -> new ArrayList<>())
+                    .add(new CanonicalBoundaryTransition(ref.blockHash(), opPosition, kind,
+                            ref.confirmingBeacon(), stake));
+        }
+        return byPubkey;
+    }
+
+    private record WindowTransitionRef(Sha256Hash blockHash, long position,
+            Sha256Hash confirmingBeacon) {
+    }
+
+    private static BlockType actionBlockType(BranchFacts.ActionFact action) {
+        if (action == null) {
+            return null;
+        }
+        return switch (action.kind()) {
+            case 'S' -> BlockType.BLOCKTYPE_STAKE;
+            case 'L' -> BlockType.BLOCKTYPE_SLASHING;
+            case 'X' -> BlockType.BLOCKTYPE_EXIT;
+            default -> null;
+        };
+    }
+
+    private static byte[] canonicalTransitionPubkey(Block block, BranchFacts.ActionFact action,
+            Sha256Hash blockHash, BlockStoreInterface store) {
+        if (action != null && action.pubkey() != null) {
+            return action.pubkey();
+        }
+        BranchFacts.ActionFact stored = BranchFacts.readAction(blockHash, store);
+        if (stored != null && stored.pubkey() != null) {
+            return stored.pubkey();
+        }
+        if (block == null || block.getTransactions() == null || block.getTransactions().isEmpty()
+                || block.getTransactions().get(0).getData() == null) {
+            return null;
+        }
+        try {
+            if (block.getBlockType() == BlockType.BLOCKTYPE_EXIT) {
+                @SuppressWarnings("unchecked")
+                Map<String, Object> data = Json.jsonmapper().readValue(
+                        block.getTransactions().get(0).getData(), Map.class);
+                Object pub = data.get("pubkey");
+                return pub == null ? null : Utils.HEX.decode(String.valueOf(pub));
+            }
+            if (block.getBlockType() == BlockType.BLOCKTYPE_SLASHING) {
+                @SuppressWarnings("unchecked")
+                Map<String, Object> data = Json.jsonmapper().readValue(
+                        block.getTransactions().get(0).getData(), Map.class);
+                Object att = data.get("attestation1");
+                if (att == null) {
+                    return null;
+                }
+                AttestationData parsed = Json.jsonmapper().convertValue(att,
+                        AttestationData.class);
+                return parsed == null ? null : parsed.getValidatorPubkey();
+            }
+        } catch (Exception ignore) {
+            return null;
+        }
+        return null;
     }
 
     private static CanonicalLeakFinality canonicalLeakFinality(long epoch, Block boundaryBeacon,
@@ -6700,8 +6967,8 @@ public class CasperService {
      */
     private static CanonicalLeakDelta canonicalLeakDelta(long epoch, Block boundaryBeacon,
             long boundaryChainlength, BigInteger pre, long delayCanonical, long slotsPerEpoch,
-            StakeRecord v, byte[] pubkey, BlockStoreInterface store, NetworkParameters params)
-            throws Exception {
+            StakeRecord v, byte[] pubkey, List<CanonicalBoundaryTransition> transitions,
+            BlockStoreInterface store, NetworkParameters params) throws Exception {
         if (v == null || v.getAmount() == null || pre == null || pre.signum() <= 0) {
             return null;
         }
@@ -6710,26 +6977,85 @@ public class CasperService {
         if (delta.signum() <= 0) {
             return null;
         }
-        // Canonical in-order replay: the leak at this epoch's boundary acted
-        // on the then-current row, which in canonical order is the epoch basis
-        // `pre` (the chain-derived active weight at the boundary). The mutable
-        // store row is the C-tip value after every later transition (further
-        // leak epochs, top-ups, slashes); clamping `applied` to it under-counts
-        // each earlier leak epoch once later leaks have lowered the row,
-        // breaking floor-baseline reconstruction for consecutive leaks.
-        BigInteger current = pre;
+        // Canonical in-order replay of the application-time row: start from
+        // the epoch basis `pre`, then apply the same-position STAKE/SLASHING/
+        // EXIT transitions that PosTransitionService runs before the leak.
+        // Using the C-tip row under-counts earlier consecutive leak epochs;
+        // using the bare basis ignores a top-up/slash confirmed by the leak
+        // boundary beacon itself (its confirmation position is the boundary, so
+        // the epoch-end basis excludes it). The quadratic delta itself is
+        // always computed from `pre`.
+        StakeRecord application = new StakeRecord(pubkey, pre, v.getWithdrawalCredentials());
+        application.setBlockHash(v.getBlockHash());
+        application.setTxHash(v.getTxHash());
+        application.setActivatedEpoch(v.getActivatedEpoch());
+        application.setRandaoCommitment(v.getRandaoCommitment());
+        application.setSlashed(v.isSlashed());
+        application.setExiting(v.isExiting());
+        application.setWithdrawableEpoch(v.getWithdrawableEpoch());
+        if (transitions != null) {
+            for (CanonicalBoundaryTransition transition : transitions) {
+                if (transition == null) {
+                    continue;
+                }
+                if (transition.kind() == 'S') {
+                    StakeRecord stake = transition.stake();
+                    if (stake == null || stake.getAmount() == null) {
+                        continue;
+                    }
+                    if (application.isSlashed() || application.isExiting()) {
+                        // applyStakeBlockChanged rejects a slashed/exited key
+                        // (except a finalized-release re-stake, which would be
+                        // a new generation rather than an active basis row).
+                        continue;
+                    }
+                    if (StakeService.isGenesisSeed(application)) {
+                        // The first real STAKE replaces a configured seed.
+                        application.setAmount(stake.getAmount());
+                        application.setBlockHash(transition.blockHash());
+                        application.setTxHash(stake.getTxHash());
+                        application.setWithdrawalCredentials(stake.getWithdrawalCredentials());
+                    } else {
+                        application.setAmount(application.getAmount().add(stake.getAmount()));
+                    }
+                } else if (transition.kind() == 'L') {
+                    Boolean applied = StakeService.slashAppliedOnBranch(
+                            transition.confirmingBeacon(), transition.blockHash(), store);
+                    if (Boolean.FALSE.equals(applied)) {
+                        continue;
+                    }
+                    StakeRecord materialized = canonicalSlashMaterializedStake(transition, pubkey,
+                            application, store, params);
+                    if (materialized != null && materialized.getAmount() != null) {
+                        application.setAmount(materialized.getAmount());
+                        application.setBlockHash(materialized.getBlockHash());
+                        application.setTxHash(materialized.getTxHash());
+                        application.setActivatedEpoch(materialized.getActivatedEpoch());
+                        application.setWithdrawalCredentials(
+                                materialized.getWithdrawalCredentials());
+                    }
+                    application.setSlashed(true);
+                } else if (transition.kind() == 'X') {
+                    application.setExiting(true);
+                }
+            }
+        }
+        BigInteger current = application.getAmount();
+        if (current == null || current.signum() <= 0) {
+            return null;
+        }
         BigInteger newAmount = current.subtract(delta).max(BigInteger.ZERO);
         BigInteger applied = current.subtract(newAmount);
         if (applied.signum() <= 0) {
             return null;
         }
-        List<net.bigtai.core.StakeBond> burnable = canonicalLeakBondsAtBoundary(v, pubkey,
+        List<net.bigtai.core.StakeBond> burnable = canonicalLeakBondsAtBoundary(application, pubkey,
                 boundaryBeacon, boundaryChainlength, store, params);
         if (burnable == null) {
             return null; // apply refuses a row whose bond cannot be resolved
         }
-        LeakBondSwap swap = planLeakBondSwapWithBonds(epoch, boundaryBeacon, v, pubkey, applied,
-                burnable, store, params);
+        LeakBondSwap swap = planLeakBondSwapWithBonds(epoch, boundaryBeacon, application, pubkey,
+                applied, burnable, store, params);
         if (swap == null) {
             return null;
         }
@@ -6747,6 +7073,126 @@ public class CasperService {
         return new CanonicalLeakDelta(new String(encoded, StandardCharsets.UTF_8), pre, newAmount,
                 applied, swap.minted, List.copyOf(burned), swap.mintBlockHash, swap.mintTxHash,
                 swap.mintActivatedEpoch);
+    }
+
+    /**
+     * The stake row a SLASHING transition materializes before a same-boundary
+     * leak. Mirrors the recorded slash outcome: the generation active at the
+     * confirming beacon's parent position, whose amount is the canonical
+     * STAKE-event total of that generation. Falls back to summing the
+     * branch-confirmed STAKE bonds at the evidence anchor when the windowed
+     * fold cannot reconstruct a pre-floor generation. Returns null when no
+     * canonical materialized stake can be derived, leaving the current row.
+     */
+    private static StakeRecord canonicalSlashMaterializedStake(
+            CanonicalBoundaryTransition transition, byte[] pubkey, StakeRecord current,
+            BlockStoreInterface store, NetworkParameters params) throws Exception {
+        if (transition == null || transition.confirmingBeacon() == null) {
+            return null;
+        }
+        Sha256Hash evidenceAnchor = canonicalRewardPrev(transition.confirmingBeacon(), store);
+        if (evidenceAnchor == null) {
+            return null;
+        }
+        long anchorChainlength = canonicalPositionOfHash(evidenceAnchor, store);
+        String pubHex = Utils.HEX.encode(pubkey);
+        try {
+            AncestryFold fold = AncestryFold.walk(evidenceAnchor,
+                    anchorChainlength < 0 ? -1L : anchorChainlength, store, params);
+            AncestryFold.Derived derived = fold.derive(store);
+            StakeRecord found = derived == null ? null : derived.stakes().get(pubHex);
+            if (found != null && found.getAmount() != null) {
+                StakeRecord out = new StakeRecord(pubkey, found.getAmount(),
+                        found.getWithdrawalCredentials());
+                out.setBlockHash(found.getBlockHash());
+                out.setTxHash(found.getTxHash());
+                out.setActivatedEpoch(found.getActivatedEpoch());
+                return out;
+            }
+        } catch (TransientCheckException e) {
+            throw e;
+        } catch (net.bigtai.exception.BlockStoreException e) {
+            throw new TransientCheckException(
+                    "leak-boundary-slash-generation-unavailable:" + transition.blockHash(), e);
+        }
+        // Pre-floor generation fallback: sum STAKE-created bonds that existed
+        // at the evidence anchor on this ancestry.
+        List<net.bigtai.core.StakeBond> bonds = store.getStakeBondsIncludingBurned(pubkey);
+        if (bonds == null || bonds.isEmpty()) {
+            return null;
+        }
+        BigInteger sum = BigInteger.ZERO;
+        net.bigtai.core.StakeBond first = null;
+        for (net.bigtai.core.StakeBond bond : bonds) {
+            if (bond == null || bond.getBlockHash() == null || bond.getAmount() == null) {
+                continue;
+            }
+            Block creation = store.get(bond.getBlockHash());
+            if (creation != null && creation.getBlockType() != BlockType.BLOCKTYPE_STAKE) {
+                continue; // leak replacement bond, not a STAKE generation event
+            }
+            if (creation == null && BranchFacts.read(bond.getBlockHash(), store) != null) {
+                continue; // pruned beacon block that minted a replacement bond
+            }
+            if (!StakeService.stakeConfirmedOnAncestry(bond.getBlockHash(), evidenceAnchor,
+                    anchorChainlength, store)) {
+                continue;
+            }
+            sum = sum.add(bond.getAmount());
+            if (first == null) {
+                first = bond;
+            }
+        }
+        if (first != null && sum.signum() > 0) {
+            StakeRecord out = new StakeRecord(pubkey, sum, current.getWithdrawalCredentials());
+            out.setBlockHash(first.getBlockHash());
+            out.setTxHash(first.getTxHash());
+            out.setActivatedEpoch(current.getActivatedEpoch());
+            return out;
+        }
+        return null;
+    }
+
+    private static Sha256Hash canonicalRewardPrev(Sha256Hash beaconHash, BlockStoreInterface store)
+            throws Exception {
+        if (beaconHash == null) {
+            return null;
+        }
+        Block block = store.get(beaconHash);
+        if (block != null && block.getBlockType() == BlockType.BLOCKTYPE_BEACON
+                && block.getTransactions() != null && !block.getTransactions().isEmpty()
+                && block.getTransactions().get(0).getData() != null) {
+            try {
+                net.bigtai.core.RewardInfo ri = new net.bigtai.core.RewardInfo()
+                        .parseChecked(block.getTransactions().get(0).getData());
+                if (ri != null && ri.getPrevRewardHash() != null) {
+                    return ri.getPrevRewardHash();
+                }
+            } catch (Exception ignore) {
+                // fall through to the durable branch fact
+            }
+        }
+        BranchFacts.BeaconFact fact = BranchFacts.read(beaconHash, store);
+        return fact == null ? null : fact.prevReward();
+    }
+
+    private static long canonicalPositionOfHash(Sha256Hash hash, BlockStoreInterface store)
+            throws Exception {
+        if (hash == null) {
+            return -1L;
+        }
+        Block block = store.get(hash);
+        if (block != null) {
+            long position = chainlengthOfBlock(block, store);
+            if (position >= 0) {
+                return position;
+            }
+            if (block.getBlockType() == BlockType.BLOCKTYPE_INITIAL) {
+                return 0L;
+            }
+        }
+        BranchFacts.BeaconFact fact = BranchFacts.read(hash, store);
+        return fact == null ? -1L : fact.chainlength();
     }
 
     /**
@@ -6792,7 +7238,7 @@ public class CasperService {
                 burnable.add(bond); // burned by the very leak being replayed
                 continue;
             }
-            if (!bondExistsAtBoundary(bond, boundaryChainlength, store)) {
+            if (!bondExistsAtBoundary(bond, boundaryHash, boundaryChainlength, store)) {
                 continue;
             }
             if (StakeService.burnVisibleOnAncestry(bond, boundaryHash, boundaryChainlength,
@@ -6815,7 +7261,8 @@ public class CasperService {
      * leak epochs from the C-tip bond table.
      */
     private static boolean bondExistsAtBoundary(net.bigtai.core.StakeBond bond,
-            long boundaryChainlength, BlockStoreInterface store) throws Exception {
+            Sha256Hash boundaryHash, long boundaryChainlength, BlockStoreInterface store)
+            throws Exception {
         if (bond.getBlockHash() == null || boundaryChainlength < 0) {
             return true;
         }
@@ -6828,11 +7275,13 @@ public class CasperService {
             return position >= 0 && position < boundaryChainlength;
         }
         if (creation.getBlockType() == BlockType.BLOCKTYPE_STAKE) {
-            long confirmedAt = StakeService.stakeConfirmingChainlength(
-                    bond.getBlockHash(), store);
-            if (confirmedAt >= 0 && confirmedAt > boundaryChainlength) {
-                return false;
-            }
+            // Production confirmation writes only the branch-keyed
+            // <stakeHash>:<beaconHash> row; the legacy single-key reader sees
+            // -1 for every chain-confirmed STAKE and wrongly admitted a bond
+            // confirmed after this leak boundary into an earlier epoch's burn
+            // list and bonded total. Use the branch-aware confirmation fact.
+            return StakeService.stakeConfirmedOnAncestry(bond.getBlockHash(), boundaryHash,
+                    boundaryChainlength, store);
         }
         return true;
     }
