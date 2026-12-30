@@ -926,7 +926,7 @@ public final class SnapshotStateCollector {
 
     /** Canonical stake lifecycle columns as of the verified floor checkpoint. */
     private record StakeLifecycle(boolean slashed, boolean exiting, long withdrawableEpoch,
-            Long baselineAmount) {
+            Long baselineAmount, BigInteger referenceAmount) {
     }
 
     /**
@@ -1012,22 +1012,29 @@ public final class SnapshotStateCollector {
         if (storedAmount == null) {
             return List.of();
         }
-        Long baselineAmount = storedAmount;
         BigInteger topUps = aboveFloorStakeTopUpAmount(ctx, derived, pubHex);
         if (topUps == null) {
             return List.of();
         }
-        if (topUps.signum() > 0) {
-            BigInteger baseline = BigInteger.valueOf(storedAmount).subtract(topUps);
-            if (baseline.signum() <= 0 || baseline.bitLength() > 63) {
-                return List.of();
-            }
-            try {
-                baselineAmount = baseline.longValueExact();
-            } catch (ArithmeticException e) {
-                return List.of();
-            }
+        BigInteger leakApplied = ctx.aboveFloorStakeLeakApplied(pubHex);
+        if (leakApplied == null) {
+            return List.of();
         }
+        BigInteger baseline = BigInteger.valueOf(storedAmount)
+                .subtract(topUps).add(leakApplied);
+        if (baseline.signum() <= 0 || baseline.bitLength() > 63) {
+            return List.of();
+        }
+        Long baselineAmount;
+        try {
+            baselineAmount = baseline.longValueExact();
+        } catch (ArithmeticException e) {
+            return List.of();
+        }
+        // Full-node generation references reconstruct the STAKE event total
+        // (floor baseline plus above-floor top-ups); leaks lower the live
+        // aggregate without changing the generation's nominal amount.
+        BigInteger referenceAmount = baseline.add(topUps);
         boolean preSlashed = false;
         boolean preExiting = false;
         long earliestPreExit = Long.MAX_VALUE;
@@ -1069,19 +1076,20 @@ public final class SnapshotStateCollector {
                     ? stakeWithdrawableEpoch(ctx, earliestPreExit)
                     : stakeWithdrawableEpoch(ctx, earliestPreSlash);
             candidates.add(new StakeLifecycle(preSlashed, preExiting, withdrawable,
-                    baselineAmount));
+                    baselineAmount, referenceAmount));
         } else if (hasAbove) {
-            candidates.add(new StakeLifecycle(false, false, -1L, baselineAmount));
+            candidates.add(new StakeLifecycle(false, false, -1L, baselineAmount,
+                    referenceAmount));
         } else {
             candidates.add(new StakeLifecycle(storedSlashed, storedExiting,
-                    storedWithdrawable, baselineAmount));
+                    storedWithdrawable, baselineAmount, referenceAmount));
         }
         if (hasAbove) {
             boolean bSlashed = storedSlashed && !aboveSlashed;
             boolean bExiting = storedExiting && !aboveExiting;
             long bWithdrawable = (bSlashed || bExiting) ? storedWithdrawable : -1L;
             StakeLifecycle stripped = new StakeLifecycle(bSlashed, bExiting, bWithdrawable,
-                    baselineAmount);
+                    baselineAmount, referenceAmount);
             if (!candidates.contains(stripped)) {
                 candidates.add(stripped);
             }
@@ -1140,6 +1148,9 @@ public final class SnapshotStateCollector {
         RowView baselineView = candidate.copy();
         setStakeOffenceLifecycle(baselineView, baseline.lifecycle().slashed(),
                 baseline.lifecycle().exiting(), baseline.lifecycle().withdrawableEpoch());
+        if (baseline.lifecycle().baselineAmount() != null && baselineView.hasInc("amount")) {
+            baselineView.setInc("amount", baseline.lifecycle().baselineAmount());
+        }
         StateTree.Leaf candidateLeaf = stakeDepositsLeaf(candidate);
         StateTree.Leaf baselineLeaf = stakeDepositsLeaf(baselineView);
         if (Arrays.equals(candidateLeaf.keyMaterial(), baselineLeaf.keyMaterial())
@@ -3451,6 +3462,10 @@ public final class SnapshotStateCollector {
         SnapshotCanonicalPosRules posRules;
         HeaderIndex headers;
         AncestryIndex ancestry;
+        private boolean aboveFloorLeakResolved;
+        private boolean aboveFloorLeakUnavailable;
+        private Map<String, BigInteger> aboveFloorLeakApplied;
+        private Set<String> aboveFloorLeakDeferred;
 
         Context(CheckpointContext cp, long windowStart, FloorView floor,
                 BlockStoreInterface store, SnapshotStateRowSource rowSource,
@@ -3492,6 +3507,137 @@ public final class SnapshotStateCollector {
 
         FloorCheck floorCheck(String module, StateTree.Leaf leaf) {
             return floor == null ? FloorCheck.EXCLUDE : floor.check(module, leaf);
+        }
+
+        /**
+         * Total applied above-floor inactivity-leak reduction for
+         * {@code pubHex} on ancestry(C). A floor-baseline row's live amount is
+         * the floor amount plus above-floor STAKE top-ups minus the applied
+         * above-floor leaks; the verified floor image carries the pre-leak
+         * amount. Every above-floor leak epoch whose canonical processing
+         * outcome is unavailable or ambiguous fails closed (returns
+         * {@code null}) so the caller defers instead of guessing.
+         */
+        BigInteger aboveFloorStakeLeakApplied(String pubHex) {
+            if (floor == null || posRules == null || pubHex == null) {
+                return BigInteger.ZERO;
+            }
+            resolveAboveFloorLeaks();
+            if (aboveFloorLeakUnavailable) {
+                return null;
+            }
+            String normalized = SnapshotCanonicalPosRules.normalizeHex(pubHex);
+            if (aboveFloorLeakDeferred.contains(normalized)) {
+                return null;
+            }
+            return aboveFloorLeakApplied.getOrDefault(normalized, BigInteger.ZERO);
+        }
+
+        private void resolveAboveFloorLeaks() {
+            if (aboveFloorLeakResolved) {
+                return;
+            }
+            aboveFloorLeakResolved = true;
+            aboveFloorLeakApplied = new HashMap<>();
+            aboveFloorLeakDeferred = new HashSet<>();
+            long slots = Math.max(1L, cp.slotsPerEpoch());
+            long floorCl = floor.floor.checkpointChainlength;
+            long chainlength = cp.chainlength();
+            if (chainlength <= 0) {
+                return;
+            }
+            long firstEpoch = Math.max(0L, floorCl / slots);
+            long lastEpoch = (chainlength - 1L) / slots - 1L;
+            for (long epoch = firstEpoch; epoch <= lastEpoch; epoch++) {
+                try {
+                    SnapshotCanonicalPosRules.LeakBoundary boundary =
+                            posRules.canonicalLeakBoundary(epoch);
+                    if (boundary.state()
+                            == SnapshotCanonicalPosRules.LeakBoundaryState.NOT_CROSSED) {
+                        continue;
+                    }
+                    if (boundary.state()
+                            == SnapshotCanonicalPosRules.LeakBoundaryState.UNAVAILABLE
+                            || boundary.hash() == null) {
+                        aboveFloorLeakUnavailable = true;
+                        return;
+                    }
+                    OwnerDecision owner = ancestry.ownerDecision(boundary.hash());
+                    if (owner == OwnerDecision.FLOOR_BASELINE) {
+                        // Confirm the boundary really sits at/below the floor
+                        // rather than being an unpositioned hash. A boundary
+                        // that cannot be placed against the floor is ambiguous
+                        // and must fail closed.
+                        Long boundaryCl = ancestry.chainlengthForBlock(boundary.hash());
+                        if (boundaryCl == null) {
+                            try {
+                                long storedCl = store.getRewardChainLength(boundary.hash());
+                                if (storedCl >= 0) {
+                                    boundaryCl = storedCl;
+                                }
+                            } catch (BlockStoreException e) {
+                                aboveFloorLeakUnavailable = true;
+                                return;
+                            }
+                        }
+                        if (boundaryCl == null) {
+                            aboveFloorLeakUnavailable = true;
+                            return;
+                        }
+                        if (boundaryCl <= floorCl) {
+                            // The reduction is already inside the floor image.
+                            continue;
+                        }
+                        // Positioned above the floor despite missing ancestry
+                        // membership: process its canonical leak outcome below.
+                    } else if (owner != OwnerDecision.ON_ANCESTRY) {
+                        aboveFloorLeakUnavailable = true;
+                        return;
+                    }
+                    Boolean scheduled = posRules.leakEpochScheduled(epoch);
+                    if (scheduled == null) {
+                        aboveFloorLeakUnavailable = true;
+                        return;
+                    }
+                    if (!scheduled.booleanValue()) {
+                        continue;
+                    }
+                    SnapshotCanonicalPosRules.LeakEpochOutcome outcome =
+                            posRules.leakEpochOutcome(epoch);
+                    if (outcome.defer()) {
+                        aboveFloorLeakUnavailable = true;
+                        return;
+                    }
+                    if (outcome.absent()) {
+                        continue;
+                    }
+                    CasperService.CanonicalLeakOutcome leak = outcome.outcome();
+                    if (leak == null || !leak.available()) {
+                        aboveFloorLeakUnavailable = true;
+                        return;
+                    }
+                    if (!leak.leakActive()) {
+                        continue;
+                    }
+                    for (String pub : leak.deltaDeferReasons().keySet()) {
+                        aboveFloorLeakDeferred.add(SnapshotCanonicalPosRules.normalizeHex(pub));
+                    }
+                    for (Map.Entry<String, CasperService.CanonicalLeakDelta> entry
+                            : leak.deltas().entrySet()) {
+                        CasperService.CanonicalLeakDelta delta = entry.getValue();
+                        if (delta == null || delta.applied() == null
+                                || delta.applied().signum() <= 0) {
+                            continue;
+                        }
+                        aboveFloorLeakApplied.merge(
+                                SnapshotCanonicalPosRules.normalizeHex(entry.getKey()),
+                                delta.applied(), BigInteger::add);
+                    }
+                } catch (RuntimeException e) {
+                    aboveFloorLeakUnavailable = true;
+                    return;
+                }
+            }
         }
 
         /**
@@ -3574,9 +3720,11 @@ public final class SnapshotStateCollector {
                         "floor-baseline-not-authenticated");
             }
             byte[] pub = asBytes(row.key("pubkey"));
-            Long amountValue = storedAmount;
-            BigInteger amount = amountValue == null
-                    ? BigInteger.ZERO : BigInteger.valueOf(amountValue);
+            BigInteger amount = baseline.lifecycle().referenceAmount();
+            if (amount == null) {
+                amount = storedAmount == null
+                        ? BigInteger.ZERO : BigInteger.valueOf(storedAmount);
+            }
             StakeRecord record = new StakeRecord(pub, amount,
                     asBytes(row.inc("withdrawal_credentials")));
             Sha256Hash blockHash = rowBlockHash;

@@ -378,6 +378,12 @@ class SnapshotStateCollectorCanonicalTest {
      */
     private static void installFloorTerminator(Fixture f, Block floorBeacon, long floorCl,
             long slot) throws Exception {
+        installFloorTerminator(f, floorBeacon, floorCl, slot,
+                floorCl / f.params.getSlotsPerEpoch() - 1, true);
+    }
+
+    private static void installFloorTerminator(Fixture f, Block floorBeacon, long floorCl,
+            long slot, long highestFinalizedEpoch, boolean finalityComplete) throws Exception {
         long slots = f.params.getSlotsPerEpoch();
         AncestryFold fold = AncestryFold.walk(floorBeacon.getHash(), floorCl, f.store, f.params);
         long windowStart = Math.max(0L, floorCl - SnapshotConstants.wConfirmed(slots));
@@ -410,7 +416,7 @@ class SnapshotStateCollectorCanonicalTest {
         events = SnapshotComputation.windowFloorEvents(events, windowStart, floorCl);
         FloorTerminator terminator = new FloorTerminator(
                 new FloorTerminator.Header(floorBeacon.getHash().getBytes(), floorCl,
-                        floorCl / slots, slot, floorCl / slots - 1, true),
+                        floorCl / slots, slot, highestFinalizedEpoch, finalityComplete),
                 beacons, confirmed, events,
                 new FloorTerminator.DigestRow(h(400).getBytes(), h(401).getBytes(),
                         new byte[32], h(402).getBytes()));
@@ -3215,6 +3221,255 @@ class SnapshotStateCollectorCanonicalTest {
                     rowLeavesOnly(full.moduleLeaves().get("stake")),
                     rowLeavesOnly(floorNode.moduleLeaves().get("stake")));
         }
+    }
+
+    @Test
+    void aboveFloorLeakReductionAuthenticatesFloorBaselineAndMatchesFullNode()
+            throws Exception {
+        for (boolean withTopUp : new boolean[] {false, true}) {
+            for (boolean withSlash : new boolean[] {false, true}) {
+                for (boolean inWindow : new boolean[] {true, false}) {
+                    Fixture f = new Fixture();
+                    PQKey validator = PQKey.createNew();
+                    byte[] pub = validator.getPubKey();
+                    String pubHex = hex(pub);
+                    byte[] creds = validator.getPubKeyHash();
+
+                    Block stake = BranchFactTestSupport.stakeBlock(f.params, f.genesis,
+                            validator, StakeService.MIN_STAKE, 10L);
+                    long stakeCl = inWindow ? 4800L : 50L;
+                    long oldBeaconCl = inWindow ? 4810L : 100L;
+                    f.putBlock(stake, stakeCl, -1L, true);
+                    Block oldBeacon = f.beacon(f.genesis, f.genesis, oldBeaconCl,
+                            oldBeaconCl * SLOTS, List.of(stake.getHash()));
+                    f.recordConfirmed(oldBeacon, List.of(stake));
+                    Block floorBeacon = f.beacon(oldBeacon, oldBeacon, 4900L, 39_200L,
+                            List.of());
+                    f.recordConfirmed(floorBeacon, List.of());
+
+                    // Leak epoch 612 is scheduled by a beacon in chain epoch 613
+                    // (4904 / 8 = 613) and its canonical boundary is that same
+                    // beacon, above the floor at 4900.
+                    Block leakBeacon = f.beacon(floorBeacon, floorBeacon, 4904L, 39_232L,
+                            List.of());
+                    f.recordConfirmed(leakBeacon, List.of());
+                    Block aboveBase = leakBeacon;
+                    Block topUp = null;
+                    if (withTopUp) {
+                        topUp = BranchFactTestSupport.stakeBlock(f.params, leakBeacon,
+                                validator, StakeService.MIN_STAKE, 20L);
+                        f.putBlock(topUp, 4906L, -1L, true);
+                        Block topUpBeacon = f.beacon(leakBeacon, leakBeacon, 4908L,
+                                39_264L, List.of(topUp.getHash()));
+                        f.recordConfirmed(topUpBeacon, List.of(topUp));
+                        aboveBase = topUpBeacon;
+                    }
+                    Block slash = null;
+                    Block slashBeacon = null;
+                    long burn = -1L;
+                    if (withSlash) {
+                        burn = 4909L;
+                        slash = slashingBlock(f.params, aboveBase, pub, burn,
+                                h(600).getBytes());
+                        setActionFact(f, slash, actionFact('L', pub));
+                        f.putBlock(slash, burn, -1L, true);
+                        slashBeacon = f.beacon(aboveBase, aboveBase, 4910L, 39_280L,
+                                List.of(slash.getHash()));
+                        f.recordConfirmed(slashBeacon, List.of(slash));
+                    }
+                    Block c = f.beacon(withSlash ? slashBeacon : aboveBase,
+                            withSlash ? slashBeacon : aboveBase, 4912L, 39_296L, List.of());
+                    f.recordConfirmed(c, List.of());
+
+                    byte[] stakeTxHash = stake.getTransactions().get(0).getHash().getBytes();
+                    StakeRecord active = new StakeRecord(pub, StakeService.MIN_STAKE, null);
+                    active.setBlockHash(stake.getHash());
+                    active.setTxHash(stake.getTransactions().get(0).getHash());
+                    active.setActivatedEpoch(0);
+                    f.activeStakes.add(active);
+                    f.bonds.put(pubHex, List.of(new StakeBond(stake.getHash(),
+                            stake.getTransactions().get(0).getHash(), 0, pub,
+                            StakeService.MIN_STAKE, 0L)));
+
+                    long leakEpoch = 4904L / SLOTS - 1L;
+                    CasperService.CanonicalLeakOutcome leakOutcome =
+                            CasperService.canonicalLeakOutcome(leakEpoch, leakBeacon,
+                                    f.store, f.params);
+                    assertTrue(leakOutcome.available(), leakOutcome.deferReason());
+                    assertTrue(leakOutcome.leakActive(), "fixture leak epoch must be active");
+                    CasperService.CanonicalLeakDelta leakDelta =
+                            leakOutcome.deltas().get(pubHex);
+                    assertNotNull(leakDelta, "canonical leak delta must derive");
+                    assertTrue(leakDelta.applied().signum() > 0);
+                    BigInteger storedAmount = StakeService.MIN_STAKE
+                            .subtract(leakDelta.applied());
+                    if (withTopUp) {
+                        storedAmount = storedAmount.add(StakeService.MIN_STAKE);
+                    }
+                    assertTrue(storedAmount.signum() > 0);
+
+                    long activation = 10L;
+                    byte[] activationBytes = Long.toString(activation)
+                            .getBytes(StandardCharsets.UTF_8);
+                    f.pos.put("stakeact/" + stake.getHash(), activationBytes);
+                    if (topUp != null) {
+                        f.pos.put("stakeact/" + topUp.getHash(), activationBytes);
+                    }
+                    AncestryFold.Derived fullDerived = AncestryFold
+                            .walk(c.getHash(), 4912L, f.store, f.params).derive(f.store);
+                    AncestryFold.BranchGeneration gen = null;
+                    for (AncestryFold.BranchGeneration g : fullDerived.generations()) {
+                        if (g != null && pubHex.equals(g.pubkeyHex())) {
+                            gen = g;
+                        }
+                    }
+                    assertNotNull(gen, "full fixture must derive a generation");
+                    assertEquals(activation, gen.activationEpoch(),
+                            "fixture activation fact must pin the generation activation");
+                    byte[] randao = StakeService.randaoCommitmentFromStakeBlock(stake);
+                    long withdrawable = withSlash ? gen.withdrawableEpoch() : -1L;
+                    if (withSlash) {
+                        assertTrue(withdrawable >= 0,
+                                "above-floor slash must derive withdrawable epoch");
+                    }
+
+                    List<Row> posRows = new ArrayList<>();
+                    StateTree.Leaf slashLeaf = null;
+                    StateTree.Leaf branchLeaf = null;
+                    if (withSlash) {
+                        StakeService.CanonicalSlashOutcome canonical =
+                                StakeService.canonicalSlashOutcome(slash, pub,
+                                        stake.getHash(), slashBeacon.getHash(), burn,
+                                        f.store, f.params);
+                        assertTrue(canonical.available(), canonical.deferReason());
+                        String slashKey = slashBeacon.getHash() + "|" + slash.getHash();
+                        String slashValue = slashOutcomeValue("applied", pubHex,
+                                stake.getHash().toString(),
+                                stakeTotal(topUp).longValueExact(), hex(creds), activation,
+                                -1L, false, true,
+                                stake.getTransactions().get(0).getHash().toString(),
+                                canonical.seized().longValueExact(),
+                                canonical.penalty().longValueExact(), true, burn,
+                                withdrawable, h(601).toString(),
+                                slash.getHash().toString());
+                        byte[] slashValueBytes =
+                                slashValue.getBytes(StandardCharsets.UTF_8);
+                        slashLeaf = posLeaf("slashout", slashKey, slashValueBytes);
+                        posRows.add(posRow("slashout", slashKey, slashValueBytes));
+                        long slashEffective = -1L;
+                        for (AncestryFold.LifecycleEvent ev : fullDerived.lifecycleEvents()) {
+                            if (ev != null && ev.kind() == 'L' && ev.pubkey() != null
+                                    && pubHex.equals(hex(ev.pubkey()))) {
+                                slashEffective = ev.effectivePosition();
+                            }
+                        }
+                        assertTrue(slashEffective >= 0,
+                                "slash lifecycle position must be derived");
+                        String branchKey = pubHex + ":" + slashBeacon.getHash();
+                        String branchValue = slashEffective + ":" + stake.getHash();
+                        byte[] branchValueBytes =
+                                branchValue.getBytes(StandardCharsets.UTF_8);
+                        branchLeaf = posLeaf("posslash", branchKey, branchValueBytes);
+                        posRows.add(posRow("posslash", branchKey, branchValueBytes));
+                    }
+
+                    Row raw = stakeRow(pub, storedAmount, creds, activation, withSlash,
+                            false, withdrawable, stake.getHash().getBytes(),
+                            stakeTxHash, false, randao);
+                    TableSnapshot stakeTable = table("stake_deposits", STAKE_KINDS,
+                            List.of(raw));
+                    StateTree.Leaf stakeAtC = stakeLeaf(pub, storedAmount, creds,
+                            activation, withSlash, false, withdrawable,
+                            stake.getHash().getBytes(), stakeTxHash, false, randao);
+
+                    SnapshotStateCollector.Result full = collector(f, posRows, stakeTable)
+                            .collect(c.getHash());
+                    assertTrue(full.deferred().stream()
+                                    .noneMatch(d -> d.contains("stake_deposits")
+                                            || d.contains("pos_state:slashout")
+                                            || d.contains("pos_state:posslash")),
+                            "full node must not defer (" + topUp + "," + slash + ","
+                                    + inWindow + "): " + full.deferred());
+                    assertTrue(hasLeaf(full.moduleLeaves().get("stake"), stakeAtC),
+                            "full node emits stored post-leak stake leaf; deferred="
+                                    + full.deferred());
+                    if (withSlash) {
+                        assertTrue(hasLeaf(full.moduleLeaves().get("stake"), slashLeaf),
+                                "full node includes slashout; deferred="
+                                        + full.deferred());
+                        assertTrue(hasLeaf(full.moduleLeaves().get("stake"), branchLeaf),
+                                "full node includes branch row; deferred="
+                                        + full.deferred());
+                    }
+
+                    StateTree.Leaf floorStakeLeaf = stakeLeaf(pub, StakeService.MIN_STAKE,
+                            creds, activation, false, false, -1L,
+                            stake.getHash().getBytes(), stakeTxHash, false, randao);
+                    installFloor(f, "stake", 4900L, 39_200L, floorBeacon,
+                            List.of(floorStakeLeaf));
+                    installFloorTerminator(f, floorBeacon, 4900L, 39_200L, 0L, true);
+
+                    SnapshotStateCollector.Result floorNode;
+                    if (inWindow) {
+                        floorNode = collector(f, posRows, stakeTable).collect(c.getHash());
+                    } else {
+                        f.unreadable.add(stake.getHash());
+                        Set<Sha256Hash> trimmed = new HashSet<>();
+                        trimmed.add(stake.getHash());
+                        trimmed.add(oldBeacon.getHash());
+                        floorNode = collector(f, f.blocksTableExcluding(trimmed), posRows,
+                                stakeTable).collect(c.getHash());
+                    }
+                    String label = "topUp=" + withTopUp + " slash=" + withSlash
+                            + " inWindow=" + inWindow;
+                    assertTrue(floorNode.deferred().stream()
+                                    .noneMatch(d -> d.contains("stake_deposits")
+                                            || d.contains("pos_state:slashout")
+                                            || d.contains("pos_state:posslash")),
+                            label + " floor node must not defer: "
+                                    + floorNode.deferred());
+                    assertTrue(hasLeaf(floorNode.moduleLeaves().get("stake"), stakeAtC),
+                            label + " floor node emits stored post-leak stake leaf; "
+                                    + "deferred=" + floorNode.deferred());
+                    if (withSlash) {
+                        assertTrue(hasLeaf(floorNode.moduleLeaves().get("stake"),
+                                        slashLeaf),
+                                label + " floor node includes slashout; deferred="
+                                        + floorNode.deferred());
+                        assertTrue(hasLeaf(floorNode.moduleLeaves().get("stake"),
+                                        branchLeaf),
+                                label + " floor node includes branch row; deferred="
+                                        + floorNode.deferred());
+                    }
+                    assertSameLeaves(label + " stake row leaves",
+                            rowLeavesOnly(full.moduleLeaves().get("stake")),
+                            rowLeavesOnly(floorNode.moduleLeaves().get("stake")));
+
+                    if (!withTopUp && !withSlash && inWindow) {
+                        // An unavailable canonical leak delta for this pubkey
+                        // must fail closed: the baseline cannot be reconstructed
+                        // and the stake row must defer instead of guessing.
+                        when(f.store.getStakeDeposit(pub))
+                                .thenThrow(new RuntimeException("leak-stake-unavailable"));
+                        SnapshotStateCollector.Result unavailable = collector(f, posRows,
+                                stakeTable).collect(c.getHash());
+                        assertFalse(hasLeaf(unavailable.moduleLeaves().get("stake"),
+                                stakeAtC),
+                                "unavailable leak outcome must not emit the stake leaf; "
+                                        + unavailable.deferred());
+                        assertTrue(unavailable.deferred().stream()
+                                        .anyMatch(d -> d.contains("stake_deposits")),
+                                "unavailable leak outcome must defer stake_deposits: "
+                                        + unavailable.deferred());
+                    }
+                }
+            }
+        }
+    }
+
+    private static BigInteger stakeTotal(Block topUp) {
+        return topUp == null ? StakeService.MIN_STAKE
+                : StakeService.MIN_STAKE.multiply(BigInteger.valueOf(2));
     }
 
     @Test
