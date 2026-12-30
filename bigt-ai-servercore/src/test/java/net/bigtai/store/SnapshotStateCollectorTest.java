@@ -20,6 +20,7 @@ import java.util.Set;
 import org.junit.jupiter.api.Test;
 
 import net.bigtai.core.Sha256Hash;
+import net.bigtai.core.TXReward;
 import net.bigtai.params.NetworkParameters;
 import net.bigtai.params.TestParams;
 import net.bigtai.server.data.TransientCheckException;
@@ -47,6 +48,7 @@ class SnapshotStateCollectorTest {
     private static final long C_CL = 5000L;
     private static final long C_SLOT = 40_000L;
     private static final long WINDOW_START = C_CL - SnapshotConstantsW.wConfirmed(SLOTS);
+    private static final Sha256Hash TEST_GENESIS = h(255);
 
     private static Sha256Hash h(int seed) {
         byte[] b = new byte[32];
@@ -197,6 +199,8 @@ class SnapshotStateCollectorTest {
                 Sha256Hash h = (Sha256Hash) inv.getArgument(0);
                 return prev.get(h);
             });
+            when(store.getRewardConfirmedAtHeight(0L)).thenReturn(
+                    new TXReward(TEST_GENESIS, true, false, null, null, 0L));
             when(store.getBlockSlot(any(Sha256Hash.class))).thenAnswer(inv -> {
                 Sha256Hash h = (Sha256Hash) inv.getArgument(0);
                 Long v = slot.get(h);
@@ -206,6 +210,21 @@ class SnapshotStateCollectorTest {
                 Map<String, byte[]> byKey = posState.get((String) inv.getArgument(0));
                 return byKey == null ? null : byKey.get((String) inv.getArgument(1));
             });
+            when(store.getPosStateByServicePrefix(any(String.class), any(String.class)))
+                    .thenAnswer(inv -> {
+                        String service = inv.getArgument(0);
+                        String prefix = inv.getArgument(1);
+                        Map<String, byte[]> byKey = posState.get(service);
+                        Map<String, byte[]> out = new LinkedHashMap<>();
+                        if (byKey != null) {
+                            for (Map.Entry<String, byte[]> e : byKey.entrySet()) {
+                                if (e.getKey().startsWith(prefix == null ? "" : prefix)) {
+                                    out.put(e.getKey(), e.getValue().clone());
+                                }
+                            }
+                        }
+                        return out;
+                    });
             when(store.isBlockPruned(any(Sha256Hash.class))).thenReturn(false);
         }
 
@@ -468,18 +487,34 @@ class SnapshotStateCollectorTest {
         }
         byte[] stateRoot = SnapshotRecords.stateRoot(floorModules);
         byte[] coverageDigest = hb(250);
+        long epoch = floorCl / SLOTS;
+        long anchorCl = net.bigtai.state.SnapshotConstants.expectedHeaderAnchorChainlength(
+                floorCl, SLOTS);
+        byte[] headerChainDigest = hb(253);
+        NetworkParameters p = params();
         SnapshotFloor floor = new SnapshotFloor(
-                net.bigtai.state.SnapshotConstants.SCHEMA_VERSION_BASELINE,
-                1L, hb(251), 0L, "test", hb(252), floorHash.getBytes(), floorCl, C_SLOT,
-                floorCl / SLOTS, stateRoot, new byte[32], new byte[32], coverageDigest,
-                floorModules,
-                net.bigtai.state.SnapshotConstants.expectedHeaderAnchorChainlength(floorCl,
-                        SLOTS),
-                hb(253), SnapshotFloor.FLOOR_SOURCE_LOCAL, SnapshotFloor.FLAG_VERIFIED);
+                CoverageManifest.SCHEMA_VERSION, p.getSnapshotRuleVersion(),
+                p.consensusDigest(), 0L, p.getChainId(), TEST_GENESIS.getBytes(),
+                floorHash.getBytes(), floorCl, C_SLOT, epoch, stateRoot, new byte[32],
+                new byte[32], coverageDigest, floorModules, anchorCl, headerChainDigest,
+                SnapshotFloor.FLOOR_SOURCE_LOCAL, SnapshotFloor.FLAG_VERIFIED);
         FloorMembership membership = new FloorMembership(stateRoot, coverageDigest, floorCl,
                 membershipModules);
+        SnapshotRecords.HeaderChainAnchor anchor = new SnapshotRecords.HeaderChainAnchor(
+                floorCl, floorHash.getBytes(), anchorCl, headerChainDigest);
+        SnapshotRecords.FloorTerminator terminator = new SnapshotRecords.FloorTerminator(
+                new SnapshotRecords.FloorTerminator.Header(floorHash.getBytes(), floorCl, epoch,
+                        C_SLOT, epoch > 0L ? epoch - 1L : -1L, true),
+                List.of(), List.of(), List.of(),
+                new SnapshotRecords.FloorTerminator.DigestRow(stateRoot, new byte[32],
+                        new byte[32], coverageDigest));
         sf.posState("snapfloor", "floor", floor.encode());
         sf.posState("snapfloor", "membership", membership.encode());
+        sf.posState("snapfloor", SnapshotRecords.HeaderChainAnchor.stateKey(anchorCl),
+                anchor.encode());
+        sf.posState("ancckpt",
+                SnapshotRecords.FloorTerminator.floorKey(floorHash.getBytes()),
+                terminator.toBytes());
         for (Map.Entry<String, SnapshotRecords.FloorMembershipImage> e : images.entrySet()) {
             sf.posState("snapfloor", "mtree_" + e.getKey(), e.getValue().encode());
         }
@@ -988,30 +1023,7 @@ class SnapshotStateCollectorTest {
                         block(otherOwner, floorCl - 90, "BLOCKTYPE_BLOCK", -1)))));
 
         StateTree.Leaf floorLeaf = expectedAnchorLeaf(owner);
-        byte[] moduleRoot = StateTree.root("bridge", List.of(floorLeaf));
-        var imageLeaf = new SnapshotRecords.FloorMembershipImage.ImageLeaf(
-                floorLeaf.keyMaterial(), StateTree.valueHash(floorLeaf.valueBytes()));
-        var image = new SnapshotRecords.FloorMembershipImage(moduleRoot, List.of(imageLeaf));
-        byte[] keySetDigest = SnapshotRecords.keySetDigest("bridge", 1L,
-                List.of(StateTree.keyHash("bridge", floorLeaf.keyMaterial())));
-        var membershipModule = new FloorMembership.MembershipModule("bridge", moduleRoot, 1L,
-                SnapshotRecords.FloorMembershipImage.encodedSize(image.leaves), keySetDigest);
-        var floorModule = new SnapshotFloor.ModuleEntry("bridge", 1L, moduleRoot, new byte[32],
-                1L, 0L);
-        byte[] stateRoot = SnapshotRecords.stateRoot(List.of(floorModule));
-        byte[] coverageDigest = hb(95);
-        var floor = new SnapshotFloor(net.bigtai.state.SnapshotConstants.SCHEMA_VERSION_BASELINE,
-                1L, hb(96), 0L, "test", hb(97), floorHash.getBytes(), floorCl, 39_900L,
-                floorCl / SLOTS, stateRoot, new byte[32], new byte[32], coverageDigest,
-                List.of(floorModule),
-                net.bigtai.state.SnapshotConstants.expectedHeaderAnchorChainlength(floorCl,
-                        SLOTS),
-                hb(98), SnapshotFloor.FLOOR_SOURCE_LOCAL, SnapshotFloor.FLAG_VERIFIED);
-        var membership = new FloorMembership(stateRoot, coverageDigest, floorCl,
-                List.of(membershipModule));
-        sf.posState("snapfloor", "floor", floor.encode());
-        sf.posState("snapfloor", "membership", membership.encode());
-        sf.posState("snapfloor", "mtree_bridge", image.encode());
+        installFloor(sf, floorCl, floorHash, Map.of("bridge", List.of(floorLeaf)));
 
         // Same owner key with different included value -> floor value mismatch defers;
         // other owner absent from floor baseline -> excluded.
@@ -1074,36 +1086,8 @@ class SnapshotStateCollectorTest {
                 columns(List.of("blockHash"), ANCHOR_KINDS), List.of(mismatchingOwner.toString()),
                 columns(includeEntry("anchor").includedColumns(), ANCHOR_KINDS),
                 mismatchingRow.includedValues);
-        byte[] moduleRoot = StateTree.root("bridge", List.of(matchingLeaf, floorMismatchLeaf));
-        var image = new SnapshotRecords.FloorMembershipImage(moduleRoot, List.of(
-                new SnapshotRecords.FloorMembershipImage.ImageLeaf(matchingLeaf.keyMaterial(),
-                        StateTree.valueHash(matchingLeaf.valueBytes())),
-                new SnapshotRecords.FloorMembershipImage.ImageLeaf(
-                        floorMismatchLeaf.keyMaterial(),
-                        StateTree.valueHash(floorMismatchLeaf.valueBytes()))));
-        List<byte[]> keyHashes = new ArrayList<>(List.of(
-                StateTree.keyHash("bridge", matchingLeaf.keyMaterial()),
-                StateTree.keyHash("bridge", mismatchingLeaf.keyMaterial())));
-        keyHashes.sort(net.bigtai.state.StateCodec::compareUnsigned);
-        byte[] keySetDigest = SnapshotRecords.keySetDigest("bridge", 2L, keyHashes);
-        var membershipModule = new FloorMembership.MembershipModule("bridge", moduleRoot, 2L,
-                SnapshotRecords.FloorMembershipImage.encodedSize(image.leaves), keySetDigest);
-        var floorModule = new SnapshotFloor.ModuleEntry("bridge", 1L, moduleRoot, new byte[32],
-                2L, 0L);
-        byte[] stateRoot = SnapshotRecords.stateRoot(List.of(floorModule));
-        byte[] coverageDigest = hb(125);
-        var floor = new SnapshotFloor(net.bigtai.state.SnapshotConstants.SCHEMA_VERSION_BASELINE,
-                1L, hb(126), 0L, "test", hb(127), floorHash.getBytes(), floorCl, 39_900L,
-                floorCl / SLOTS, stateRoot, new byte[32], new byte[32], coverageDigest,
-                List.of(floorModule),
-                net.bigtai.state.SnapshotConstants.expectedHeaderAnchorChainlength(floorCl,
-                        SLOTS),
-                hb(128), SnapshotFloor.FLOOR_SOURCE_LOCAL, SnapshotFloor.FLAG_VERIFIED);
-        var membership = new FloorMembership(stateRoot, coverageDigest, floorCl,
-                List.of(membershipModule));
-        sf.posState("snapfloor", "floor", floor.encode());
-        sf.posState("snapfloor", "membership", membership.encode());
-        sf.posState("snapfloor", "mtree_bridge", image.encode());
+        installFloor(sf, floorCl, floorHash,
+                Map.of("bridge", List.of(matchingLeaf, floorMismatchLeaf)));
 
         src.set(table("anchor", ANCHOR_KINDS, List.of(
                 anchorRow(matchingOwner), mismatchingRow, anchorRow(absentOwner))));
@@ -1156,30 +1140,7 @@ class SnapshotStateCollectorTest {
                 columns(List.of("blockhash"), txKinds), List.of(floorHash.getBytes()),
                 columns(includeEntry("txreward").includedColumns(), txKinds),
                 vals(false, null, prevBelow.getBytes(), floorCl));
-        byte[] moduleRoot = StateTree.root("core", List.of(floorTxLeaf));
-        var image = new SnapshotRecords.FloorMembershipImage(moduleRoot, List.of(
-                new SnapshotRecords.FloorMembershipImage.ImageLeaf(floorTxLeaf.keyMaterial(),
-                        StateTree.valueHash(floorTxLeaf.valueBytes()))));
-        var membershipModule = new FloorMembership.MembershipModule("core", moduleRoot, 1L,
-                SnapshotRecords.FloorMembershipImage.encodedSize(image.leaves),
-                SnapshotRecords.keySetDigest("core", 1L,
-                        List.of(StateTree.keyHash("core", floorTxLeaf.keyMaterial()))));
-        var floorModule = new SnapshotFloor.ModuleEntry("core", 1L, moduleRoot, new byte[32],
-                1L, 0L);
-        byte[] stateRoot = SnapshotRecords.stateRoot(List.of(floorModule));
-        byte[] coverageDigest = hb(144);
-        var floor = new SnapshotFloor(net.bigtai.state.SnapshotConstants.SCHEMA_VERSION_BASELINE,
-                1L, hb(145), 0L, "test", hb(146), floorHash.getBytes(), floorCl, 39_900L,
-                floorCl / SLOTS, stateRoot, new byte[32], new byte[32], coverageDigest,
-                List.of(floorModule),
-                net.bigtai.state.SnapshotConstants.expectedHeaderAnchorChainlength(floorCl,
-                        SLOTS),
-                hb(147), SnapshotFloor.FLOOR_SOURCE_LOCAL, SnapshotFloor.FLAG_VERIFIED);
-        var membership = new FloorMembership(stateRoot, coverageDigest, floorCl,
-                List.of(membershipModule));
-        sf.posState("snapfloor", "floor", floor.encode());
-        sf.posState("snapfloor", "membership", membership.encode());
-        sf.posState("snapfloor", "mtree_core", image.encode());
+        installFloor(sf, floorCl, floorHash, Map.of("core", List.of(floorTxLeaf)));
 
         src.set(table("txreward", txKinds, List.of(
                 // prev is the floor checkpoint itself (at the floor).

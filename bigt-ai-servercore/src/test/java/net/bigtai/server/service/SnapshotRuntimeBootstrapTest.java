@@ -216,7 +216,7 @@ class SnapshotRuntimeBootstrapTest {
 
         long[] eras = {0L, 7L};
         int[] rules = {defaultRule, 5};
-        int[] schemas = {schema, schema};
+        int[] schemas = {schema, schema + 1};
         for (int i = 0; i < eras.length; i++) {
             SnapshotRuntimeSettings settings = new SnapshotRuntimeSettings();
             settings.setEnabled(true);
