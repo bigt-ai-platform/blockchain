@@ -1089,6 +1089,69 @@ public class CasperService {
                 params.getSlotsPerEpoch(), store);
     }
 
+    /**
+     * Authenticated variant of {@link #canonicalEpochBoundaryHash} for the
+     * reward-ancestry witness that proves a missed-slot logical epoch boundary.
+     *
+     * <p>A witness is an untrusted statement {@code (hash, chainlength)}: the
+     * hash must name a reward-chain block and the chain-state chainlength of
+     * that block must equal the claimed chainlength and lie strictly above the
+     * epoch boundary {@code epoch * slotsPerEpoch}. Otherwise the witness
+     * proves nothing (in particular the checkpoint can never witness itself by
+     * claiming a chainlength above the boundary). Returns the first reward
+     * block at or below the boundary on the witness's reward ancestry, or
+     * {@code null} when the boundary is not derivable.</p>
+     */
+    public static Sha256Hash witnessedEpochBoundaryHash(long epoch,
+            net.bigtai.state.SnapshotSelector.Witness witness, long slotsPerEpoch,
+            BlockStoreInterface store) {
+        if (witness == null) {
+            throw new TransientCheckException(
+                    "no reward-ancestry witness proves the epoch " + epoch + " boundary");
+        }
+        if (slotsPerEpoch <= 0) {
+            throw new TransientCheckException(
+                    "epoch boundary requires positive slotsPerEpoch for epoch " + epoch);
+        }
+        long boundaryChainlength;
+        try {
+            boundaryChainlength = Math.multiplyExact(epoch, slotsPerEpoch);
+        } catch (ArithmeticException overflow) {
+            throw new TransientCheckException(
+                    "epoch boundary position overflows at epoch " + epoch, overflow);
+        }
+        if (witness.chainlength() <= boundaryChainlength) {
+            throw new TransientCheckException("witness chainlength " + witness.chainlength()
+                    + " does not cross the epoch " + epoch + " boundary at "
+                    + boundaryChainlength);
+        }
+        Sha256Hash witnessHash = Sha256Hash.wrap(witness.hash());
+        long actualChainlength;
+        try {
+            actualChainlength = CanonicalConfirmation.rewardChainlengthOf(witnessHash, store);
+        } catch (TransientCheckException e) {
+            throw e;
+        } catch (RuntimeException e) {
+            throw new TransientCheckException(
+                    "witness reward position is unreadable at " + witnessHash, e);
+        }
+        if (actualChainlength < 0) {
+            throw new TransientCheckException("witness " + witnessHash
+                    + " is not a reward-chain block while proving the epoch " + epoch
+                    + " boundary");
+        }
+        if (actualChainlength != witness.chainlength()) {
+            throw new TransientCheckException("witness " + witnessHash + " claims chainlength "
+                    + witness.chainlength() + " but chain state says " + actualChainlength);
+        }
+        if (actualChainlength <= boundaryChainlength) {
+            throw new TransientCheckException("witness " + witnessHash + " at chainlength "
+                    + actualChainlength + " does not cross the epoch " + epoch
+                    + " boundary at " + boundaryChainlength);
+        }
+        return epochBoundaryHash(epoch, witnessHash, actualChainlength, slotsPerEpoch, store);
+    }
+
     public boolean isCheckpointJustified(long epoch) {
         Checkpoint cp = checkpoints.get(epoch);
         return cp != null && cp.justified;

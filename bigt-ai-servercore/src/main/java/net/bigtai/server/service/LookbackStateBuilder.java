@@ -683,17 +683,12 @@ public final class LookbackStateBuilder {
                         + checkpointChainlength + " but no reward-ancestry witness proves the "
                         + "missed-slot boundary at " + boundaryPosition);
             }
-            if (witness.chainlength() <= boundaryPosition) {
-                throw new TransientCheckException("witness chainlength "
-                        + witness.chainlength() + " does not cross the epoch " + epoch
-                        + " boundary at " + boundaryPosition + " for " + checkpoint);
-            }
-            Sha256Hash canonical = CasperService.epochBoundaryHash(epoch,
-                    Sha256Hash.wrap(witness.hash()), witness.chainlength(), slotsPerEpoch, store);
+            Sha256Hash canonical = CasperService.witnessedEpochBoundaryHash(epoch, witness,
+                    slotsPerEpoch, store);
             if (canonical == null || !canonical.equals(checkpoint)) {
                 throw new TransientCheckException("checkpoint " + checkpoint
                         + " is not the canonical boundary of logical epoch " + epoch
-                        + " on the witness ancestry at chainlength " + witness.chainlength());
+                        + " on the authenticated witness ancestry");
             }
         }
 

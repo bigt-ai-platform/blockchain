@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -48,10 +49,12 @@ import net.bigtai.server.data.TransientCheckException;
 import net.bigtai.state.CoverageEntries;
 import net.bigtai.state.CoverageEntry;
 import net.bigtai.state.SnapshotFloorVerifier;
+import net.bigtai.state.SnapshotRecords.FloorTerminator;
 import net.bigtai.state.SnapshotRecords.SnapshotFloor;
 import net.bigtai.store.LocalFloorService;
 import net.bigtai.store.PostgreSQLFullBlockStore;
 import net.bigtai.store.PostgreSQLSnapshotImportStore;
+import net.bigtai.store.SnapfloorState;
 import net.bigtai.store.SnapshotComputation;
 
 /**
@@ -274,6 +277,113 @@ class SnapshotCommitmentDbTest {
                 result.floorBundle().terminator(), result.floorBundle().identity(),
                 result.highestFinalizedEpoch(), result.finalityComplete(),
                 result.floorBundle().lookbackEvidence());
+    }
+
+    /**
+     * Finding 2 regression: the production local-floor path threads the
+     * canonical logical finalized epoch and a reward-ancestry witness into the
+     * computation. A finalized checkpoint sitting below its logical epoch's
+     * chainlength threshold (epoch-3 boundary at chainlength 24 was skipped)
+     * advances with floor/terminator epoch 3 instead of the derived epoch 2,
+     * and a direct missed-slot computation without a proving witness defers.
+     */
+    @Test
+    void localFloorMissedSlotProductionPathUsesCanonicalEpochAndWitness() throws Exception {
+        String base = "jdbc:postgresql://" + HOST + ":" + PORT + "/";
+        String db = "bigtangle_snapshot_missed_slot_it";
+        try (Connection maintenance = openOrSkip(base)) {
+            try (Statement s = maintenance.createStatement()) {
+                s.execute("SELECT pg_terminate_backend(pid) FROM pg_stat_activity"
+                        + " WHERE datname = '" + db + "' AND pid <> pg_backend_pid()");
+                s.execute("DROP DATABASE IF EXISTS " + db);
+                s.execute("CREATE DATABASE " + db);
+            }
+        }
+        PostgreSQLFullBlockStore store = null;
+        try (Connection conn = DriverManager.getConnection(base + db, USER, PASSWORD)) {
+            store = new PostgreSQLFullBlockStore(params, conn);
+            store.create();
+            ensureIncludeTableSchemas(conn);
+
+            Block genesis = UtilGeneseBlock.createGenesis(params);
+            store.put(genesis);
+            store.updateBlockEvaluationChainlength(genesis.getHash(), 0L);
+            store.updateBlockEvaluationConfirmed(genesis.getHash(), true);
+            store.insertReward(genesis.getHash(), Sha256Hash.ZERO_HASH, 0L);
+            store.updateRewardConfirmed(genesis.getHash(), true);
+            StakeRecord active = new StakeRecord(validatorPubkey, StakeService.MIN_STAKE, null);
+            active.setActivatedEpoch(0);
+            store.saveStakeDeposit(active);
+
+            // Chain 1..23 then skips chainlength 24 (the epoch-3 boundary) and
+            // continues at 25..26. Block 23 is the canonical boundary of
+            // logical epoch 3, while chainlength / 8 is only 2.
+            Block prev = genesis;
+            Block checkpoint = null;
+            for (long cl = 1L; cl <= 26L; cl++) {
+                if (cl == 24L) {
+                    continue;
+                }
+                Block b = beacon(prev, cl);
+                store.put(b);
+                store.updateBlockEvaluationChainlength(b.getHash(), cl);
+                store.updateBlockEvaluationConfirmed(b.getHash(), true);
+                store.insertReward(b.getHash(), prev.getHash(), cl);
+                store.updateRewardConfirmed(b.getHash(), true);
+                if (cl == 23L) {
+                    checkpoint = b;
+                    // A durable fold at the checkpoint anchors finality at the
+                    // last completed epoch strictly below the missed-slot
+                    // logical epoch.
+                    saveFold(store, b, cl, 0L, 0L);
+                }
+                prev = b;
+            }
+            assertNotNull(checkpoint, "missed-slot checkpoint block 23 must exist");
+            Block missedCheckpoint = checkpoint;
+            byte[] genesisHash = genesis.getHash().getBytes();
+
+            // The same production computation without a crossing witness must
+            // defer instead of writing a chainlength-derived epoch.
+            PostgreSQLFullBlockStore liveStore = store;
+            LocalFloorService direct = new LocalFloorService(liveStore,
+                    List.<net.bigtai.store.SnapshotImportStore>of(
+                            new PostgreSQLSnapshotImportStore(liveStore)));
+            assertThrows(TransientCheckException.class,
+                    () -> direct.computeAndAdvanceWithResult(liveStore, params,
+                            missedCheckpoint.getHash(), 0L, genesisHash, 3L, null),
+                    "an unproven missed-slot local floor must defer");
+            assertNull(new SnapfloorState(store).loadFloor());
+
+            SnapshotRuntimeSettings settings = new SnapshotRuntimeSettings();
+            settings.setLocalFloorAdvanceEnabled(true);
+            LocalFloorAdvanceHook hook = new LocalFloorAdvanceHook();
+            hook.configure(settings, params, null, null);
+
+            LocalFloorAdvanceHook.Result result =
+                    hook.onFinalizedCheckpoint(3L, missedCheckpoint.getHash(), store);
+            assertEquals(LocalFloorAdvanceHook.Outcome.ADVANCED, result.outcome(),
+                    result.reason());
+            SnapshotFloor floor = result.floor();
+            assertNotNull(floor);
+            assertEquals(3L, floor.checkpointEpoch,
+                    "floor epoch must be the canonical logical epoch, not chainlength/8");
+            assertEquals(23L, floor.checkpointChainlength);
+            assertArrayEquals(missedCheckpoint.getHash().getBytes(), floor.checkpointHash);
+
+            SnapshotFloor persisted = new SnapfloorState(store).loadFloor();
+            assertNotNull(persisted);
+            assertArrayEquals(floor.encode(), persisted.encode());
+            byte[] raw = store.getPosState("ancckpt",
+                    FloorTerminator.floorKey(missedCheckpoint.getHash().getBytes()));
+            FloorTerminator terminator = FloorTerminator.fromBytes(raw);
+            assertEquals(3L, terminator.header.epoch);
+            assertEquals(23L, terminator.header.chainlength);
+        } finally {
+            if (store != null) {
+                store.close();
+            }
+        }
     }
 
     @Test

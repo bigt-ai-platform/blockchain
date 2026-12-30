@@ -409,15 +409,10 @@ public final class SnapshotStateCollector {
                     + "below " + boundaryChainlength
                     + " but no reward-ancestry witness proves the epoch boundary");
         }
-        if (witness.chainlength() <= boundaryChainlength) {
-            throw new TransientCheckException("witness chainlength " + witness.chainlength()
-                    + " does not cross the logical epoch " + logicalEpoch + " boundary at "
-                    + boundaryChainlength + " for " + checkpoint);
-        }
         Sha256Hash boundary;
         try {
-            boundary = CasperService.canonicalEpochBoundaryHash(logicalEpoch,
-                    Sha256Hash.wrap(witness.hash()), witness.chainlength(), store, params);
+            boundary = CasperService.witnessedEpochBoundaryHash(logicalEpoch, witness,
+                    params.getSlotsPerEpoch(), store);
         } catch (TransientCheckException e) {
             throw e;
         } catch (RuntimeException e) {
@@ -427,7 +422,7 @@ public final class SnapshotStateCollector {
         if (boundary == null || !checkpoint.equals(boundary)) {
             throw new TransientCheckException("checkpoint " + checkpoint
                     + " is not the canonical boundary of logical epoch " + logicalEpoch
-                    + " on the witness ancestry at chainlength " + witness.chainlength());
+                    + " on the authenticated witness ancestry");
         }
     }
 

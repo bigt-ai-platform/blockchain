@@ -5030,6 +5030,13 @@ class SnapshotStateCollectorCanonicalTest {
         assertThrows(TransientCheckException.class,
                 () -> collector(f, List.of()).collect(b23.getHash(), 3L,
                         new SnapshotSelector.Witness(b23.getHash().getBytes(), 23L)));
+        // R1 self-witness forgery: claiming a chainlength above the boundary
+        // for the checkpoint itself must be refused because its real
+        // chain-state chainlength (23) does not cross the boundary (24).
+        assertThrows(TransientCheckException.class,
+                () -> collector(f, List.of()).collect(b23.getHash(), 3L,
+                        new SnapshotSelector.Witness(b23.getHash().getBytes(), 25L)),
+                "a self-witness with a forged chainlength must be refused");
         // A witness whose canonical boundary is another block refuses the claim.
         assertThrows(TransientCheckException.class,
                 () -> collector(f, List.of()).collect(b22.getHash(), 3L, witness),

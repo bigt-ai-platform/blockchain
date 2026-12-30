@@ -22,6 +22,7 @@ import net.bigtai.state.SnapshotRecords.FloorTerminator;
 import net.bigtai.state.SnapshotRecords.HeaderChainAnchor;
 import net.bigtai.state.SnapshotRecords.ImportJournal;
 import net.bigtai.state.SnapshotRecords.SnapshotFloor;
+import net.bigtai.state.SnapshotSelector;
 import net.bigtai.state.StateCodec;
 
 /**
@@ -186,12 +187,38 @@ public final class LocalFloorService {
     }
 
     /**
+     * Advances the local floor using the canonical logical checkpoint epoch
+     * (and the reward-ancestry {@code witness} that proves a missed-slot
+     * boundary when {@code logicalCheckpointEpoch} is one above the derived
+     * chainlength epoch). A witness that cannot prove the claim defers.
+     */
+    public SnapshotFloor computeAndAdvance(NetworkParameters params,
+            SnapshotStateRowSource rowSource, Sha256Hash checkpoint, long eraId,
+            byte[] genesisHash, long logicalCheckpointEpoch,
+            SnapshotSelector.Witness witness) throws BlockStoreException {
+        return computeAndAdvanceWithResult(params, rowSource, checkpoint, eraId, genesisHash,
+                logicalCheckpointEpoch, witness).floor();
+    }
+
+    /**
      * Computes the local snapshot once and advances the local floor to it,
      * returning both the computed result and the committed floor.
      */
     public ComputedAdvance computeAndAdvanceWithResult(NetworkParameters params,
             SnapshotStateRowSource rowSource, Sha256Hash checkpoint, long eraId,
             byte[] genesisHash) throws BlockStoreException {
+        return computeAndAdvanceWithResult(params, rowSource, checkpoint, eraId, genesisHash,
+                -1L, null);
+    }
+
+    /**
+     * Same computation with the canonical logical checkpoint epoch and the
+     * reward-ancestry witness that proves a missed-slot epoch boundary.
+     */
+    public ComputedAdvance computeAndAdvanceWithResult(NetworkParameters params,
+            SnapshotStateRowSource rowSource, Sha256Hash checkpoint, long eraId,
+            byte[] genesisHash, long logicalCheckpointEpoch,
+            SnapshotSelector.Witness witness) throws BlockStoreException {
         if (params == null || rowSource == null) {
             throw new IllegalArgumentException("params and rowSource are required");
         }
@@ -200,7 +227,10 @@ public final class LocalFloorService {
             throw new IllegalArgumentException("genesisHash is required");
         }
         SnapshotComputation.Result result = SnapshotComputation.compute(coreStore, rowSource,
-                params, checkpoint, eraId, genesisHash, SnapshotFloor.FLOOR_SOURCE_LOCAL);
+                params, checkpoint, eraId, genesisHash, SnapshotFloor.FLOOR_SOURCE_LOCAL,
+                logicalCheckpointEpoch, witness,
+                (collector, merged, coverage, chainId, eId, gen, pd, rv) -> collector.buildBody(
+                        merged, coverage, chainId, eId, gen, pd, rv));
         SnapshotFloor floor = advance(checkpoint, result);
         return new ComputedAdvance(result, floor);
     }
@@ -215,12 +245,34 @@ public final class LocalFloorService {
         return computeAndAdvanceWithResult(store, params, checkpoint, eraId, genesisHash).floor();
     }
 
+    /** PostgreSQL convenience with the canonical logical checkpoint epoch and witness. */
+    public SnapshotFloor computeAndAdvance(PostgreSQLFullBlockStore store,
+            NetworkParameters params, Sha256Hash checkpoint, long eraId, byte[] genesisHash,
+            long logicalCheckpointEpoch, SnapshotSelector.Witness witness)
+            throws BlockStoreException {
+        return computeAndAdvanceWithResult(store, params, checkpoint, eraId, genesisHash,
+                logicalCheckpointEpoch, witness).floor();
+    }
+
     /**
      * PostgreSQL convenience returning the single computed result alongside the
      * committed local floor.
      */
     public ComputedAdvance computeAndAdvanceWithResult(PostgreSQLFullBlockStore store,
             NetworkParameters params, Sha256Hash checkpoint, long eraId, byte[] genesisHash)
+            throws BlockStoreException {
+        return computeAndAdvanceWithResult(store, params, checkpoint, eraId, genesisHash,
+                -1L, null);
+    }
+
+    /**
+     * PostgreSQL convenience returning the computed result alongside the
+     * committed local floor, with the canonical logical checkpoint epoch and
+     * the witness that proves a missed-slot epoch boundary.
+     */
+    public ComputedAdvance computeAndAdvanceWithResult(PostgreSQLFullBlockStore store,
+            NetworkParameters params, Sha256Hash checkpoint, long eraId, byte[] genesisHash,
+            long logicalCheckpointEpoch, SnapshotSelector.Witness witness)
             throws BlockStoreException {
         if (store == null) {
             throw new IllegalArgumentException("store is required");
@@ -234,7 +286,8 @@ public final class LocalFloorService {
             throw new IllegalArgumentException("params and genesisHash are required");
         }
         SnapshotComputation.Result result = SnapshotComputation.compute(store, params, checkpoint,
-                eraId, genesisHash, SnapshotFloor.FLOOR_SOURCE_LOCAL);
+                eraId, genesisHash, SnapshotFloor.FLOOR_SOURCE_LOCAL, logicalCheckpointEpoch,
+                witness);
         SnapshotFloor floor = advance(checkpoint, result);
         return new ComputedAdvance(result, floor);
     }

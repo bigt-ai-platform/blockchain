@@ -14,6 +14,7 @@ import net.bigtai.core.UtilGeneseBlock;
 import net.bigtai.exception.BlockStoreException;
 import net.bigtai.params.NetworkParameters;
 import net.bigtai.server.data.TransientCheckException;
+import net.bigtai.state.SnapshotSelector;
 import net.bigtai.state.SnapshotRecords.SnapshotFloor;
 import net.bigtai.store.BlockStoreInterface;
 import net.bigtai.store.KafkaFloorOffsetTracker;
@@ -348,9 +349,50 @@ public class LocalFloorAdvanceHook {
                 ? floorOffsetTracker : KafkaFloorOffsetTracker.sharedResolver());
         LocalFloorService service =
                 new LocalFloorService(pg, journal, List.of(importStore));
+        // The finalized epoch is the canonical logical epoch of the finalized
+        // checkpoint. A missed-slot boundary checkpoint sits below its logical
+        // epoch's chainlength threshold, so it must be proven by a reward tip
+        // that actually crosses the boundary; without one the computation
+        // defers instead of writing a chainlength-derived epoch.
+        SnapshotSelector.Witness witness =
+                resolveMissedSlotWitness(pg, params, checkpoint, finalizedEpoch);
         LocalFloorService.ComputedAdvance advanced =
-                service.computeAndAdvanceWithResult(pg, params, checkpoint, 0L, genesisHash);
+                service.computeAndAdvanceWithResult(pg, params, checkpoint, 0L, genesisHash,
+                        finalizedEpoch, witness);
         return new AdvanceResult(advanced.floor(), advanced.result());
+    }
+
+    /**
+     * Branch-independent witness for a missed-slot finalized checkpoint: the
+     * current canonical confirmed reward tip when the checkpoint sits below
+     * its logical epoch's chainlength threshold and the tip crosses it.
+     * Returns {@code null} when no witness is needed (exact boundary or
+     * ordinary mid-epoch checkpoint) or when the tip has not crossed the
+     * boundary yet (the computation then defers).
+     */
+    private static SnapshotSelector.Witness resolveMissedSlotWitness(
+            BlockStoreInterface store, NetworkParameters params, Sha256Hash checkpoint,
+            long logicalEpoch) throws BlockStoreException {
+        long slots = params.getSlotsPerEpoch();
+        if (slots <= 0 || logicalEpoch < 0 || store == null || checkpoint == null) {
+            return null;
+        }
+        long boundary;
+        try {
+            boundary = Math.multiplyExact(logicalEpoch, slots);
+        } catch (ArithmeticException overflow) {
+            return null;
+        }
+        long checkpointChainlength = store.getRewardChainLength(checkpoint);
+        if (checkpointChainlength < 0 || checkpointChainlength >= boundary) {
+            return null;
+        }
+        TXReward tip = store.getMaxConfirmedReward();
+        if (tip == null || tip.getBlockHash() == null || tip.getChainLength() <= boundary) {
+            return null;
+        }
+        return new SnapshotSelector.Witness(tip.getBlockHash().getBytes(),
+                tip.getChainLength());
     }
 
     private static byte[] resolveGenesisHash(BlockStoreInterface store,

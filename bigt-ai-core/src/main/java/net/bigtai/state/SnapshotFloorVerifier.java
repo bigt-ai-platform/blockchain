@@ -290,26 +290,37 @@ public final class SnapshotFloorVerifier {
         }
         // The floor checkpoint's logical epoch boundary is the checkpoint
         // itself at an exact chainlength boundary and at a witnessed
-        // missed-slot boundary, and the ancestor at epoch * slotsPerEpoch for
-        // an ordinary mid-epoch checkpoint (which asserts no boundary above
-        // itself and must not be confused with the checkpoint hash).
-        long expectedBoundaryChainlength = Math.min(floor.checkpointChainlength,
-                boundaryChainlength);
-        if (ckpt.epoch != floor.checkpointEpoch
-                || ckpt.boundaryChainlength != expectedBoundaryChainlength) {
-            throw new CorruptFloorException("authenticated lookback:ckpt entry does not bind "
-                    + "logical epoch " + floor.checkpointEpoch + " boundary to the floor "
-                    + "checkpoint position");
+        // missed-slot boundary, and the canonical boundary ancestor at or below
+        // epoch * slotsPerEpoch for an ordinary mid-epoch checkpoint. The
+        // boundary ancestor's own chainlength may be below the threshold when
+        // that chainlength was skipped, but it is always strictly below the
+        // checkpoint and must not be confused with the checkpoint hash.
+        if (ckpt.epoch != floor.checkpointEpoch) {
+            throw new CorruptFloorException("authenticated lookback:ckpt entry epoch "
+                    + ckpt.epoch + " does not bind logical epoch " + floor.checkpointEpoch);
         }
         if (floor.checkpointChainlength <= boundaryChainlength) {
+            if (ckpt.boundaryChainlength != floor.checkpointChainlength) {
+                throw new CorruptFloorException("authenticated lookback:ckpt entry does not bind "
+                        + "logical epoch " + floor.checkpointEpoch + " boundary to the floor "
+                        + "checkpoint chainlength");
+            }
             if (!Arrays.equals(ckpt.checkpointHash, floor.checkpointHash)) {
                 throw new CorruptFloorException("authenticated lookback:ckpt entry does not bind "
                         + "the floor checkpoint to logical epoch " + floor.checkpointEpoch);
             }
-        } else if (Arrays.equals(ckpt.checkpointHash, floor.checkpointHash)) {
-            throw new CorruptFloorException("authenticated lookback:ckpt entry claims the "
-                    + "mid-epoch floor checkpoint is its own epoch boundary for logical epoch "
-                    + floor.checkpointEpoch);
+        } else {
+            if (ckpt.boundaryChainlength > boundaryChainlength
+                    || ckpt.boundaryChainlength >= floor.checkpointChainlength) {
+                throw new CorruptFloorException("authenticated lookback:ckpt entry does not bind "
+                        + "logical epoch " + floor.checkpointEpoch + " boundary to an ancestor "
+                        + "at or below its chainlength threshold");
+            }
+            if (Arrays.equals(ckpt.checkpointHash, floor.checkpointHash)) {
+                throw new CorruptFloorException("authenticated lookback:ckpt entry claims the "
+                        + "mid-epoch floor checkpoint is its own epoch boundary for logical epoch "
+                        + floor.checkpointEpoch);
+            }
         }
         if (ckpt.finalized != (floor.checkpointEpoch <= expectedHighestFinalizedEpoch)) {
             throw new CorruptFloorException("authenticated lookback:ckpt finality flag "

@@ -455,6 +455,13 @@ class LookbackStateBuilderTest {
         assertThrows(TransientCheckException.class, () -> LookbackStateBuilder.build(
                 store.proxy(), params, checkpoint, 103L, 103L, 13L,
                 new SnapshotSelector.Witness(checkpoint.getBytes(), 103L)));
+        // R1 self-witness forgery: the checkpoint claiming a chainlength above
+        // the epoch boundary must be refused against its actual chain-state
+        // chainlength (103), not trusted at the claimed 105.
+        assertThrows(TransientCheckException.class, () -> LookbackStateBuilder.build(
+                store.proxy(), params, checkpoint, 103L, 103L, 13L,
+                new SnapshotSelector.Witness(checkpoint.getBytes(), 105L)),
+                "a self-witness with a forged chainlength must be refused");
 
         LookbackStateBuilder.Result result = LookbackStateBuilder.build(store.proxy(), params,
                 checkpoint, 103L, 103L, 13L, witness);

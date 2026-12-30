@@ -1046,8 +1046,10 @@ class SnapshotImportCoordinatorTest {
         FakeCoreJournal core = new FakeCoreJournal();
         core.journal = new ImportJournal(ImportJournal.PHASE_COMMITTED, f.snapshotId(),
                 f.commitment(), CL, SLOT, EPOCH, f.stateRoot(), f.coverageDigest(),
-                List.of(new StoreEntry("a-store", 0L, SnapshotRecords.stagedHash(List.of()))));
+                List.of(new StoreEntry("a-store", f.rows().size(),
+                        SnapshotRecords.stagedHash(f.rows()))));
         FakeStore a = new FakeStore("a-store");
+        a.stage(f.snapshotId(), f.rows());
         SnapshotImportCoordinator c = coordinator(core, a);
 
         SnapshotImportCoordinator.Completion mismatched =
@@ -1145,6 +1147,48 @@ class SnapshotImportCoordinatorTest {
         assertEquals(0, a.liveDomains());
         assertNull(a.readAppliedMarker());
         assertNull(core.floor);
+    }
+
+    @Test
+    void committedRecoveryBindsStagingToMembershipImagesNotJustTheJournal() throws Exception {
+        Fixture f = fixture();
+        // Staging and the COMMITTED journal agree with each other, but the
+        // value differs from the floor membership image they claim to restore.
+        List<StagedRow> tampered = new ArrayList<>();
+        boolean changed = false;
+        for (StagedRow row : f.rows()) {
+            if (!changed && "pos_state:attestation".equals(row.domain)) {
+                byte[] value = row.leafValue.clone();
+                value[0] ^= 0x5A;
+                tampered.add(new StagedRow(row.domain, row.leafKey, value));
+                changed = true;
+            } else {
+                tampered.add(row);
+            }
+        }
+        assertTrue(changed, "fixture must contain a core staged row");
+        FakeCoreJournal core = new FakeCoreJournal();
+        core.journal = new ImportJournal(ImportJournal.PHASE_COMMITTED, f.snapshotId(),
+                f.commitment(), CL, SLOT, EPOCH, f.stateRoot(), f.coverageDigest(),
+                List.of(new StoreEntry("a-store", tampered.size(),
+                        SnapshotRecords.stagedHash(tampered))));
+        FakeStore a = new FakeStore("a-store");
+        a.stage(f.snapshotId(), tampered);
+        SnapshotImportCoordinator c = coordinator(core, a);
+
+        SnapshotImportCoordinator.Completion completion =
+                new SnapshotImportCoordinator.Completion(f.floor(), f.membership(), f.images(),
+                        f.anchor(), f.terminator(), EPOCH - 1, true, null, f.evidence());
+        assertThrows(BlockStoreException.class, () -> c.recover(completion),
+                "jointly stale staging and journal must be refused against the membership images");
+
+        assertEquals(ImportJournal.PHASE_COMMITTED, core.journal.phase);
+        assertEquals(0, core.completionWrites);
+        assertEquals(0, a.swapCalls, "no swap may happen after a membership mismatch");
+        assertEquals(0, a.liveDomains());
+        assertNull(a.readAppliedMarker());
+        assertNull(core.floor);
+        assertTrue(a.hasStaging(), "refused recovery must not discard the staging it rejected");
     }
 
     @Test

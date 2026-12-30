@@ -440,7 +440,14 @@ public final class SnapshotImportCoordinator {
                 // floor exactly as they were.
                 SnapfloorCoreJournal.validateFloorMonotonic(coreJournal.loadFloor(),
                         completion.floor());
-                verifyStagedRowsMatchJournal(journal);
+                Map<String, List<StagedRow>> stagedByStore =
+                        verifyStagedRowsMatchJournal(journal);
+                // R24/A.10: the COMMITTED journal and durable staging are both
+                // untrusted until they are bound to the authenticated floor
+                // membership images. Jointly stale/tampered staging that only
+                // agrees with the journal must not be applied.
+                validateStagedRowsMatchMembership(stagedByStore,
+                        completion.membershipImages());
                 for (SnapshotImportStore store : stores) {
                     store.discardOrphanStaging(journal.snapshotId);
                 }
@@ -789,9 +796,16 @@ public final class SnapshotImportCoordinator {
      */
     private static void validateStagedRowsMatchMembership(ImportRequest request)
             throws BlockStoreException {
+        validateStagedRowsMatchMembership(request.stagedRowsByStore(),
+                request.membershipImages());
+    }
+
+    private static void validateStagedRowsMatchMembership(
+            Map<String, List<StagedRow>> stagedRowsByStore,
+            Map<String, FloorMembershipImage> membershipImages) throws BlockStoreException {
         Map<String, Map<String, byte[]>> imageLeaves = new HashMap<>();
         long totalImageLeaves = 0L;
-        for (Map.Entry<String, FloorMembershipImage> e : request.membershipImages().entrySet()) {
+        for (Map.Entry<String, FloorMembershipImage> e : membershipImages.entrySet()) {
             FloorMembershipImage image = e.getValue();
             if (image == null || image.leaves == null) {
                 throw new BlockStoreException("missing floor membership image for module "
@@ -812,7 +826,10 @@ public final class SnapshotImportCoordinator {
             totalImageLeaves += leaves.size();
         }
         Set<String> matched = new HashSet<>();
-        for (Map.Entry<String, List<StagedRow>> e : request.stagedRowsByStore().entrySet()) {
+        for (Map.Entry<String, List<StagedRow>> e : stagedRowsByStore.entrySet()) {
+            if (e.getValue() == null) {
+                throw new BlockStoreException("missing staged row list for store " + e.getKey());
+            }
             for (StagedRow row : e.getValue()) {
                 if (row == null) {
                     throw new BlockStoreException("null staged row in store " + e.getKey());
@@ -858,8 +875,11 @@ public final class SnapshotImportCoordinator {
      * roll-forward, every store's durable staging rows must re-hash to the
      * {@code stagedRowCount}/{@code stagedHash} recorded in the committed
      * journal, and the journal may only name this coordinator's stores.
+     *
+     * @return the verified durable staged rows by store name
      */
-    private void verifyStagedRowsMatchJournal(ImportJournal journal) throws BlockStoreException {
+    private Map<String, List<StagedRow>> verifyStagedRowsMatchJournal(ImportJournal journal)
+            throws BlockStoreException {
         Map<String, StoreEntry> entries = new HashMap<>();
         for (StoreEntry entry : journal.stores) {
             if (entry == null) {
@@ -871,6 +891,7 @@ public final class SnapshotImportCoordinator {
             }
         }
         Set<String> names = new HashSet<>();
+        Map<String, List<StagedRow>> stagedByStore = new LinkedHashMap<>();
         for (SnapshotImportStore store : stores) {
             names.add(store.storeName());
             StoreEntry entry = entries.get(store.storeName());
@@ -884,6 +905,8 @@ public final class SnapshotImportCoordinator {
                 throw new BlockStoreException("staged rows for store " + store.storeName()
                         + " do not match the COMMITTED journal entry");
             }
+            validateRows(journal.snapshotId, staged);
+            stagedByStore.put(store.storeName(), staged);
         }
         for (String name : entries.keySet()) {
             if (!names.contains(name)) {
@@ -891,6 +914,7 @@ public final class SnapshotImportCoordinator {
                         + name);
             }
         }
+        return stagedByStore;
     }
 
     private static byte[] requireHash32(byte[] value, String field) throws BlockStoreException {

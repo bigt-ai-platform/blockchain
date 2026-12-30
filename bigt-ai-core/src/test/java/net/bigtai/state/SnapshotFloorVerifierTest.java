@@ -200,6 +200,19 @@ public class SnapshotFloorVerifierTest {
         verifyOk(build(true, SLOTS, cl, SLOT, EPOCH, modules(5, lookbackLeaves(mid)), mid),
                 EPOCH - 1, true);
 
+        // R4: the epoch boundary chainlength (CL) was skipped, so the
+        // authentic boundary ancestor sits below epoch * slotsPerEpoch. An
+        // ancestor at or below the threshold and strictly below the checkpoint
+        // still verifies.
+        SnapshotFloorVerifier.LookbackEvidence skipped = evidence(EPOCH, CL - 1L, bytes(44));
+        verifyOk(build(true, SLOTS, cl, SLOT, EPOCH, modules(5, lookbackLeaves(skipped)), skipped),
+                EPOCH - 1, true);
+        // An ancestor above the epoch threshold is refused.
+        SnapshotFloorVerifier.LookbackEvidence aboveThreshold =
+                evidence(EPOCH, CL + 1L, bytes(44));
+        verifyFails(build(true, SLOTS, cl, SLOT, EPOCH,
+                modules(5, lookbackLeaves(aboveThreshold)), aboveThreshold), EPOCH - 1, true);
+
         // The checkpoint is not its own epoch boundary above the boundary
         // chainlength.
         SnapshotFloorVerifier.LookbackEvidence self = evidence(EPOCH, CL, bytes(3));
