@@ -331,7 +331,7 @@ class AnchorL0StateFailoverTest {
                 confirmDelta());
         // Durable ancestry checkpoint: tip block at chainlength 65 finalized
         // epoch 2 (boundary = cp2 at chainlength 64).
-        String fold = "V|1\nH|" + tipBlock.getHash() + "|65|2|2|1\n";
+        String fold = "V|2\nH|" + tipBlock.getHash() + "|65|2|2|1\nG|1\n";
         pos.put("ancckpt\u0000fold_" + Utils.HEX.encode(tipBlock.getHash().getBytes()),
                 fold.getBytes(java.nio.charset.StandardCharsets.UTF_8));
 
@@ -537,7 +537,7 @@ class AnchorL0StateFailoverTest {
         rewards.put(96L, reward(cp3Block.getHash(), 96L));
         pos.put("bridge_confirm\u0000c|" + Utils.HEX.encode(cp3Block.getHash().getBytes()),
                 confirmDelta());
-        String fold = "V|1\nH|" + tipBlock.getHash() + "|97|3|3|1\n";
+        String fold = "V|2\nH|" + tipBlock.getHash() + "|97|3|3|1\nG|1\n";
         pos.put("ancckpt\u0000fold_" + Utils.HEX.encode(tipBlock.getHash().getBytes()),
                 fold.getBytes(java.nio.charset.StandardCharsets.UTF_8));
         List<StakeRecord> active = List.of(new StakeRecord(validator.getPubKey(),
@@ -620,7 +620,7 @@ class AnchorL0StateFailoverTest {
         Map<Long, TXReward> rewards = new HashMap<>();
         rewards.put(32L, reward(cp0Block.getHash(), 32L));
         rewards.put(0L, reward(cp0Block.getHash(), 0L));
-        String fold = "V|1\nH|" + tipBlock.getHash() + "|32|1|1|1\n";
+        String fold = "V|2\nH|" + tipBlock.getHash() + "|32|1|1|1\nG|1\n";
         pos.put("ancckpt\u0000fold_" + Utils.HEX.encode(tipBlock.getHash().getBytes()),
                 fold.getBytes(java.nio.charset.StandardCharsets.UTF_8));
         BlockStoreInterface store = store(params, blocks, pos, rewards,

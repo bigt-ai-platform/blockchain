@@ -383,7 +383,7 @@ class AnchorLightClientRebuildTest {
         fake.pos.put("bridge_confirm\u0000c|"
                         + Utils.HEX.encode(cp3Block.getHash().getBytes()),
                 confirmDelta(List.of(burnBlock.getHash())));
-        String fold = "V|1\nH|" + tipBlock.getHash() + "|129|4|4|1\n";
+        String fold = "V|2\nH|" + tipBlock.getHash() + "|129|4|4|1\nG|1\n";
         fake.pos.put("ancckpt\u0000fold_" + Utils.HEX.encode(tipBlock.getHash().getBytes()),
                 fold.getBytes(StandardCharsets.UTF_8));
         fake.active.add(new StakeRecord(validator.getPubKey(), BigInteger.TEN, new byte[32]));
