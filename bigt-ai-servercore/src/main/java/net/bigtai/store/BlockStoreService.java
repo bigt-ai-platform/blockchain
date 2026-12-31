@@ -4492,8 +4492,25 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 		if (casper == null) {
 			return;
 		}
-		net.bigtai.server.service.CasperService.Checkpoint finalized = casper
-				.getLastFinalizedCheckpoint(store);
+		long snapshotEraId = snapshotRuntimeSettings != null
+				? snapshotRuntimeSettings.getEraId() : 0L;
+		NetworkParameters params;
+		long slotsPerEpoch;
+		try {
+			params = networkParameters != null ? networkParameters : store.getParams();
+			slotsPerEpoch = params != null ? params.getSlotsPerEpoch() : 0L;
+		} catch (net.bigtai.server.data.TransientCheckException deferred) {
+			log.warn("R20 window cleanup deferred: {}", deferred.getMessage());
+			return;
+		}
+		net.bigtai.server.service.CasperService.Checkpoint finalized;
+		try {
+			finalized = casper.getLastFinalizedCheckpoint(store, params, slotsPerEpoch,
+					snapshotEraId);
+		} catch (net.bigtai.server.data.TransientCheckException deferred) {
+			log.warn("R20 window cleanup deferred: {}", deferred.getMessage());
+			return;
+		}
 		if (finalized == null || finalized.getBlockHash() == null) {
 			return;
 		}
@@ -4519,11 +4536,8 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 		// pre-window brfact rows (only under a covering fold/floor) and then
 		// the pre-window blocks/txreward rows (only under a verified durable
 		// HeaderChainAnchor). Bounded, idempotent, resumable per pass.
-		long slotsPerEpoch = networkParameters != null ? networkParameters.getSlotsPerEpoch() : 0L;
 		if (slotsPerEpoch > 0) {
 			try {
-				long snapshotEraId = snapshotRuntimeSettings != null
-						? snapshotRuntimeSettings.getEraId() : 0L;
 				net.bigtai.server.service.HistoryWindowPruner.Result windowResult =
 						net.bigtai.server.service.HistoryWindowPruner.pruneFinalizedWindow(store,
 								finalized.getBlockHash(), finalizedChainLength, slotsPerEpoch,

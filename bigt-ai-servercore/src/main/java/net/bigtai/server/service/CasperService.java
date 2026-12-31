@@ -1256,11 +1256,55 @@ public class CasperService {
      * canonical ancestry to anchor on, so {@code null} is returned.</p>
      */
     public Checkpoint getLastFinalizedCheckpoint(BlockStoreInterface store) {
+        return getLastFinalizedCheckpoint(store, (NetworkParameters) null, 0L, (Long) null);
+    }
+
+    /**
+     * Era-aware finalized checkpoint from the canonical confirmed reward
+     * ancestry. The configured snapshot era is threaded into the verified
+     * floor terminator read so an era-N pruned/snapshot-imported store
+     * resolves the floor's authenticated finality fact instead of deferring on
+     * pre-floor bodies; an explicit era mismatch fails closed with
+     * {@link TransientCheckException}.
+     */
+    public Checkpoint getLastFinalizedCheckpoint(BlockStoreInterface store, long expectedEraId) {
+        if (expectedEraId < 0L) {
+            throw new IllegalArgumentException("expectedEraId must be >= 0");
+        }
+        return getLastFinalizedCheckpoint(store, (NetworkParameters) null, 0L,
+                Long.valueOf(expectedEraId));
+    }
+
+    /**
+     * Era-aware finalized checkpoint with explicit local chain parameters and
+     * slots. A non-positive {@code slotsPerEpoch} falls back to the supplied or
+     * stored parameters; a {@code null} result era keeps the deterministic
+     * walk fallback (a non-default-era floor is not trusted without a locally
+     * established era).
+     */
+    public Checkpoint getLastFinalizedCheckpoint(BlockStoreInterface store,
+            NetworkParameters localParams, long slotsPerEpoch, long expectedEraId) {
+        if (expectedEraId < 0L) {
+            throw new IllegalArgumentException("expectedEraId must be >= 0");
+        }
+        return getLastFinalizedCheckpoint(store, localParams, slotsPerEpoch,
+                Long.valueOf(expectedEraId));
+    }
+
+    private Checkpoint getLastFinalizedCheckpoint(BlockStoreInterface store,
+            NetworkParameters localParams, long slotsPerEpoch, Long expectedEraId) {
+        if (expectedEraId != null && expectedEraId < 0L) {
+            throw new IllegalArgumentException("expectedEraId must be >= 0");
+        }
         if (store == null) {
             throw new TransientCheckException(
                     "finalized checkpoint requires a chain store");
         }
-        NetworkParameters params = networkParameters;
+        NetworkParameters params = localParams;
+        if (params == null && networkParameters != null
+                && networkParameters.getSlotsPerEpoch() > 0) {
+            params = networkParameters;
+        }
         if (params == null || params.getSlotsPerEpoch() <= 0) {
             try {
                 params = store.getParams();
@@ -1271,8 +1315,9 @@ public class CasperService {
                         "finalized checkpoint chain parameters are unavailable", e);
             }
         }
-        long slotsPerEpoch = params == null ? 0L : params.getSlotsPerEpoch();
-        if (slotsPerEpoch <= 0) {
+        long slots = slotsPerEpoch > 0 ? slotsPerEpoch
+                : (params == null ? 0L : params.getSlotsPerEpoch());
+        if (slots <= 0) {
             throw new TransientCheckException(
                     "finalized checkpoint requires valid chain parameters");
         }
@@ -1291,7 +1336,7 @@ public class CasperService {
             return null;
         }
         ChainFinalityAnchor anchor = finalizedAnchorOnAncestry(tip.getBlockHash(),
-                tip.getChainLength(), store, slotsPerEpoch);
+                tip.getChainLength(), store, slots, expectedEraId);
         if (anchor != null && anchor.blockHash() != null) {
             return new Checkpoint(anchor.blockHash(), anchor.epoch());
         }

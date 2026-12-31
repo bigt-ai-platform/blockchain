@@ -282,6 +282,29 @@ public final class HistoryWindowPruner {
                     && floorAtC.chainlength() >= minCovered) {
                 return new Coverage(true, null);
             }
+            // A finalized anchor resolved from a verified floor's authenticated
+            // lookback finality fact lies strictly below the floor checkpoint
+            // (there are no pre-floor bodies to walk). The same verified floor
+            // terminator covers the window; accept it only when the cleanup
+            // checkpoint is exactly that verified finality boundary.
+            net.bigtai.state.SnapshotRecords.SnapshotFloor currentFloorRecord =
+                    new SnapfloorState(store).loadFloor();
+            if (currentFloorRecord != null
+                    && currentFloorRecord.checkpointChainlength > checkpointChainlength) {
+                AncestryCheckpointIndex.FloorBaseline currentFloor =
+                        AncestryCheckpointIndex.loadCurrentFloorBaseline(store, slotsPerEpoch,
+                                expectedEraId);
+                if (currentFloor != null) {
+                    AncestryCheckpointIndex.FloorTerminator floor = currentFloor.terminator();
+                    net.bigtai.store.VerifiedFloorBaseline baseline = currentFloor.baseline();
+                    if (floor.chainlength() >= minCovered
+                            && baseline.finalizedBoundaryHash() != null
+                            && baseline.finalizedBoundaryHash().equals(checkpoint)
+                            && baseline.finalizedBoundaryChainlength() == checkpointChainlength) {
+                        return new Coverage(true, null);
+                    }
+                }
+            }
             Sha256Hash latestCheckpoint = AncestryCheckpointIndex.checkpointFor(store, checkpoint);
             if (latestCheckpoint != null) {
                 AncestryCheckpointIndex.Fold fold =

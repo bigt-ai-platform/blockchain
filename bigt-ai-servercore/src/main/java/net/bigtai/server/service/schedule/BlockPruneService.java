@@ -113,7 +113,11 @@ public class BlockPruneService {
         BlockStoreInterface store = null;
         try {
             store = storeService.getStore();
-            CasperService.Checkpoint finalized = casper.getLastFinalizedCheckpoint(store);
+            NetworkParameters params = networkParameters != null ? networkParameters : store.getParams();
+            long slotsPerEpoch = params != null ? params.getSlotsPerEpoch() : 0L;
+            long snapshotEraId = snapshotEraId();
+            CasperService.Checkpoint finalized = casper.getLastFinalizedCheckpoint(store,
+                    params, slotsPerEpoch, snapshotEraId);
             if (finalized == null) {
                 return;
             }
@@ -121,12 +125,10 @@ public class BlockPruneService {
             pruneStep(store, finalizedChainLength,
                     Math.max(requiredKeepChainLength(networkParameters),
                             serverConfiguration.getPruneKeepChainLength()));
-            NetworkParameters params = networkParameters != null ? networkParameters : store.getParams();
-            long slotsPerEpoch = params != null ? params.getSlotsPerEpoch() : 0L;
             if (slotsPerEpoch > 0) {
                 net.bigtai.server.service.HistoryWindowPruner.Result windowResult =
                         pruneFinalizedWindow(store, finalized.getBlockHash(), finalizedChainLength,
-                                slotsPerEpoch);
+                                slotsPerEpoch, snapshotEraId);
                 if (windowResult.deferred()) {
                     log.info("R20 window cleanup deferred: {}", windowResult.reason());
                 }
@@ -152,8 +154,18 @@ public class BlockPruneService {
     net.bigtai.server.service.HistoryWindowPruner.Result pruneFinalizedWindow(
             BlockStoreInterface store, Sha256Hash checkpoint, long finalizedChainLength,
             long slotsPerEpoch) throws BlockStoreException {
-        long snapshotEraId = snapshotRuntimeSettings != null
-                ? snapshotRuntimeSettings.getEraId() : 0L;
+        return pruneFinalizedWindow(store, checkpoint, finalizedChainLength, slotsPerEpoch,
+                snapshotEraId());
+    }
+
+    /** Locally configured snapshot era, defaulting to era 0 when unset. */
+    long snapshotEraId() {
+        return snapshotRuntimeSettings != null ? snapshotRuntimeSettings.getEraId() : 0L;
+    }
+
+    private net.bigtai.server.service.HistoryWindowPruner.Result pruneFinalizedWindow(
+            BlockStoreInterface store, Sha256Hash checkpoint, long finalizedChainLength,
+            long slotsPerEpoch, long snapshotEraId) throws BlockStoreException {
         return net.bigtai.server.service.HistoryWindowPruner.pruneFinalizedWindow(store,
                 checkpoint, finalizedChainLength, slotsPerEpoch, snapshotEraId);
     }

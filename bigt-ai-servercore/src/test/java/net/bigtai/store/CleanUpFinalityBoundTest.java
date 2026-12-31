@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -36,7 +37,7 @@ class CleanUpFinalityBoundTest {
         CasperService casper = mock(CasperService.class);
         CasperService.Checkpoint checkpoint = mock(CasperService.Checkpoint.class);
         when(checkpoint.getBlockHash()).thenReturn(Sha256Hash.of("finalized".getBytes()));
-        when(casper.getLastFinalizedCheckpoint(any())).thenReturn(checkpoint);
+        when(casper.getLastFinalizedCheckpoint(any(), any(), anyLong(), anyLong())).thenReturn(checkpoint);
 
         BlockStoreService service = new BlockStoreService();
         service.networkParameters = params;
@@ -63,7 +64,7 @@ class CleanUpFinalityBoundTest {
         CasperService casper = mock(CasperService.class);
         CasperService.Checkpoint checkpoint = mock(CasperService.Checkpoint.class);
         when(checkpoint.getBlockHash()).thenReturn(Sha256Hash.of("finalized".getBytes()));
-        when(casper.getLastFinalizedCheckpoint(any())).thenReturn(checkpoint);
+        when(casper.getLastFinalizedCheckpoint(any(), any(), anyLong(), anyLong())).thenReturn(checkpoint);
 
         BlockStoreService service = new BlockStoreService();
         service.networkParameters = params;
@@ -79,7 +80,7 @@ class CleanUpFinalityBoundTest {
         NetworkParameters params = TestParams.get();
         TrackingStore tracking = new TrackingStore(100_000L, true);
         CasperService casper = mock(CasperService.class);
-        when(casper.getLastFinalizedCheckpoint(any())).thenReturn(null);
+        when(casper.getLastFinalizedCheckpoint(any(), any(), anyLong(), anyLong())).thenReturn(null);
 
         BlockStoreService service = new BlockStoreService();
         service.networkParameters = params;
@@ -97,7 +98,7 @@ class CleanUpFinalityBoundTest {
         CasperService casper = mock(CasperService.class);
         CasperService.Checkpoint checkpoint = mock(CasperService.Checkpoint.class);
         when(checkpoint.getBlockHash()).thenReturn(Sha256Hash.of("finalized".getBytes()));
-        when(casper.getLastFinalizedCheckpoint(any())).thenReturn(checkpoint);
+        when(casper.getLastFinalizedCheckpoint(any(), any(), anyLong(), anyLong())).thenReturn(checkpoint);
 
         BlockStoreService service = new BlockStoreService();
         service.networkParameters = params;

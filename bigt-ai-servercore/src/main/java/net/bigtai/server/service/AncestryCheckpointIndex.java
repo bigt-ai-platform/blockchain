@@ -427,6 +427,85 @@ public final class AncestryCheckpointIndex {
         return new FloorBaseline(toFloorTerminator(checkpoint, parsed), baseline);
     }
 
+    /**
+     * Loads and verifies the current persisted floor baseline at the floor's
+     * own checkpoint. Unlike {@link #loadFloorBaseline}, the query is not a
+     * caller checkpoint: this is used by cleanup coverage when the finalized
+     * anchor lies below the verified floor (the floor's authenticated
+     * {@code lookback:finality} boundary). A corrupt, stale or era-mismatched
+     * current floor fails closed; a {@code null} expected era leaves a
+     * non-default-era floor unused.
+     */
+    public static FloorBaseline loadCurrentFloorBaseline(BlockStoreInterface store,
+            long slotsPerEpoch, Long expectedEraId) {
+        if (store == null) {
+            return null;
+        }
+        if (expectedEraId != null && expectedEraId < 0L) {
+            throw new IllegalArgumentException("expectedEraId must be >= 0");
+        }
+        net.bigtai.state.SnapshotRecords.SnapshotFloor current;
+        try {
+            current = new net.bigtai.store.SnapfloorState(store).loadFloor();
+        } catch (Exception e) {
+            throw new TransientCheckException("snapfloor floor is unreadable", e);
+        }
+        if (current == null) {
+            return null;
+        }
+        if (slotsPerEpoch <= 0) {
+            throw new TransientCheckException(
+                    "snapshot floor baseline requires positive slotsPerEpoch");
+        }
+        net.bigtai.params.NetworkParameters params;
+        try {
+            params = store.getParams();
+        } catch (RuntimeException e) {
+            throw new TransientCheckException("chain parameters are unreadable", e);
+        }
+        if (params == null || params.getSlotsPerEpoch() != slotsPerEpoch) {
+            throw new TransientCheckException("current floor slotsPerEpoch " + slotsPerEpoch
+                    + " disagrees with the local chain parameters");
+        }
+        long eraId;
+        if (expectedEraId == null) {
+            if (current.eraId != 0L) {
+                return null;
+            }
+            eraId = 0L;
+        } else {
+            eraId = expectedEraId;
+        }
+        Sha256Hash currentCheckpoint = Sha256Hash.wrap(current.checkpointHash);
+        net.bigtai.store.VerifiedFloorBaseline baseline;
+        try {
+            baseline = net.bigtai.store.VerifiedFloorBaseline.load(store, params,
+                    currentCheckpoint, current.checkpointChainlength,
+                    net.bigtai.state.SnapshotSelector.confirmedWindowStart(
+                            current.checkpointChainlength, slotsPerEpoch),
+                    eraId);
+        } catch (TransientCheckException e) {
+            throw e;
+        } catch (RuntimeException e) {
+            throw new TransientCheckException("current verified floor baseline is unavailable", e);
+        }
+        if (baseline == null) {
+            return null;
+        }
+        byte[] raw;
+        try {
+            raw = store.getPosState(SERVICE, floorKey(currentCheckpoint));
+        } catch (Exception e) {
+            throw new TransientCheckException("current floor terminator is unreadable", e);
+        }
+        if (raw == null || !java.util.Arrays.equals(baseline.terminator.toBytes(), raw)) {
+            throw new TransientCheckException("current floor terminator disagrees with the "
+                    + "verified floor baseline");
+        }
+        return new FloorBaseline(toFloorTerminator(currentCheckpoint, baseline.terminator),
+                baseline);
+    }
+
     /** Slots-aware overload resolving the local chain slotsPerEpoch from params. */
     public static FloorTerminator loadFloor(BlockStoreInterface store, Sha256Hash checkpoint) {
         long slots = 0L;
