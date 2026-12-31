@@ -15,6 +15,7 @@ import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 import org.junit.jupiter.api.AfterEach;
@@ -30,6 +31,7 @@ import net.bigtai.state.SnapshotRecords;
 import net.bigtai.state.SnapshotRecords.HeaderChainAnchor;
 import net.bigtai.store.PostgreSQLFullBlockStore;
 import net.bigtai.store.SnapfloorState;
+import net.bigtai.store.VerifiedFloorFixture;
 
 /**
  * R20/B23 and B16: pre-window {@code blocks}/{@code txreward}/{@code brfact}
@@ -238,8 +240,16 @@ public class HistoryWindowPruneDbTest {
         assertEquals(Set.of(cutoff - 1), blockChainlengths());
         assertEquals(Set.of(cutoff - 1), rewardChainlengths());
 
-        // A floor terminator at C covers the deleted range.
+        // A raw terminator is not a trusted coverage proof (U6); a verified
+        // floor baseline bound to the terminator at C covers the range.
         saveFloorTerminator(checkpoint, checkpointCl, cutoff);
+        HistoryWindowPruner.Result untrusted = HistoryWindowPruner.pruneFinalizedWindow(
+                store, checkpoint, checkpointCl, slots);
+        assertTrue(untrusted.deferred(), untrusted.reason());
+        assertEquals(0, untrusted.branchFactsPruned());
+        assertNotNull(store.getPosState("brfact", "b_" + hex(old)));
+
+        saveVerifiedFloor(checkpoint, checkpointCl);
         HistoryWindowPruner.Result covered = HistoryWindowPruner.pruneFinalizedWindow(
                 store, checkpoint, checkpointCl, slots);
         assertFalse(covered.deferred(), covered.reason());
@@ -332,6 +342,18 @@ public class HistoryWindowPruneDbTest {
         String fold = "V|1\nH|" + checkpoint + "|" + checkpointCl + "|0|0|1\n";
         store.savePosState("ancckpt", "fold_" + hex(checkpoint),
                 fold.getBytes(StandardCharsets.UTF_8));
+    }
+
+    private VerifiedFloorFixture saveVerifiedFloor(Sha256Hash checkpoint, long checkpointCl)
+            throws Exception {
+        VerifiedFloorFixture fixture = VerifiedFloorFixture.local(params, checkpoint, checkpointCl,
+                checkpointCl / slots, checkpointCl * slots).seed();
+        for (Map.Entry<String, byte[]> e : fixture.pos.entrySet()) {
+            int slash = e.getKey().indexOf('/');
+            store.savePosState(e.getKey().substring(0, slash),
+                    e.getKey().substring(slash + 1), e.getValue());
+        }
+        return fixture;
     }
 
     private void saveFloorTerminator(Sha256Hash checkpoint, long checkpointCl, long cutoff)

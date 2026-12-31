@@ -27,6 +27,7 @@ import net.bigtai.params.TestParams;
 import net.bigtai.state.SnapshotConstants;
 import net.bigtai.state.SnapshotRecords.HeaderChainAnchor;
 import net.bigtai.store.BlockStoreInterface;
+import net.bigtai.store.VerifiedFloorFixture;
 import net.bigtai.store.SnapfloorState;
 
 /**
@@ -158,8 +159,19 @@ class HistoryWindowPruneUnitTest {
         assertNotNull(fake.block(old));
         assertNotNull(fake.reward(hash(42)));
 
-        // Floor terminator at C covers the range.
+        // A raw terminal record without a verified current floor is not a
+        // trusted coverage proof (U6): the pruner keeps deferring.
         fake.saveFloorTerminator(checkpoint, checkpointCl, slots);
+        HistoryWindowPruner.Result untrusted = HistoryWindowPruner.pruneFinalizedWindow(
+                fake.proxy(), checkpoint, checkpointCl, slots);
+        assertTrue(untrusted.deferred(), untrusted.reason());
+        assertEquals(0, untrusted.branchFactsPruned());
+        assertNotNull(fake.pos("brfact", "b_" + old));
+        assertNotNull(fake.block(old));
+
+        // A verified floor terminator at C (bound to the current verified
+        // floor baseline) covers the range.
+        fake.saveVerifiedFloor(params, checkpoint, checkpointCl);
         HistoryWindowPruner.Result ok = HistoryWindowPruner.pruneFinalizedWindow(
                 fake.proxy(), checkpoint, checkpointCl, slots);
         assertFalse(ok.deferred(), ok.reason());
@@ -348,6 +360,18 @@ class HistoryWindowPruneUnitTest {
                     + hex(new byte[32]) + "|" + hex(rawHash(141)) + "\n";
             save("ancckpt", "floor_" + hex(checkpoint),
                     terminator.getBytes(StandardCharsets.UTF_8));
+        }
+
+        void saveVerifiedFloor(NetworkParameters params, Sha256Hash checkpoint, long cl)
+                throws Exception {
+            long slots = params.getSlotsPerEpoch();
+            VerifiedFloorFixture fixture = VerifiedFloorFixture.local(params, checkpoint, cl,
+                    cl / slots, cl * slots).seed();
+            for (Map.Entry<String, byte[]> e : fixture.pos.entrySet()) {
+                int slash = e.getKey().indexOf('/');
+                save(e.getKey().substring(0, slash), e.getKey().substring(slash + 1),
+                        e.getValue());
+            }
         }
 
         @Override
