@@ -285,7 +285,11 @@ public final class AncestryCheckpointIndex {
      * anchor and {@code floor_<C>} terminator, the authenticated
      * {@code lookback} leaves and the persisted verified completion evidence
      * must all verify. The caller's {@code slotsPerEpoch} must match the
-     * verified store parameters.</p>
+     * verified store parameters. A caller that knows the locally configured
+     * snapshot era passes it through the era-aware overload; without a
+     * configured era a non-default-era floor is ignored (returned as
+     * {@code null}) so the deterministic ancestry walk remains the fallback
+     * instead of throwing a transient failure into finality reads.</p>
      *
      * <p>A terminator stored at any other checkpoint (stale/orphan) is not used
      * as an ancestry shortcut; the deterministic walk remains the fallback.
@@ -295,6 +299,30 @@ public final class AncestryCheckpointIndex {
      */
     public static FloorTerminator loadFloor(BlockStoreInterface store, Sha256Hash checkpoint,
             long slotsPerEpoch) {
+        return loadFloor(store, checkpoint, slotsPerEpoch, (Long) null);
+    }
+
+    /**
+     * Era-aware overload: verifies the current floor against the locally
+     * configured snapshot era. A floor from another era is refused through
+     * {@link VerifiedFloorBaseline} (fail closed).
+     */
+    public static FloorTerminator loadFloor(BlockStoreInterface store, Sha256Hash checkpoint,
+            long slotsPerEpoch, long expectedEraId) {
+        if (expectedEraId < 0L) {
+            throw new IllegalArgumentException("expectedEraId must be >= 0");
+        }
+        return loadFloor(store, checkpoint, slotsPerEpoch, Long.valueOf(expectedEraId));
+    }
+
+    /**
+     * Loader with an optional locally configured era. {@code null} means the
+     * caller has no locally established era: an era-0 floor keeps the legacy
+     * default verification, while a non-default-era floor is not trusted as a
+     * shortcut and {@code null} is returned so the deterministic walk runs.
+     */
+    public static FloorTerminator loadFloor(BlockStoreInterface store, Sha256Hash checkpoint,
+            long slotsPerEpoch, Long expectedEraId) {
         if (store == null || checkpoint == null) {
             return null;
         }
@@ -339,13 +367,28 @@ public final class AncestryCheckpointIndex {
             throw new TransientCheckException("floor terminator slotsPerEpoch " + slotsPerEpoch
                     + " disagrees with the local chain parameters at " + checkpoint);
         }
+        long eraId;
+        if (expectedEraId == null) {
+            if (current.eraId != 0L) {
+                // No locally configured era can be established: never trust a
+                // persisted non-default era as a shortcut. Fall back to the
+                // deterministic walk instead of throwing into finality reads.
+                return null;
+            }
+            eraId = 0L;
+        } else {
+            if (expectedEraId < 0L) {
+                throw new IllegalArgumentException("expectedEraId must be >= 0");
+            }
+            eraId = expectedEraId;
+        }
         net.bigtai.store.VerifiedFloorBaseline baseline;
         try {
             baseline = net.bigtai.store.VerifiedFloorBaseline.load(store, params, checkpoint,
                     current.checkpointChainlength,
                     net.bigtai.state.SnapshotSelector.confirmedWindowStart(
                             current.checkpointChainlength, slotsPerEpoch),
-                    0L);
+                    eraId);
         } catch (TransientCheckException e) {
             throw e;
         } catch (RuntimeException e) {

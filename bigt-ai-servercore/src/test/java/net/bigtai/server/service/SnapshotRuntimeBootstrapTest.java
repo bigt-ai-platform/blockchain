@@ -153,6 +153,7 @@ class SnapshotRuntimeBootstrapTest {
         int importStarted;
         int importFailed;
         int floorIndexCalls;
+        int floorClearedCalls;
         boolean indexed;
         boolean acceptFloorIndex = true;
         boolean throwOnFloorIndex;
@@ -203,6 +204,13 @@ class SnapshotRuntimeBootstrapTest {
         @Override
         public void onImportFailed() {
             importFailed++;
+        }
+
+        @Override
+        public void onFloorCleared() {
+            floorClearedCalls++;
+            indexed = false;
+            lastIndexedSource = null;
         }
     }
 
@@ -626,6 +634,57 @@ class SnapshotRuntimeBootstrapTest {
         assertEquals(0, runtime.floorIndexCalls);
         assertEquals(0, rebuilds.get(), "a tampered persisted floor must not be rebuilt");
         assertEquals(0, f.writes, "refused startup must not write the store");
+        bootstrap.shutdown();
+    }
+
+    @Test
+    void explicitRebuildRefusalClearsPreviouslyInstalledServingWithoutWrites() throws Exception {
+        TestParams params = new TestParams();
+        params.setSlotsPerEpoch(8L);
+        VerifiedFloorFixture f = VerifiedFloorFixture.local(params,
+                net.bigtai.core.Sha256Hash.wrap(filled(4)), 5000L, 625L, 40_000L).seed();
+        BlockStoreInterface store = f.store();
+        FakeStoreService storeService = new FakeStoreService(store);
+        RecordingRuntimeService runtime = new RecordingRuntimeService();
+        SnapshotRuntimeSettings settings = new SnapshotRuntimeSettings();
+        settings.setEnabled(true);
+        AtomicInteger rebuilds = new AtomicInteger();
+        SnapshotRuntimeBootstrap bootstrap = new SnapshotRuntimeBootstrap();
+        bootstrap.runtimeService = runtime;
+        bootstrap.storeService = storeService;
+        bootstrap.settings = settings;
+        bootstrap.storeProviders = List.of(core -> List.of(new FakeImportStore()));
+        bootstrap.setSourceRebuilder(rebulder(rebuilds, source()));
+
+        SnapshotRuntimeBootstrap.WiringResult result = bootstrap.wireAndRecover();
+
+        assertEquals(SnapshotRuntimeBootstrap.Status.RECOVERED, result.status(),
+                result.reason());
+        assertTrue(result.advertised());
+        assertTrue(runtime.indexed);
+        assertEquals(1, runtime.floorIndexCalls);
+        assertEquals(1, rebuilds.get());
+        assertEquals(0, f.writes);
+
+        // Tamper the persisted floor identity after serving was installed.
+        SnapshotFloor original = f.floor;
+        SnapshotFloor wrongChain = new SnapshotFloor(original.schemaVersion,
+                original.ruleVersion, original.parametersDigest, original.eraId, "other-chain",
+                original.genesisHash, original.checkpointHash, original.checkpointChainlength,
+                original.checkpointSlot, original.checkpointEpoch, original.stateRoot,
+                original.snapshotId, original.snapshotCommitment,
+                original.stateCoverageDigest, original.modules, original.headerAnchorChainlength,
+                original.headerChainDigest, original.floorSource, original.flags);
+        f.pos.put(SnapfloorState.SERVICE + "/" + SnapfloorState.FLOOR_KEY, wrongChain.encode());
+
+        assertFalse(bootstrap.rebuildServingFromPersistedFloor(),
+                "tampered floor must refuse the explicit rebuild");
+        assertFalse(runtime.indexed, "refusal must clear advertisement");
+        assertEquals(1, runtime.floorClearedCalls,
+                "refusal must clear the previously installed serving source");
+        assertNull(runtime.lastIndexedSource);
+        assertEquals(1, rebuilds.get(), "refused rebuild must not recompute");
+        assertEquals(0, f.writes, "refused rebuild must not write the store");
         bootstrap.shutdown();
     }
 

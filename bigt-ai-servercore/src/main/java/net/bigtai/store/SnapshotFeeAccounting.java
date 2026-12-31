@@ -99,16 +99,18 @@ public final class SnapshotFeeAccounting {
             return Result.defer("snapfloor-unreadable:" + e.getMessage());
         }
         if (baseline != null) {
-            return canonicalFeeAcrossVerifiedFloor(store, params, checkpoint, cp, baseline);
+            return canonicalFeeAcrossVerifiedFloor(store, params, checkpoint, cp, baseline,
+                    expectedEraId);
         }
-        return canonicalFeeFromGenesis(store, params, checkpoint, cp);
+        return canonicalFeeFromGenesis(store, params, checkpoint, cp, expectedEraId);
     }
 
     /** No verified floor: sum every ancestry block's surplus from genesis. */
     private static Result canonicalFeeFromGenesis(BlockStoreInterface store,
             NetworkParameters params, Sha256Hash checkpoint,
-            SnapshotStateCollector.CheckpointContext cp) {
-        PositionsAndFold pf = collectAncestryPositions(store, params, checkpoint, cp);
+            SnapshotStateCollector.CheckpointContext cp, long expectedEraId) {
+        PositionsAndFold pf = collectAncestryPositions(store, params, checkpoint, cp,
+                expectedEraId);
         if (pf.deferReason != null) {
             return Result.defer(pf.deferReason);
         }
@@ -134,7 +136,8 @@ public final class SnapshotFeeAccounting {
      */
     private static Result canonicalFeeAcrossVerifiedFloor(BlockStoreInterface store,
             NetworkParameters params, Sha256Hash checkpoint,
-            SnapshotStateCollector.CheckpointContext cp, VerifiedFloorBaseline baseline) {
+            SnapshotStateCollector.CheckpointContext cp, VerifiedFloorBaseline baseline,
+            long expectedEraId) {
         SnapshotFloor floor = baseline.floor;
         if (floor.checkpointChainlength > cp.chainlength()) {
             return Result.defer(DEFER_FLOOR_BASELINE);
@@ -153,7 +156,8 @@ public final class SnapshotFeeAccounting {
             return Result.defer(DEFER_FLOOR_BASELINE);
         }
 
-        PositionsAndFold pf = collectAncestryPositions(store, params, checkpoint, cp);
+        PositionsAndFold pf = collectAncestryPositions(store, params, checkpoint, cp,
+                expectedEraId);
         if (pf.deferReason != null) {
             return Result.defer(pf.deferReason);
         }
@@ -269,10 +273,10 @@ public final class SnapshotFeeAccounting {
 
     private static PositionsAndFold collectAncestryPositions(BlockStoreInterface store,
             NetworkParameters params, Sha256Hash checkpoint,
-            SnapshotStateCollector.CheckpointContext cp) {
+            SnapshotStateCollector.CheckpointContext cp, long expectedEraId) {
         AncestryFold fold;
         try {
-            fold = AncestryFold.walk(checkpoint, cp.chainlength(), store, params);
+            fold = AncestryFold.walk(checkpoint, cp.chainlength(), store, params, expectedEraId);
         } catch (TransientCheckException e) {
             return new PositionsAndFold(List.of(), "ancestry-unavailable:" + e.getMessage());
         } catch (BlockStoreException e) {

@@ -3230,11 +3230,27 @@ public class CasperService {
      */
     public static AncestryFinality finalityOnAncestry(Block beacon, BlockStoreInterface store,
             long slotsPerEpoch, long chainEpoch) {
+        return finalityOnAncestry(beacon, store, slotsPerEpoch, chainEpoch, (Long) null);
+    }
+
+    /** Era-aware body overload: validates a floor terminator against the configured era. */
+    public static AncestryFinality finalityOnAncestry(Block beacon, BlockStoreInterface store,
+            long slotsPerEpoch, long chainEpoch, long expectedEraId) {
+        if (expectedEraId < 0L) {
+            throw new IllegalArgumentException("expectedEraId must be >= 0");
+        }
+        return finalityOnAncestry(beacon, store, slotsPerEpoch, chainEpoch,
+                Long.valueOf(expectedEraId));
+    }
+
+    private static AncestryFinality finalityOnAncestry(Block beacon, BlockStoreInterface store,
+            long slotsPerEpoch, long chainEpoch, Long expectedEraId) {
         if (beacon == null) {
             return new AncestryFinality(-1L, true);
         }
         long cl = chainlengthOfBlock(beacon, store);
-        return finalityOnAncestry(beacon.getHash(), cl, store, slotsPerEpoch, chainEpoch);
+        return finalityOnAncestry(beacon.getHash(), cl, store, slotsPerEpoch, chainEpoch,
+                expectedEraId);
     }
 
     /**
@@ -3373,6 +3389,27 @@ public class CasperService {
      */
     public static AncestryFinality finalityOnAncestry(Sha256Hash beaconHash, long beaconChainlength,
             BlockStoreInterface store, long slotsPerEpoch, long chainEpoch) {
+        return finalityOnAncestry(beaconHash, beaconChainlength, store, slotsPerEpoch, chainEpoch,
+                (Long) null);
+    }
+
+    /**
+     * Era-aware body-free finality read: a floor terminator is only accepted
+     * through the verified floor baseline for {@code expectedEraId}. Without a
+     * locally configured era the legacy overload leaves a non-default-era
+     * floor unused so the deterministic walk remains the fallback.
+     */
+    public static AncestryFinality finalityOnAncestry(Sha256Hash beaconHash, long beaconChainlength,
+            BlockStoreInterface store, long slotsPerEpoch, long chainEpoch, long expectedEraId) {
+        if (expectedEraId < 0L) {
+            throw new IllegalArgumentException("expectedEraId must be >= 0");
+        }
+        return finalityOnAncestry(beaconHash, beaconChainlength, store, slotsPerEpoch, chainEpoch,
+                Long.valueOf(expectedEraId));
+    }
+
+    private static AncestryFinality finalityOnAncestry(Sha256Hash beaconHash, long beaconChainlength,
+            BlockStoreInterface store, long slotsPerEpoch, long chainEpoch, Long expectedEraId) {
         if (beaconHash == null || store == null || slotsPerEpoch <= 0 || chainEpoch < 1) {
             return new AncestryFinality(-1L, true);
         }
@@ -3417,7 +3454,8 @@ public class CasperService {
                 // R17/§5.2: a verified floor terminator seeded by snapshot import
                 // terminates finality scanning at C without pre-floor bodies.
                 AncestryCheckpointIndex.FloorTerminator floor =
-                        AncestryCheckpointIndex.loadFloor(store, cursor, slotsPerEpoch);
+                        AncestryCheckpointIndex.loadFloor(store, cursor, slotsPerEpoch,
+                                expectedEraId);
                 if (floor != null) {
                     scan.highestFinalizedEpoch = Math.max(scan.highestFinalizedEpoch,
                             floor.highestFinalizedEpoch());

@@ -66,12 +66,38 @@ public final class HistoryWindowPruner {
      */
     public static Result pruneFinalizedWindow(BlockStoreInterface store, Sha256Hash checkpoint,
             long checkpointChainlength, long slotsPerEpoch) throws BlockStoreException {
-        return pruneFinalizedWindow(store, checkpoint, checkpointChainlength, slotsPerEpoch,
-                DEFAULT_BATCH_ROWS);
+        return pruneFinalizedWindowCore(store, checkpoint, checkpointChainlength, slotsPerEpoch,
+                null, DEFAULT_BATCH_ROWS);
     }
 
     public static Result pruneFinalizedWindow(BlockStoreInterface store, Sha256Hash checkpoint,
             long checkpointChainlength, long slotsPerEpoch, int maxRows) throws BlockStoreException {
+        return pruneFinalizedWindowCore(store, checkpoint, checkpointChainlength, slotsPerEpoch,
+                null, maxRows);
+    }
+
+    /** Era-aware cleanup pass using the configured snapshot era for floor checks. */
+    public static Result pruneFinalizedWindow(BlockStoreInterface store, Sha256Hash checkpoint,
+            long checkpointChainlength, long slotsPerEpoch, long expectedEraId)
+            throws BlockStoreException {
+        return pruneFinalizedWindow(store, checkpoint, checkpointChainlength, slotsPerEpoch,
+                expectedEraId, DEFAULT_BATCH_ROWS);
+    }
+
+    /** Era-aware cleanup pass with an explicit batch cap. */
+    public static Result pruneFinalizedWindow(BlockStoreInterface store, Sha256Hash checkpoint,
+            long checkpointChainlength, long slotsPerEpoch, long expectedEraId, int maxRows)
+            throws BlockStoreException {
+        if (expectedEraId < 0L) {
+            throw new IllegalArgumentException("expectedEraId must be >= 0");
+        }
+        return pruneFinalizedWindowCore(store, checkpoint, checkpointChainlength, slotsPerEpoch,
+                Long.valueOf(expectedEraId), maxRows);
+    }
+
+    private static Result pruneFinalizedWindowCore(BlockStoreInterface store,
+            Sha256Hash checkpoint, long checkpointChainlength, long slotsPerEpoch,
+            Long expectedEraId, int maxRows) throws BlockStoreException {
         if (store == null || checkpoint == null || slotsPerEpoch <= 0 || maxRows <= 0) {
             return new Result(0, 0, 0, false, "no-op");
         }
@@ -83,7 +109,7 @@ public final class HistoryWindowPruner {
         // B16 first: brfact rows need their key block headers to resolve a
         // position, so remove them before any header row can disappear.
         BranchFactCleanup branchFacts = pruneBranchFacts(store, checkpoint,
-                checkpointChainlength, cutoff, slotsPerEpoch, maxRows);
+                checkpointChainlength, cutoff, slotsPerEpoch, maxRows, expectedEraId);
         if (branchFacts.blockingPending()) {
             // Some known pre-window brfact rows could not be removed yet (batch
             // cap or no covering fold/floor). Keep headers so those rows stay
@@ -123,7 +149,7 @@ public final class HistoryWindowPruner {
      */
     private static BranchFactCleanup pruneBranchFacts(BlockStoreInterface store,
             Sha256Hash checkpoint, long checkpointChainlength, long cutoff, long slotsPerEpoch,
-            int maxRows) {
+            int maxRows, Long expectedEraId) {
         TreeSet<String> keys = new TreeSet<>();
         for (String prefix : BRFACT_PREFIXES) {
             Set<String> found;
@@ -168,7 +194,7 @@ public final class HistoryWindowPruner {
         }
 
         Coverage coverage = branchFactCoverage(store, checkpoint, checkpointChainlength, cutoff,
-                slotsPerEpoch);
+                slotsPerEpoch, expectedEraId);
         if (!coverage.covered()) {
             return new BranchFactCleanup(0, true, coverage.reason());
         }
@@ -246,11 +272,12 @@ public final class HistoryWindowPruner {
      * brfact rows. Any missing/unreadable ancestry link defers.
      */
     private static Coverage branchFactCoverage(BlockStoreInterface store, Sha256Hash checkpoint,
-            long checkpointChainlength, long cutoff, long slotsPerEpoch) {
+            long checkpointChainlength, long cutoff, long slotsPerEpoch, Long expectedEraId) {
         long minCovered = cutoff - 1;
         try {
             AncestryCheckpointIndex.FloorTerminator floorAtC =
-                    AncestryCheckpointIndex.loadFloor(store, checkpoint, slotsPerEpoch);
+                    AncestryCheckpointIndex.loadFloor(store, checkpoint, slotsPerEpoch,
+                            expectedEraId);
             if (floorAtC != null && floorAtC.chainlength() == checkpointChainlength
                     && floorAtC.chainlength() >= minCovered) {
                 return new Coverage(true, null);
@@ -282,7 +309,8 @@ public final class HistoryWindowPruner {
                     return new Coverage(true, null);
                 }
                 AncestryCheckpointIndex.FloorTerminator floor =
-                        AncestryCheckpointIndex.loadFloor(store, cursor, slotsPerEpoch);
+                        AncestryCheckpointIndex.loadFloor(store, cursor, slotsPerEpoch,
+                                expectedEraId);
                 if (floor != null && floor.chainlength() >= minCovered
                         && floor.chainlength() == chainlength) {
                     return new Coverage(true, null);

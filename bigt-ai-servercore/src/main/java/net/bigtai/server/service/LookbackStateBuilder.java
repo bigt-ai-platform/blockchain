@@ -91,8 +91,19 @@ public final class LookbackStateBuilder {
     public static Result build(BlockStoreInterface store, NetworkParameters params,
             Sha256Hash checkpoint, long checkpointChainlength, long checkpointSlot,
             long checkpointEpoch) {
-        return build(store, params, checkpoint, checkpointChainlength, checkpointSlot,
-                checkpointEpoch, null);
+        return buildCore(store, params, checkpoint, checkpointChainlength, checkpointSlot,
+                checkpointEpoch, null, null);
+    }
+
+    /** Era-aware build: floor/finality checks use the locally configured era. */
+    public static Result build(BlockStoreInterface store, NetworkParameters params,
+            Sha256Hash checkpoint, long checkpointChainlength, long checkpointSlot,
+            long checkpointEpoch, long expectedEraId) {
+        if (expectedEraId < 0L) {
+            throw new IllegalArgumentException("expectedEraId must be >= 0");
+        }
+        return buildCore(store, params, checkpoint, checkpointChainlength, checkpointSlot,
+                checkpointEpoch, null, Long.valueOf(expectedEraId));
     }
 
     /**
@@ -105,6 +116,29 @@ public final class LookbackStateBuilder {
     public static Result build(BlockStoreInterface store, NetworkParameters params,
             Sha256Hash checkpoint, long checkpointChainlength, long checkpointSlot,
             long checkpointEpoch, net.bigtai.state.SnapshotSelector.Witness witness) {
+        return buildCore(store, params, checkpoint, checkpointChainlength, checkpointSlot,
+                checkpointEpoch, witness, null);
+    }
+
+    /**
+     * Era-aware build with the reward-ancestry witness proving a missed-slot
+     * logical checkpoint epoch boundary.
+     */
+    public static Result build(BlockStoreInterface store, NetworkParameters params,
+            Sha256Hash checkpoint, long checkpointChainlength, long checkpointSlot,
+            long checkpointEpoch, net.bigtai.state.SnapshotSelector.Witness witness,
+            long expectedEraId) {
+        if (expectedEraId < 0L) {
+            throw new IllegalArgumentException("expectedEraId must be >= 0");
+        }
+        return buildCore(store, params, checkpoint, checkpointChainlength, checkpointSlot,
+                checkpointEpoch, witness, Long.valueOf(expectedEraId));
+    }
+
+    private static Result buildCore(BlockStoreInterface store, NetworkParameters params,
+            Sha256Hash checkpoint, long checkpointChainlength, long checkpointSlot,
+            long checkpointEpoch, net.bigtai.state.SnapshotSelector.Witness witness,
+            Long expectedEraId) {
         if (store == null || checkpoint == null) {
             throw new MalformedEncodingException("lookback build requires store and checkpoint");
         }
@@ -131,7 +165,8 @@ public final class LookbackStateBuilder {
         long anchorChainlength = SnapshotConstants.expectedHeaderAnchorChainlength(
                 checkpointChainlength, slotsPerEpoch);
         byte[] headerChainDigest = resolveHeaderChainDigest(store, checkpoint,
-                checkpointChainlength, anchorChainlength, diagnostics, slotsPerEpoch);
+                checkpointChainlength, anchorChainlength, diagnostics, slotsPerEpoch,
+                expectedEraId);
         HdrchainEntry hdrchain = new HdrchainEntry(anchorChainlength, headerChainDigest);
 
         // Chain-derived finality and justification on ancestry(C). Neither
@@ -164,8 +199,11 @@ public final class LookbackStateBuilder {
 
         CasperService.AncestryFinality finality;
         try {
-            finality = CasperService.finalityOnAncestry(checkpoint, checkpointChainlength,
-                    store, slotsPerEpoch, checkpointEpoch);
+            finality = expectedEraId == null
+                    ? CasperService.finalityOnAncestry(checkpoint, checkpointChainlength,
+                            store, slotsPerEpoch, checkpointEpoch)
+                    : CasperService.finalityOnAncestry(checkpoint, checkpointChainlength,
+                            store, slotsPerEpoch, checkpointEpoch, expectedEraId);
         } catch (TransientCheckException e) {
             throw e;
         } catch (Exception e) {
@@ -190,7 +228,7 @@ public final class LookbackStateBuilder {
         // If a verified floor terminator exists at C, it must agree with the
         // chain-derived finality (R17/A.10).
         verifyFloorTerminatorFinality(store, checkpoint, checkpointChainlength, finality,
-                slotsPerEpoch);
+                slotsPerEpoch, expectedEraId);
 
         BoundaryCache boundaries = new BoundaryCache(store, checkpoint, checkpointChainlength,
                 checkpointEpoch, slotsPerEpoch, witness);
@@ -302,7 +340,7 @@ public final class LookbackStateBuilder {
 
     private static byte[] resolveHeaderChainDigest(BlockStoreInterface store,
             Sha256Hash checkpoint, long checkpointChainlength, long anchorChainlength,
-            List<String> diagnostics, long slotsPerEpoch) {
+            List<String> diagnostics, long slotsPerEpoch, Long expectedEraId) {
         if (anchorChainlength < 0) {
             diagnostics.add("hdrchain: empty anchor chainlength");
             return LookbackCodec.emptyHeaderChainDigest();
@@ -310,7 +348,8 @@ public final class LookbackStateBuilder {
         HeaderChainAnchor durable = loadDurableAnchor(store, anchorChainlength);
         if (durable != null) {
             validateAnchor(durable, checkpoint, checkpointChainlength, anchorChainlength);
-            verifyFloorTerminatorPresent(store, checkpoint, checkpointChainlength, slotsPerEpoch);
+            verifyFloorTerminatorPresent(store, checkpoint, checkpointChainlength, slotsPerEpoch,
+                    expectedEraId);
             diagnostics.add("hdrchain: durable anchor at chainlength " + anchorChainlength);
             return durable.headerChainDigest.clone();
         }
@@ -360,10 +399,12 @@ public final class LookbackStateBuilder {
     }
 
     private static void verifyFloorTerminatorPresent(BlockStoreInterface store,
-            Sha256Hash checkpoint, long checkpointChainlength, long slotsPerEpoch) {
+            Sha256Hash checkpoint, long checkpointChainlength, long slotsPerEpoch,
+            Long expectedEraId) {
         try {
             AncestryCheckpointIndex.FloorTerminator floor =
-                    AncestryCheckpointIndex.loadFloor(store, checkpoint, slotsPerEpoch);
+                    AncestryCheckpointIndex.loadFloor(store, checkpoint, slotsPerEpoch,
+                            expectedEraId);
             if (floor != null && floor.chainlength() != checkpointChainlength) {
                 throw new TransientCheckException("floor terminator chainlength "
                         + floor.chainlength() + " != checkpoint chainlength "
@@ -379,10 +420,11 @@ public final class LookbackStateBuilder {
 
     private static void verifyFloorTerminatorFinality(BlockStoreInterface store,
             Sha256Hash checkpoint, long checkpointChainlength,
-            CasperService.AncestryFinality finality, long slotsPerEpoch) {
+            CasperService.AncestryFinality finality, long slotsPerEpoch, Long expectedEraId) {
         try {
             AncestryCheckpointIndex.FloorTerminator floor =
-                    AncestryCheckpointIndex.loadFloor(store, checkpoint, slotsPerEpoch);
+                    AncestryCheckpointIndex.loadFloor(store, checkpoint, slotsPerEpoch,
+                            expectedEraId);
             if (floor == null) {
                 return;
             }

@@ -196,6 +196,31 @@ class HistoryWindowPruneUnitTest {
     }
 
     @Test
+    void eraNFlooredCoverageRequiresConfiguredEraAndUnknownEraDefers() throws Exception {
+        FakeStore fake = new FakeStore(params);
+        Sha256Hash old = hash(55);
+        fake.addBlock(old, cutoff - 1);
+        fake.save("brfact", "b_" + old, new byte[] { 1 });
+        fake.saveVerifiedFloor(params, checkpoint, checkpointCl, 7L);
+
+        // No locally established era: the era-7 floor is not trusted, so the
+        // cleanup defers instead of throwing or deleting.
+        HistoryWindowPruner.Result unknown = HistoryWindowPruner.pruneFinalizedWindow(
+                fake.proxy(), checkpoint, checkpointCl, slots);
+        assertTrue(unknown.deferred(), unknown.reason());
+        assertEquals(0, unknown.branchFactsPruned());
+        assertNotNull(fake.pos("brfact", "b_" + old));
+
+        // The explicit configured era accepts the verified terminator.
+        HistoryWindowPruner.Result ok = HistoryWindowPruner.pruneFinalizedWindow(
+                fake.proxy(), checkpoint, checkpointCl, slots, 7L);
+        assertFalse(ok.deferred(), ok.reason());
+        assertEquals(1, ok.branchFactsPruned());
+        assertNull(fake.pos("brfact", "b_" + old));
+        assertNull(fake.block(old));
+    }
+
+    @Test
     void parseBrfactKeyRulesMatchCollectorPrefixes() {
         Sha256Hash h = hash(60);
         assertEquals(h, HistoryWindowPruner.parseBrfactBlockHash("b_" + hex(h)));
@@ -364,9 +389,15 @@ class HistoryWindowPruneUnitTest {
 
         void saveVerifiedFloor(NetworkParameters params, Sha256Hash checkpoint, long cl)
                 throws Exception {
+            saveVerifiedFloor(params, checkpoint, cl, 0L);
+        }
+
+        void saveVerifiedFloor(NetworkParameters params, Sha256Hash checkpoint, long cl,
+                long eraId) throws Exception {
             long slots = params.getSlotsPerEpoch();
-            VerifiedFloorFixture fixture = VerifiedFloorFixture.local(params, checkpoint, cl,
-                    cl / slots, cl * slots).seed();
+            VerifiedFloorFixture fixture = new VerifiedFloorFixture(params, cl, cl / slots,
+                    cl * slots, eraId, checkpoint,
+                    net.bigtai.state.SnapshotRecords.SnapshotFloor.FLOOR_SOURCE_LOCAL).seed();
             for (Map.Entry<String, byte[]> e : fixture.pos.entrySet()) {
                 int slash = e.getKey().indexOf('/');
                 save(e.getKey().substring(0, slash), e.getKey().substring(slash + 1),

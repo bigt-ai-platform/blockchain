@@ -253,10 +253,12 @@ public final class AncestryFold {
     private final boolean complete;
     private final NetworkParameters params;
     private final Sha256Hash anchorHash;
+    private final Long expectedEraId;
 
     private AncestryFold(List<Beacon> beacons, Map<Sha256Hash, Long> confirmed,
             Map<Sha256Hash, Sha256Hash> confirmingBeacons, List<BranchFacts.LifecycleFact> factEvents,
-            boolean complete, NetworkParameters params, Sha256Hash anchorHash) {
+            boolean complete, NetworkParameters params, Sha256Hash anchorHash,
+            Long expectedEraId) {
         this.beacons = List.copyOf(beacons);
         this.confirmed = Map.copyOf(confirmed);
         this.confirmingBeacons = Map.copyOf(confirmingBeacons);
@@ -264,6 +266,7 @@ public final class AncestryFold {
         this.complete = complete;
         this.params = params;
         this.anchorHash = anchorHash;
+        this.expectedEraId = expectedEraId;
     }
 
     /**
@@ -306,6 +309,24 @@ public final class AncestryFold {
 
     public static AncestryFold walk(Sha256Hash anchor, long positionBound, BlockStoreInterface store,
             NetworkParameters params) throws BlockStoreException {
+        return walk(anchor, positionBound, store, params, (Long) null);
+    }
+
+    /**
+     * Era-aware walk: floor terminators are verified against the locally
+     * configured snapshot era. Without an established era a non-default-era
+     * floor is ignored and the deterministic ancestry walk runs.
+     */
+    public static AncestryFold walk(Sha256Hash anchor, long positionBound, BlockStoreInterface store,
+            NetworkParameters params, long expectedEraId) throws BlockStoreException {
+        if (expectedEraId < 0L) {
+            throw new IllegalArgumentException("expectedEraId must be >= 0");
+        }
+        return walk(anchor, positionBound, store, params, Long.valueOf(expectedEraId));
+    }
+
+    private static AncestryFold walk(Sha256Hash anchor, long positionBound, BlockStoreInterface store,
+            NetworkParameters params, Long expectedEraId) throws BlockStoreException {
         if (anchor == null) {
             throw new TransientCheckException("ancestry anchor is missing");
         }
@@ -313,7 +334,8 @@ public final class AncestryFold {
             throw new TransientCheckException("ancestry store is missing");
         }
         long slots = params != null ? params.getSlotsPerEpoch() : 0L;
-        AncestryFold fromFacts = walkFacts(anchor, positionBound, store, params, slots);
+        AncestryFold fromFacts = walkFacts(anchor, positionBound, store, params, slots,
+                expectedEraId);
         if (fromFacts != null) {
             return fromFacts;
         }
@@ -337,7 +359,7 @@ public final class AncestryFold {
                 }
             }
             AncestryFold checkpointPrefix = checkpointFold(store, cursor, positionBound, params, anchor,
-                    false);
+                    false, expectedEraId);
             if (checkpointPrefix != null) {
                 mergePrefix(confirmed, confirmingBeacons, beacons, null, checkpointPrefix);
                 complete = true;
@@ -410,7 +432,8 @@ public final class AncestryFold {
                     "ancestry confirmed set exceeds the read budget at " + anchor + ": " + confirmed.size());
         }
         beacons.sort(Comparator.comparingLong(Beacon::chainlength));
-        return new AncestryFold(beacons, confirmed, confirmingBeacons, null, true, params, anchor);
+        return new AncestryFold(beacons, confirmed, confirmingBeacons, null, true, params, anchor,
+                expectedEraId);
     }
 
     /**
@@ -422,7 +445,7 @@ public final class AncestryFold {
      *         the caller falls back to the block-body walk
      */
     private static AncestryFold walkFacts(Sha256Hash anchor, long positionBound,
-            BlockStoreInterface store, NetworkParameters params, long slots) {
+            BlockStoreInterface store, NetworkParameters params, long slots, Long expectedEraId) {
         BranchFacts.BeaconFact anchorFact = BranchFacts.read(anchor, store);
         if (anchorFact == null) {
             return null;
@@ -441,7 +464,7 @@ public final class AncestryFold {
                         "branch fact ancestry exceeds the segmented walk budget at " + anchor);
             }
             AncestryFold checkpointPrefix = checkpointFold(store, cursor, positionBound, params, anchor,
-                    true);
+                    true, expectedEraId);
             if (checkpointPrefix != null) {
                 prefix = checkpointPrefix;
                 complete = true;
@@ -546,31 +569,34 @@ public final class AncestryFold {
             }
         }
         beacons.sort(Comparator.comparingLong(Beacon::chainlength));
-        return new AncestryFold(beacons, confirmed, confirmingBeacons, events, true, params, anchor);
+        return new AncestryFold(beacons, confirmed, confirmingBeacons, events, true, params, anchor,
+                expectedEraId);
     }
 
     private static AncestryFold checkpointFold(BlockStoreInterface store, Sha256Hash cursor,
-            long positionBound, NetworkParameters params, Sha256Hash anchor, boolean includeFactEvents) {
+            long positionBound, NetworkParameters params, Sha256Hash anchor, boolean includeFactEvents,
+            Long expectedEraId) {
         if (cursor == null || store == null) {
             return null;
         }
         AncestryCheckpointIndex.Fold checkpoint = AncestryCheckpointIndex.load(store, cursor);
         if (checkpoint != null) {
-            return fromCheckpoint(checkpoint, positionBound, params, anchor, includeFactEvents);
+            return fromCheckpoint(checkpoint, positionBound, params, anchor, includeFactEvents,
+                    expectedEraId);
         }
         long slots = params != null ? params.getSlotsPerEpoch() : 0L;
         if (slots <= 0) {
             // The canonical floor terminator window bounds and B| epoch
             // derivation need the chain slotsPerEpoch: fail closed rather than
             // loading a terminator that cannot be validated.
-            if (AncestryCheckpointIndex.loadFloor(store, cursor) == null) {
+            if (AncestryCheckpointIndex.loadFloor(store, cursor, 0L, expectedEraId) == null) {
                 return null;
             }
             throw new TransientCheckException(
                     "snapshot floor terminator requires slotsPerEpoch at " + cursor);
         }
         AncestryCheckpointIndex.FloorTerminator floor =
-                AncestryCheckpointIndex.loadFloor(store, cursor, slots);
+                AncestryCheckpointIndex.loadFloor(store, cursor, slots, expectedEraId);
         if (floor == null) {
             return null;
         }
@@ -582,7 +608,7 @@ public final class AncestryFold {
             throw new PrunedAncestryException("position " + positionBound
                     + " is below the snapshot floor window at " + cursor);
         }
-        return fromFloor(floor, positionBound, params, anchor, includeFactEvents);
+        return fromFloor(floor, positionBound, params, anchor, includeFactEvents, expectedEraId);
     }
 
     /**
@@ -593,7 +619,7 @@ public final class AncestryFold {
      */
     static AncestryFold fromFloor(AncestryCheckpointIndex.FloorTerminator floor,
             long positionBound, NetworkParameters params, Sha256Hash anchor,
-            boolean includeFactEvents) {
+            boolean includeFactEvents, Long expectedEraId) {
         List<Beacon> beacons = new ArrayList<>();
         Map<Sha256Hash, Long> confirmed = new HashMap<>();
         Map<Sha256Hash, Sha256Hash> confirmingBeacons = new HashMap<>();
@@ -627,7 +653,8 @@ public final class AncestryFold {
             }
         }
         beacons.sort(Comparator.comparingLong(Beacon::chainlength));
-        return new AncestryFold(beacons, confirmed, confirmingBeacons, events, true, params, anchor);
+        return new AncestryFold(beacons, confirmed, confirmingBeacons, events, true, params, anchor,
+                expectedEraId);
     }
 
     private static void mergePrefix(Map<Sha256Hash, Long> confirmed,
@@ -699,7 +726,8 @@ public final class AncestryFold {
      * at the caller's position bound exactly as the live walk would.
      */
     static AncestryFold fromCheckpoint(AncestryCheckpointIndex.Fold checkpoint, long positionBound,
-            NetworkParameters params, Sha256Hash anchor, boolean includeFactEvents) {
+            NetworkParameters params, Sha256Hash anchor, boolean includeFactEvents,
+            Long expectedEraId) {
         List<Beacon> beacons = new ArrayList<>();
         Map<Sha256Hash, Long> confirmed = new HashMap<>();
         Map<Sha256Hash, Sha256Hash> confirmingBeacons = new HashMap<>();
@@ -733,7 +761,8 @@ public final class AncestryFold {
             }
         }
         beacons.sort(Comparator.comparingLong(Beacon::chainlength));
-        return new AncestryFold(beacons, confirmed, confirmingBeacons, events, true, params, anchor);
+        return new AncestryFold(beacons, confirmed, confirmingBeacons, events, true, params, anchor,
+                expectedEraId);
     }
 
     /** Reward beacons on this ancestry, ascending by chainlength. */
@@ -1098,7 +1127,7 @@ public final class AncestryFold {
                             }
                             releasedBeforeRestake = releaseFinalizedBefore(
                                     confirmingBeacons.get(candidate.startBlock),
-                                    accepted.releaseEpoch, slots, store, activeView);
+                                    accepted.releaseEpoch, slots, store, activeView, expectedEraId);
                         }
                         if (releasedBeforeRestake) {
                             accepted = candidate;
@@ -1232,6 +1261,12 @@ public final class AncestryFold {
 
     static boolean releaseFinalizedBefore(Sha256Hash confirmingBeacon, long releaseEpoch, long slots,
             BlockStoreInterface store, List<BranchGeneration> generations) {
+        return releaseFinalizedBefore(confirmingBeacon, releaseEpoch, slots, store, generations,
+                null);
+    }
+
+    static boolean releaseFinalizedBefore(Sha256Hash confirmingBeacon, long releaseEpoch, long slots,
+            BlockStoreInterface store, List<BranchGeneration> generations, Long expectedEraId) {
         if (releaseEpoch < 0 || slots <= 0) {
             return false;
         }
@@ -1274,8 +1309,12 @@ public final class AncestryFold {
         }
         try {
             BlockStoreInterface activeView = branchDerivedActiveStore(store, generations, slots);
-            CasperService.AncestryFinality finality = CasperService.finalityOnAncestry(
-                    confirmingBeacon, anchorCl, activeView, slots, anchorEpoch);
+            CasperService.AncestryFinality finality = expectedEraId == null
+                    ? CasperService.finalityOnAncestry(
+                            confirmingBeacon, anchorCl, activeView, slots, anchorEpoch)
+                    : CasperService.finalityOnAncestry(
+                            confirmingBeacon, anchorCl, activeView, slots, anchorEpoch,
+                            expectedEraId);
             if (finality == null || !finality.complete) {
                 throw new TransientCheckException(
                         "re-stake release finality ancestry is incomplete at " + confirmingBeacon);

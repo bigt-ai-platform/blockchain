@@ -168,6 +168,7 @@ final class SnapshotCanonicalPosRules {
     private final Function<Sha256Hash, Long> headerChainlength;
     private final Long floorCheckpointChainlength;
     private final FloorBaselineStakeResolver floorStakeResolver;
+    private final long expectedEraId;
 
     private boolean foldResolved;
     private AncestryFold foldC;
@@ -216,6 +217,14 @@ final class SnapshotCanonicalPosRules {
             SnapshotStateCollector.CheckpointContext cp, Function<Sha256Hash, String> headerType,
             Function<Sha256Hash, Long> headerChainlength, Long floorCheckpointChainlength,
             FloorBaselineStakeResolver floorStakeResolver) {
+        this(store, params, cp, headerType, headerChainlength, floorCheckpointChainlength,
+                floorStakeResolver, 0L);
+    }
+
+    SnapshotCanonicalPosRules(BlockStoreInterface store, NetworkParameters params,
+            SnapshotStateCollector.CheckpointContext cp, Function<Sha256Hash, String> headerType,
+            Function<Sha256Hash, Long> headerChainlength, Long floorCheckpointChainlength,
+            FloorBaselineStakeResolver floorStakeResolver, long expectedEraId) {
         this.store = store;
         this.params = params;
         this.checkpoint = cp.checkpoint();
@@ -225,6 +234,7 @@ final class SnapshotCanonicalPosRules {
         this.headerChainlength = headerChainlength == null ? h -> null : headerChainlength;
         this.floorCheckpointChainlength = floorCheckpointChainlength;
         this.floorStakeResolver = floorStakeResolver;
+        this.expectedEraId = expectedEraId;
     }
 
     // ------------------------------------------------------------------
@@ -235,7 +245,7 @@ final class SnapshotCanonicalPosRules {
         if (!foldResolved) {
             foldResolved = true;
             try {
-                foldC = AncestryFold.walk(checkpoint, chainlength, store, params);
+                foldC = AncestryFold.walk(checkpoint, chainlength, store, params, expectedEraId);
             } catch (TransientCheckException e) {
                 foldDeferReason = "ancestry-unavailable:" + e.getMessage();
             } catch (BlockStoreException e) {
@@ -673,7 +683,7 @@ final class SnapshotCanonicalPosRules {
             }
             AncestryFold branchFold;
             try {
-                branchFold = AncestryFold.walk(beacon, beaconCl, store, params);
+                branchFold = AncestryFold.walk(beacon, beaconCl, store, params, expectedEraId);
             } catch (TransientCheckException e) {
                 return Result.deferred(service + "-branch-fold:" + e.getMessage());
             } catch (BlockStoreException e) {
@@ -2074,7 +2084,7 @@ final class SnapshotCanonicalPosRules {
         AncestryFold fold;
         AncestryFold.Derived derived;
         try {
-            fold = AncestryFold.walk(boundaryHash, boundaryPos, store, params);
+            fold = AncestryFold.walk(boundaryHash, boundaryPos, store, params, expectedEraId);
             derived = fold.derive(store);
         } catch (TransientCheckException e) {
             return null;

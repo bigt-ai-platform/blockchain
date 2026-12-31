@@ -259,11 +259,12 @@ public final class SnapshotStateCollector {
         ctx.tables.put("blocks", blocksSnapshot);
         HeaderIndex headers = HeaderIndex.from(ctx, blocksSnapshot);
         ctx.headers = headers;
-        ctx.ancestry = AncestryIndex.build(store, params, cp, windowStart, headers, floor);
+        ctx.ancestry = AncestryIndex.build(store, params, cp, windowStart, headers, floor,
+                expectedEraId);
         Long floorChainlength = floor == null ? null : floor.floor.checkpointChainlength;
         ctx.posRules = new SnapshotCanonicalPosRules(store, params, cp,
                 headers::type, headers::chainlength, floorChainlength,
-                ctx::resolveFloorBaselineStake);
+                ctx::resolveFloorBaselineStake, expectedEraId);
 
         // Establish the module buckets for selected modules with Include entries.
         for (CoverageEntry e : INCLUDE_TABLE_ENTRIES.values()) {
@@ -4029,14 +4030,15 @@ public final class SnapshotStateCollector {
         }
 
         static AncestryIndex build(BlockStoreInterface store, NetworkParameters params,
-                CheckpointContext cp, long windowStart, HeaderIndex headers, FloorView floor) {
+                CheckpointContext cp, long windowStart, HeaderIndex headers, FloorView floor,
+                long expectedEraId) {
             Map<String, Long> map = new HashMap<>();
             boolean complete = false;
             boolean bodiesIncomplete = false;
             long walkedMin = 0;
             try {
                 AncestryFold fold = AncestryFold.walk(cp.checkpoint(), cp.chainlength(), store,
-                        params);
+                        params, expectedEraId);
                 for (AncestryFold.Beacon b : fold.beacons()) {
                     if (b.chainlength() <= cp.chainlength()) {
                         map.merge(hashHex(b.hash()), b.chainlength(), Math::min);

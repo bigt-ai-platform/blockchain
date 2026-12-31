@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.nio.charset.StandardCharsets;
 import java.util.List;
@@ -81,7 +82,13 @@ class AncestryCheckpointIndexFloorTest {
     private static VerifiedFloorFixture fixture(Sha256Hash checkpoint, long epoch,
             List<FloorTerminator.BeaconRow> beacons, List<FloorTerminator.ConfirmedRow> confirmed)
             throws Exception {
-        return new VerifiedFloorFixture(params(), CL, epoch, CL * SLOTS, 0L, checkpoint,
+        return fixture(checkpoint, epoch, beacons, confirmed, 0L);
+    }
+
+    private static VerifiedFloorFixture fixture(Sha256Hash checkpoint, long epoch,
+            List<FloorTerminator.BeaconRow> beacons, List<FloorTerminator.ConfirmedRow> confirmed,
+            long eraId) throws Exception {
+        return new VerifiedFloorFixture(params(), CL, epoch, CL * SLOTS, eraId, checkpoint,
                 SnapshotRecords.SnapshotFloor.FLOOR_SOURCE_LOCAL, beacons, confirmed,
                 List.of()).seed();
     }
@@ -224,6 +231,60 @@ class AncestryCheckpointIndexFloorTest {
                 List.of(new FloorTerminator.BeaconRow(c.getBytes(), CL, EPOCH, true)),
                 List.of());
         assertEquals(1, AncestryCheckpointIndex.loadFloor(f.store(), c, SLOTS).beacons().size());
+    }
+
+    // ------------------------------------------------------------------
+    // U6 follow-up: the terminator loader threads the locally configured era
+    // ------------------------------------------------------------------
+
+    @Test
+    void eraNVerifiedFloorTerminatorAcceptedWithConfiguredEra() throws Exception {
+        Sha256Hash c = hash(60);
+        VerifiedFloorFixture f = fixture(c, EPOCH,
+                List.of(new FloorTerminator.BeaconRow(c.getBytes(), CL, EPOCH, true)),
+                List.of(), 7L);
+
+        assertEquals(CL, AncestryCheckpointIndex.loadFloor(f.store(), c, SLOTS, 7L)
+                .chainlength());
+        CasperService.AncestryFinality fin = CasperService.finalityOnAncestry(c, CL, f.store(),
+                SLOTS, EPOCH, 7L);
+        assertTrue(fin.complete, "configured-era finality read must use the shortcut");
+        assertEquals(EPOCH - 1L, fin.highestFinalizedEpoch);
+        AncestryFold fold = AncestryFold.walk(c, -1L, f.store(), params(), 7L);
+        assertTrue(fold.isComplete(), "configured-era fold must use the floor terminator");
+        assertEquals(1, fold.beacons().size());
+    }
+
+    @Test
+    void eraMismatchRefusedWithoutPoisoningDeterministicWalk() throws Exception {
+        Sha256Hash c = hash(61);
+        VerifiedFloorFixture f = fixture(c, EPOCH,
+                List.of(new FloorTerminator.BeaconRow(c.getBytes(), CL, EPOCH, true)),
+                List.of(), 7L);
+
+        assertThrows(TransientCheckException.class,
+                () -> AncestryCheckpointIndex.loadFloor(f.store(), c, SLOTS, 0L),
+                "an explicitly mismatched configured era must fail closed");
+        assertThrows(TransientCheckException.class,
+                () -> AncestryCheckpointIndex.loadFloor(f.store(), c, SLOTS, 6L));
+
+        // No locally established era: the non-default-era shortcut is not used
+        // and the deterministic walk remains the fallback without throwing.
+        assertNull(AncestryCheckpointIndex.loadFloor(f.store(), c, SLOTS));
+        CasperService.AncestryFinality fin = CasperService.finalityOnAncestry(c, CL, f.store(),
+                SLOTS, EPOCH);
+        assertEquals(false, fin.complete);
+        assertEquals(-1L, fin.highestFinalizedEpoch);
+
+        // Era-0 behaviour is unchanged for both the legacy and explicit loaders.
+        Sha256Hash e0 = hash(62);
+        VerifiedFloorFixture zero = fixture(e0, EPOCH,
+                List.of(new FloorTerminator.BeaconRow(e0.getBytes(), CL, EPOCH, true)),
+                List.of(), 0L);
+        assertEquals(CL, AncestryCheckpointIndex.loadFloor(zero.store(), e0, SLOTS, 0L)
+                .chainlength());
+        assertEquals(CL, AncestryCheckpointIndex.loadFloor(zero.store(), e0, SLOTS)
+                .chainlength());
     }
 
     // ------------------------------------------------------------------

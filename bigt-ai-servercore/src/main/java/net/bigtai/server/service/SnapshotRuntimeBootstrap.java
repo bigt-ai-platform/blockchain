@@ -469,18 +469,21 @@ public class SnapshotRuntimeBootstrap {
      */
     private synchronized boolean rebuildServingFromFloor(BlockStoreInterface coreStore,
             SnapshotFloor floor) {
+        SnapshotRuntimeService service = runtimeService;
+        SnapshotServingSourceRebuilder rebuilder = sourceRebuilder;
         if (floor == null) {
+            clearServingOnRefusal(service);
             return false;
         }
         if ((floor.flags & SnapshotFloor.FLAG_VERIFIED) == 0) {
             log.debug("snapshot runtime bootstrap: persisted floor is not verified; not serving");
+            clearServingOnRefusal(service);
             return false;
         }
-        SnapshotRuntimeService service = runtimeService;
-        SnapshotServingSourceRebuilder rebuilder = sourceRebuilder;
         if (service == null || rebuilder == null) {
             log.debug("snapshot runtime bootstrap: serving source rebuild unavailable"
                     + " (service={}, rebuilder={})", service != null, rebuilder != null);
+            clearServingOnRefusal(service);
             return false;
         }
         // R21: the persisted floor is only trusted through the centralized
@@ -493,10 +496,12 @@ public class SnapshotRuntimeBootstrap {
         } catch (RuntimeException e) {
             log.warn("snapshot runtime bootstrap: chain parameters are unreadable: {}",
                     e.toString());
+            clearServingOnRefusal(service);
             return false;
         }
         if (params == null || params.getSlotsPerEpoch() <= 0) {
             log.warn("snapshot runtime bootstrap: chain parameters unavailable; not serving");
+            clearServingOnRefusal(service);
             return false;
         }
         long eraId = settings != null ? settings.getEraId() : 0L;
@@ -511,10 +516,12 @@ public class SnapshotRuntimeBootstrap {
         } catch (RuntimeException e) {
             log.warn("snapshot runtime bootstrap: persisted floor baseline refused (serving"
                     + " stays cleared): {}", e.toString());
+            clearServingOnRefusal(service);
             return false;
         }
         if (baseline == null) {
             log.debug("snapshot runtime bootstrap: persisted floor baseline is missing");
+            clearServingOnRefusal(service);
             return false;
         }
         SnapshotFloor verifiedFloor = baseline.floor;
@@ -523,6 +530,7 @@ public class SnapshotRuntimeBootstrap {
             floorEncoding = verifiedFloor.encode();
         } catch (RuntimeException e) {
             log.warn("snapshot runtime bootstrap: persisted floor not encodable: {}", e.toString());
+            clearServingOnRefusal(service);
             return false;
         }
         SnapshotServingSource source = cachedServingSource;
@@ -533,9 +541,11 @@ public class SnapshotRuntimeBootstrap {
             } catch (Exception e) {
                 log.warn("snapshot runtime bootstrap: serving source rebuild failed (serving"
                         + " stays cleared): {}", e.toString());
+                clearServingOnRefusal(service);
                 return false;
             }
             if (source == null) {
+                clearServingOnRefusal(service);
                 return false;
             }
             cachedFloorEncoding = floorEncoding;
@@ -546,12 +556,33 @@ public class SnapshotRuntimeBootstrap {
             if (!accepted) {
                 log.warn("snapshot runtime bootstrap: rebuilt serving source was refused by"
                         + " the runtime (serving stays cleared)");
+                clearServingOnRefusal(service);
             }
             return accepted;
         } catch (BlockStoreException | RuntimeException e) {
             log.warn("snapshot runtime bootstrap: serving source registration failed (serving"
                     + " stays cleared): {}", e.toString());
+            clearServingOnRefusal(service);
             return false;
+        }
+    }
+
+    /**
+     * A rebuild refusal must never leave a previously installed serving source
+     * or advertisement in place. Drops the cached rebuild artifacts and asks
+     * the runtime lifecycle to clear; no store write is performed.
+     */
+    private void clearServingOnRefusal(SnapshotRuntimeService service) {
+        cachedServingSource = null;
+        cachedFloorEncoding = null;
+        if (service == null) {
+            return;
+        }
+        try {
+            service.onFloorCleared();
+        } catch (Exception e) {
+            log.warn("snapshot runtime bootstrap: serving clear after refusal failed: {}",
+                    e.toString());
         }
     }
 
@@ -647,17 +678,20 @@ public class SnapshotRuntimeBootstrap {
         try {
             if (store == null) {
                 if (storeService == null) {
+                    clearServingOnRefusal(service);
                     return false;
                 }
                 store = storeService.getStore();
                 closeStore = true;
             }
             if (store == null) {
+                clearServingOnRefusal(service);
                 return false;
             }
             return rebuildServingFromFloor(store, new SnapfloorState(store).loadFloor());
         } catch (BlockStoreException | RuntimeException e) {
             log.warn("snapshot runtime persisted-floor serving rebuild failed: {}", e.toString());
+            clearServingOnRefusal(service);
             return false;
         } finally {
             if (closeStore && store != null) {

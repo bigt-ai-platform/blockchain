@@ -181,7 +181,7 @@ public final class SnapshotComputation {
         SnapshotStateCollector.CheckpointContext cp = collected.checkpoint();
 
         LookbackStateBuilder.Result lookback = LookbackStateBuilder.build(store, params, checkpoint,
-                cp.chainlength(), cp.slot(), cp.epoch(), witness);
+                cp.chainlength(), cp.slot(), cp.epoch(), witness, eraId);
         ValidatorModuleBuilder.Result validator = ValidatorModuleBuilder.build(store, params,
                 checkpoint, cp.chainlength(), cp.epoch(), witness);
 
@@ -208,12 +208,12 @@ public final class SnapshotComputation {
         }
 
         CasperService.AncestryFinality finality = CasperService.finalityOnAncestry(checkpoint,
-                cp.chainlength(), store, cp.slotsPerEpoch(), cp.epoch());
+                cp.chainlength(), store, cp.slotsPerEpoch(), cp.epoch(), eraId);
         if (!finality.complete || finality.highestFinalizedEpoch < 0) {
             throw new SnapshotDeferredException("finality is not a complete chain fact at "
                     + checkpoint);
         }
-        AncestryFold fold = AncestryFold.walk(checkpoint, -1L, store, params);
+        AncestryFold fold = AncestryFold.walk(checkpoint, -1L, store, params, eraId);
         if (!fold.isComplete()) {
             throw new SnapshotDeferredException("ancestry fold is incomplete at " + checkpoint);
         }
