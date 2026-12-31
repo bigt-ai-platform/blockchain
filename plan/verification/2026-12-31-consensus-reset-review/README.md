@@ -254,6 +254,83 @@ Logs: `verify6.log` (full reactor), `targeted.log`, `targeted2.log` and
 | `bigt-ai-servercore/src/test/java/net/bigtai/server/service/HistoryWindowPruneUnitTest.java` | `0e6f46757e8298f9fa313c7150c88d94c64cedfb3e8807507ecc3066ff526564` |
 | `bigt-ai-servercore/src/test/java/net/bigtai/server/service/SnapshotRuntimeBootstrapTest.java` | `e1bab229598e42b201a4bded9023705ef0ed58b67c84ee86a812c9b8688d8532` |
 
+## Follow-up review G1-G2 verification (commit `a849f6b63`)
+
+A second post-F1-F2 review identified G1 (the configured snapshot era was not
+threaded into the finality-anchor wrappers used by snapshot commitment and
+the collector's randao singleton) and G2 (both production
+`HistoryWindowPruner` callers used the no-era overload). Both were fixed in
+commit `a849f6b63` (`fix(snapshot): thread configured era into finality
+anchors and pruner callers`). Scope remains validation/refusal-only and
+chain-agnostic; no consensus rule, genesis rule, production script, image,
+chain reset or deployment was changed. Review record and plan disposition:
+`plan/consensus-review-2026-12-31.md`, plan §16.25.
+
+### Findings fixed
+
+- **G1:** `CasperService.finalizedAnchorOnAncestry` (Block and hash forms) and
+  `finalizedAnchorOnAncestryBelow` gained `long` and nullable `Long`
+  `expectedEraId` overloads with `loadFloor` semantics: an explicit mismatch
+  fails closed, `null` keeps the deterministic-walk fallback, and era-0
+  behavior is unchanged. `SnapshotCommitmentService.defaultAncestryProvider`
+  passes the configured era to the anchor read and the retained-slot lookup;
+  `SnapshotStateCollector.produceCanonicalSingletons` passes `ctx.eraId` for
+  the randao `fseed`/`fsep` singletons. `AncestryCheckpointIndex.loadFloorBaseline`
+  exposes the verified baseline, `VerifiedFloorBaseline` exposes the
+  authenticated lookback finality anchor, and the anchor wrappers use that
+  fact when the ancestry scan terminates at the verified floor, so a pruned
+  store with no pre-floor blocks or branch facts produces the anchor without
+  deferral.
+- **G2:** `BlockPruneService` and `BlockStoreService` now take an optional
+  `SnapshotRuntimeSettings` injection (era 0 when absent) and pass its
+  configured era into `HistoryWindowPruner.pruneFinalizedWindow`, so an era-N
+  verified floor terminator covers the brfact window. `BlockPruneService`'s
+  scheduled pass calls the shared `pruneFinalizedWindow` helper.
+
+### Tests added
+
+- `CasperServiceFinalizedAnchorEraTest` (4 tests):
+  `eraNVerifiedFloorProducesAnchorWithoutPreFloorBodies` (era-7 anchor and
+  strict-below wrapper from the authenticated floor finality fact with no
+  blocks/branch facts), `eraZeroFloorAnchorBehaviorIsUnchanged`,
+  `defaultCommitmentSelectorUsesEraNFloorAnchor` (era-7 acceptance plus
+  era-0 fail-closed), `explicitEraMismatchFailsClosed`.
+- `SnapshotStateCollectorTest`:
+  `eraNVerifiedFloorProducesRandaoFinalitySingletonWithoutDeferral` (era-7
+  floor produces `fseed`/`fsep` leaves without deferral; an era-0 collector
+  fails closed).
+- `HistoryWindowPrunerProductionEraTest` (2 tests): both production callers
+  delete a pre-window brfact row under an era-7 floor, and neither deletes
+  under era-0 settings or absent settings.
+
+### Commands and results
+
+| Command | Tree | Exit | Result |
+|---|---|---|---|
+| `mvn -B -pl bigt-ai-servercore -am -Dtest='CasperServiceFinalizedAnchorEraTest,HistoryWindowPrunerProductionEraTest,SnapshotFloorVerifierTest,LookbackCodecTest,SnapshotImportCoordinatorTest,VerifiedFloorBaselineTest,SnapshotFloorAssemblerTest,SnapshotServingSourceRebuilderTest,SnapshotRuntimeCoordinatorTest,SnapshotRuntimeBootstrapTest,SnapshotCommitmentServiceTest,SnapshotRootCacheTest,LocalFloorServiceTest,LocalFloorAdvanceHookTest,AncestryCheckpointIndexFloorTest,SnapshotComputationTest,LookbackStateBuilderTest,HistoryWindowPruneUnitTest,SnapshotStateCollectorTest,SnapshotStateCollectorCanonicalTest,AncestryFoldTest,FloorTerminatorReadTest' -Dsurefire.failIfNoSpecifiedTests=false test` | `a849f6b63` tree | 0 | `BUILD SUCCESS`: 258 tests, 0 failures, 0 errors, 0 skipped (core 31, servercore 227) |
+| `mvn -q -DskipTests package` | `a849f6b63` tree | 0 | package succeeded |
+| `mvn -B verify` | `a849f6b63` tree | 0 | `BUILD SUCCESS` (36:21): core 681 (8 skipped); servercore 1889 unit + 16 IT; bridge 294; layer0-server 292 unit (10 skipped) + 98 IT (1 skipped); l1-order-server 274 unit (8 skipped) + 3 IT; l1-payment-server 8; l1-social-server 66; 0 failures, 0 errors |
+| `helper/check-layer-deps.sh` | `a849f6b63` tree | 0 | `layer-dependency guard: OK` |
+| `git diff --check` | `a849f6b63` tree | 0 | no whitespace errors |
+
+Logs: `targeted.log`, `package.log` and `verify.log` under the local scratch
+path.
+
+### Artifact SHA-256 hashes (commit `a849f6b63`)
+
+| File | SHA-256 |
+|---|---|
+| `bigt-ai-servercore/src/main/java/net/bigtai/server/service/AncestryCheckpointIndex.java` | `16414587135c07eaaa357351fb4cd1688802716ca523556e3fcabbb8b4b3c092` |
+| `bigt-ai-servercore/src/main/java/net/bigtai/server/service/CasperService.java` | `c72175aa33e4bde27cf9d8284ea1a6684081ca610da45ab0f8365d3d67613876` |
+| `bigt-ai-servercore/src/main/java/net/bigtai/server/service/SnapshotCommitmentService.java` | `13b6f254fd6ec57d86ba5b56ed3adbedd8be2726c01f24d64a0a3f9e4fbef15e` |
+| `bigt-ai-servercore/src/main/java/net/bigtai/server/service/schedule/BlockPruneService.java` | `e524f072fb87d4cf3bd7ed87e48410b9b11b1abe900a206bd24cb01c384c8a2b` |
+| `bigt-ai-servercore/src/main/java/net/bigtai/store/BlockStoreService.java` | `749ea432c984fb6899cfb71d7234dd37f556c076b058b18c8fd0fa3031b9cf55` |
+| `bigt-ai-servercore/src/main/java/net/bigtai/store/SnapshotStateCollector.java` | `ca348df96860cf51c07417f03158fda8ce9df92be13fcc3352efc91b3e1b950c` |
+| `bigt-ai-servercore/src/main/java/net/bigtai/store/VerifiedFloorBaseline.java` | `47677a60ff8f0aa8a58678dfd3da99ac2a05ed2e179cbd76b7290152da99dacd` |
+| `bigt-ai-servercore/src/test/java/net/bigtai/server/service/CasperServiceFinalizedAnchorEraTest.java` | `19aa631542836e79116ba10a82d479828a94d08eba8d98fd16b884674d806dab` |
+| `bigt-ai-servercore/src/test/java/net/bigtai/server/service/HistoryWindowPrunerProductionEraTest.java` | `7e5a3fb550a857f56671468ebdfec6dcce6e0c3c7049c38a25c9212f5955d0b2` |
+| `bigt-ai-servercore/src/test/java/net/bigtai/store/SnapshotStateCollectorTest.java` | `c1ff8aab4e5d5ab7307ec4ee283d982bdbb47169f5eefef093c883952e3910b0` |
+
 ## Deliberate deferrals / gaps
 
 - Earlier R1-R5, S1-S5 and T1-T6 tracked deferrals remain as recorded in plan

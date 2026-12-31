@@ -2831,6 +2831,28 @@ never a transient throw into finality reads). A serving rebuild refusal
 always clears the installed serving source/advertisement and cached rebuild
 artifacts with no writes.
 
+### 16.25 Consensus-reset follow-up review findings G1-G2 (2026-12-31)
+
+Follow-up findings from the post-F1-F2 review of the consensus-reset tree are
+dispositioned here. Evidence and artifact hashes are in
+`plan/verification/2026-12-31-consensus-reset-review/README.md`; review record
+is `plan/consensus-review-2026-12-31.md`. Implementation commit: `a849f6b63`
+(`fix(snapshot): thread configured era into finality anchors and pruner
+callers`). This pass changes no consensus rule, genesis rule, production
+script, image or chain reset.
+
+| Finding | Status | Plan location | Resolution / artifact |
+|---|---|---|---|
+| G1: Finality-anchor wrappers (`CasperService.finalizedAnchorOnAncestry` Block/hash forms and `finalizedAnchorOnAncestryBelow`) lacked the configured-era overload, and the commitment default provider / collector randao singleton did not pass it, so era-N floors were ignored on pruned stores | resolved (implementation) | R17, R20, R24, A.7, §16.24 | Added `long` and nullable `Long` `expectedEraId` overloads with `loadFloor` semantics (explicit mismatch fails closed; `null` keeps the deterministic-walk fallback). `SnapshotCommitmentService.defaultAncestryProvider` passes the configured era to both the anchor read and `retainedSlotOrNull`; `SnapshotStateCollector.produceCanonicalSingletons` passes `ctx.eraId`. `AncestryCheckpointIndex.loadFloorBaseline` exposes the verified baseline, `VerifiedFloorBaseline` exposes the authenticated lookback finality anchor, and pruned-store anchors resolve from that evidence without pre-floor block/branchfact reads; era 0 is unchanged. Tests: `CasperServiceFinalizedAnchorEraTest`, `SnapshotStateCollectorTest#eraNVerifiedFloorProducesRandaoFinalitySingletonWithoutDeferral` |
+| G2: Production `HistoryWindowPruner` callers (`BlockPruneService`, `BlockStoreService`) used the no-era overload, so an era-N verified floor terminator could not cover the brfact window | resolved (implementation) | R20, R15, §16.24 | Both callers accept an optional `SnapshotRuntimeSettings` injection (era 0 when absent) and pass its configured era into `HistoryWindowPruner.pruneFinalizedWindow`; `BlockPruneService.pruneFinalizedWindow` is the helper used by the scheduled pass. Test: `HistoryWindowPrunerProductionEraTest` (era-7 deletion through both production callers, era-0 and absent-settings deferral with no deletion) |
+
+Cross-cutting rule addition after G1-G2: a finalized anchor read on a pruned
+store uses the authenticated `lookback:finality` fact of the current verified
+floor for the floor's highest finalized epoch rather than reading pre-floor
+blocks or branch facts, and every production window-pruner caller passes the
+locally configured snapshot era. An explicit era mismatch still fails closed;
+no established era never trusts a non-default-era floor.
+
 ## Appendix A. Complete state coverage manifest
 
 Generated from every `CREATE TABLE`/`ALTER TABLE ADD COLUMN` in the store
