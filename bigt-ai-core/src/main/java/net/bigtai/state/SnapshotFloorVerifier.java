@@ -79,10 +79,12 @@ public final class SnapshotFloorVerifier {
     }
 
     /**
-     * Authenticated A.9 {@code lookback} module entries that bind a floor to
+     * <p>Authenticated A.9 {@code lookback} module entries that bind a floor to
      * the module image it commits to: the {@code lookback:finality}
-     * singleton, the {@code lookback:floorterm} windowed terminator rows and
-     * the {@code lookback:ckpt} entry for the floor's own checkpoint epoch.
+     * singleton, the {@code lookback:hdrchain} singleton, the
+     * {@code lookback:floorterm} windowed terminator rows and the
+     * {@code lookback:ckpt}/{@code lookback:just} entries for the floor's own
+     * checkpoint epoch and the highest finalized epoch.</p>
      *
      * <p>The membership images are leaf-only ({@code keyMaterial} +
      * {@code valueHash}), so the caller must supply the decoded entries; the
@@ -95,7 +97,24 @@ public final class SnapshotFloorVerifier {
             LookbackCodec.CkptEntry checkpointEpoch,
             LookbackCodec.JustEntry checkpointJustification,
             LookbackCodec.CkptEntry highestFinalizedCheckpoint,
-            LookbackCodec.JustEntry highestFinalizedJustification) {
+            LookbackCodec.JustEntry highestFinalizedJustification,
+            LookbackCodec.HdrchainEntry hdrchain) {
+
+        /**
+         * Compatibility view without the {@code lookback:hdrchain} entry. Such
+         * a bundle cannot pass live verification (the missing header-chain
+         * binding fails closed); production callers must supply the complete
+         * evidence.
+         */
+        public LookbackEvidence(LookbackCodec.FinalityEntry finality,
+                LookbackCodec.FloorTermEntry floorTerm,
+                LookbackCodec.CkptEntry checkpointEpoch,
+                LookbackCodec.JustEntry checkpointJustification,
+                LookbackCodec.CkptEntry highestFinalizedCheckpoint,
+                LookbackCodec.JustEntry highestFinalizedJustification) {
+            this(finality, floorTerm, checkpointEpoch, checkpointJustification,
+                    highestFinalizedCheckpoint, highestFinalizedJustification, null);
+        }
 
         /**
          * Compatibility view without justification/finalized evidence. Such a
@@ -105,7 +124,7 @@ public final class SnapshotFloorVerifier {
         public LookbackEvidence(LookbackCodec.FinalityEntry finality,
                 LookbackCodec.FloorTermEntry floorTerm,
                 LookbackCodec.CkptEntry checkpointEpoch) {
-            this(finality, floorTerm, checkpointEpoch, null, null, null);
+            this(finality, floorTerm, checkpointEpoch, null, null, null, null);
         }
     }
 
@@ -153,6 +172,10 @@ public final class SnapshotFloorVerifier {
             throw new CorruptFloorException(
                     "authenticated lookback evidence is required for floor verification");
         }
+        if (evidence.hdrchain() == null) {
+            throw new CorruptFloorException(
+                    "authenticated lookback evidence lacks the lookback:hdrchain entry");
+        }
         verifyStructuralAndIdentity(floor, membership, images, identity, boundaryProof);
         if (allZero(floor.checkpointHash)) {
             throw new CorruptFloorException("floor checkpointHash must be non-zero");
@@ -199,8 +222,9 @@ public final class SnapshotFloorVerifier {
             throw new CorruptFloorException("floor terminator D| binding disagrees with the floor");
         }
         verifyTerminator(terminator, identity.slotsPerEpoch());
-        verifyLookbackEvidence(floor, terminator, images, expectedHighestFinalizedEpoch,
-                expectedFinalityComplete, evidence, identity.slotsPerEpoch());
+        verifyLookbackEvidence(floor, anchor, terminator, images,
+                expectedHighestFinalizedEpoch, expectedFinalityComplete, evidence,
+                identity.slotsPerEpoch());
     }
 
     /**
@@ -522,6 +546,7 @@ public final class SnapshotFloorVerifier {
      * chainlength to its logical epoch.</p>
      */
     private static void verifyLookbackEvidence(SnapshotFloor floor,
+            HeaderChainAnchor anchor,
             SnapshotRecords.FloorTerminator terminator,
             Map<String, FloorMembershipImage> images, long expectedHighestFinalizedEpoch,
             boolean expectedFinalityComplete, LookbackEvidence evidence,
@@ -532,6 +557,21 @@ public final class SnapshotFloorVerifier {
                     "floor membership images lack the authenticated lookback module");
         }
         verifyLookbackEpochLeaves(lookback);
+        // The live path must bind the header-chain digest/anchor to the
+        // authenticated lookback:hdrchain singleton exactly like a stored
+        // reload, so a bundle accepted here can never be rejected later.
+        LookbackCodec.HdrchainEntry hdrchain = evidence.hdrchain();
+        if (hdrchain == null) {
+            throw new CorruptFloorException(
+                    "authenticated lookback evidence lacks the lookback:hdrchain entry");
+        }
+        if (hdrchain.anchorChainlength != anchor.anchorChainlength
+                || !Arrays.equals(hdrchain.headerChainDigest, anchor.headerChainDigest)) {
+            throw new CorruptFloorException("authenticated lookback:hdrchain disagrees "
+                    + "with the durable header-chain anchor");
+        }
+        requireLookbackLeaf("lookback", lookback, LookbackCodec.DOMAIN_HDRCHAIN,
+                new byte[0], hdrchain.valueBytes());
         LookbackCodec.FinalityEntry finality = evidence.finality();
         if (finality.highestFinalizedEpoch != expectedHighestFinalizedEpoch
                 || finality.finalityComplete != expectedFinalityComplete) {
@@ -786,10 +826,13 @@ public final class SnapshotFloorVerifier {
     }
 
     /**
-     * Rejects duplicate or non-canonical epoch-keyed {@code lookback:ckpt} and
-     * {@code lookback:just} leaves per epoch. Keys are fixed 8-byte big-endian
-     * epochs; a second leaf for the same epoch (whatever its value) is a
-     * conflicting lookback claim.
+     * Rejects duplicate or non-canonical lookback leaves: epoch-keyed
+     * {@code lookback:ckpt}/{@code lookback:just} entries per epoch (fixed
+     * 8-byte big-endian epochs; a second leaf for the same epoch, whatever its
+     * value, is a conflicting lookback claim) and the empty-key singleton
+     * domains {@code lookback:finality}, {@code lookback:hdrchain} and
+     * {@code lookback:floorterm}, which must never carry a non-empty key.
+     * Shared by the live and stored floor verification paths.
      */
     static void verifyLookbackEpochLeaves(FloorMembershipImage image) {
         Set<Long> ckptEpochs = new HashSet<>();
@@ -812,6 +855,15 @@ public final class SnapshotFloorVerifier {
             } catch (RuntimeException e) {
                 throw new CorruptFloorException("malformed lookback keyMaterial: "
                         + e.getMessage());
+            }
+            if (LookbackCodec.DOMAIN_FINALITY.equals(domainTag)
+                    || LookbackCodec.DOMAIN_HDRCHAIN.equals(domainTag)
+                    || LookbackCodec.DOMAIN_FLOORTERM.equals(domainTag)) {
+                if (keyBytes.length != 0) {
+                    throw new CorruptFloorException("non-canonical non-empty key length "
+                            + keyBytes.length + " for singleton " + domainTag);
+                }
+                continue;
             }
             if (!LookbackCodec.DOMAIN_CKPT.equals(domainTag)
                     && !LookbackCodec.DOMAIN_JUST.equals(domainTag)) {

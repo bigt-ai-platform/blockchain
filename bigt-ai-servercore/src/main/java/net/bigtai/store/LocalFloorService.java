@@ -14,6 +14,9 @@ import org.slf4j.LoggerFactory;
 import net.bigtai.core.Sha256Hash;
 import net.bigtai.exception.BlockStoreException;
 import net.bigtai.params.NetworkParameters;
+import net.bigtai.server.service.CanonicalConfirmation;
+import net.bigtai.server.service.CasperService;
+import net.bigtai.server.data.TransientCheckException;
 import net.bigtai.state.SnapshotFloorVerifier;
 import net.bigtai.state.SnapshotRecords;
 import net.bigtai.state.SnapshotRecords.FloorMembership;
@@ -318,6 +321,7 @@ public final class LocalFloorService {
                 ? expectedHighestFinalizedEpoch : bundle.expectedHighestFinalizedEpoch();
         Boolean effectiveFinalityComplete = expectedFinalityComplete != null
                 ? expectedFinalityComplete : bundle.expectedFinalityComplete();
+        verifyLocalBoundaryProof(bundle, floor);
         verifyBundle(bundle, effectiveHighestFinalizedEpoch, effectiveFinalityComplete);
 
         SnapshotFloor oldFloor = snapfloor.loadFloor();
@@ -356,6 +360,78 @@ public final class LocalFloorService {
         } catch (RuntimeException e) {
             throw new BlockStoreException(
                     "local floor bundle failed verification: " + e.getMessage(), e);
+        }
+    }
+
+    /**
+     * A local (floorSource=0) floor claiming {@code derivedEpoch + 1} must
+     * prove the missed-slot logical epoch boundary against the store: no
+     * operator-pinned anchor exists on this path, and a witness is only
+     * accepted when its actual chain-state chainlength makes the canonical
+     * {@link CasperService#witnessedEpochBoundaryHash} walk land on the floor
+     * checkpoint. Refused before any marker, journal or floor write.
+     */
+    private void verifyLocalBoundaryProof(SnapshotFloorAssembler.Bundle bundle,
+            SnapshotFloor floor) throws BlockStoreException {
+        long slots = bundle.identity().slotsPerEpoch();
+        if (slots <= 0) {
+            throw new BlockStoreException(
+                    "local floor bundle lacks a positive slotsPerEpoch");
+        }
+        long derivedEpoch = floor.checkpointChainlength / slots;
+        if (floor.checkpointEpoch != derivedEpoch + 1L) {
+            return;
+        }
+        SnapshotFloorVerifier.BoundaryProof proof = bundle.boundaryProof();
+        if (proof == null) {
+            throw new BlockStoreException("local floor missed-slot boundary proof is missing");
+        }
+        if (proof.pinnedToAnchor()) {
+            throw new BlockStoreException("local floor missed-slot boundary proof cannot be a"
+                    + " pinned-anchor proof");
+        }
+        SnapshotSelector.Witness witness = proof.witness();
+        if (witness == null || witness.hash() == null
+                || witness.hash().length != 32) {
+            throw new BlockStoreException(
+                    "local floor missed-slot boundary witness is malformed");
+        }
+        Sha256Hash witnessHash = Sha256Hash.wrap(witness.hash());
+        if (Arrays.equals(witnessHash.getBytes(), floor.checkpointHash)) {
+            throw new BlockStoreException("local floor missed-slot boundary witness cannot be"
+                    + " the floor checkpoint itself");
+        }
+        long actualChainlength;
+        try {
+            actualChainlength = CanonicalConfirmation.rewardChainlengthOf(witnessHash, coreStore);
+        } catch (TransientCheckException e) {
+            throw new BlockStoreException(
+                    "local floor boundary witness position is unreadable: " + e.getMessage(), e);
+        } catch (RuntimeException e) {
+            throw new BlockStoreException(
+                    "local floor boundary witness position is unreadable: " + e.getMessage(), e);
+        }
+        if (actualChainlength < 0) {
+            throw new BlockStoreException("local floor boundary witness " + witnessHash
+                    + " is not a reward-chain block");
+        }
+        SnapshotSelector.Witness canonicalWitness = new SnapshotSelector.Witness(
+                witnessHash.getBytes(), actualChainlength);
+        Sha256Hash canonical;
+        try {
+            canonical = CasperService.witnessedEpochBoundaryHash(floor.checkpointEpoch,
+                    canonicalWitness, slots, coreStore);
+        } catch (TransientCheckException e) {
+            throw new BlockStoreException("local floor missed-slot boundary cannot be proven: "
+                    + e.getMessage(), e);
+        } catch (RuntimeException e) {
+            throw new BlockStoreException("local floor missed-slot boundary cannot be proven: "
+                    + e.getMessage(), e);
+        }
+        if (canonical == null || !Arrays.equals(canonical.getBytes(), floor.checkpointHash)) {
+            throw new BlockStoreException("local floor checkpoint is not the canonical missed-slot"
+                    + " boundary of logical epoch " + floor.checkpointEpoch
+                    + " on the witness ancestry");
         }
     }
 

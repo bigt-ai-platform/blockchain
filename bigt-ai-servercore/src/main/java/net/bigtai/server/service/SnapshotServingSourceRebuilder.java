@@ -16,6 +16,7 @@ import net.bigtai.store.PostgreSQLFullBlockStore;
 import net.bigtai.store.PostgreSQLSnapshotStateRowSource;
 import net.bigtai.store.SnapshotComputation;
 import net.bigtai.store.SnapshotStateRowSource;
+import net.bigtai.store.VerifiedFloorBaseline;
 
 /**
  * Rebuilds a {@link SnapshotServingSource} from a persisted, verified
@@ -92,6 +93,17 @@ public class SnapshotServingSourceRebuilder {
      */
     public SnapshotServingSource rebuild(BlockStoreInterface store, SnapshotFloor floor)
             throws Exception {
+        return rebuild(store, floor, 0L);
+    }
+
+    /**
+     * Rebuilds the serving source for a persisted verified floor, validating
+     * the floor baseline against the locally expected chain identity, genesis,
+     * configured era and the current state before recomputing. A tampered,
+     * stale or off-ancestry floor fails closed with no store writes.
+     */
+    public SnapshotServingSource rebuild(BlockStoreInterface store, SnapshotFloor floor,
+            long expectedEraId) throws Exception {
         if (store == null || floor == null) {
             return null;
         }
@@ -110,7 +122,31 @@ public class SnapshotServingSourceRebuilder {
             throw new BlockStoreException(
                     "snapshot serving source rebuild unavailable: NetworkParameters missing");
         }
-        Sha256Hash checkpoint = Sha256Hash.wrap(floor.checkpointHash);
+        long slots = params.getSlotsPerEpoch();
+        if (slots <= 0) {
+            throw new BlockStoreException(
+                    "snapshot serving source rebuild refused: slotsPerEpoch must be positive");
+        }
+        // The persisted floor is only trusted through the centralized
+        // fail-closed baseline (chain identity, genesis, parameters, schema,
+        // rule, configured era, membership images, anchor, terminator,
+        // authenticated lookback evidence and completion evidence).
+        VerifiedFloorBaseline baseline = VerifiedFloorBaseline.load(store, params,
+                Sha256Hash.wrap(floor.checkpointHash), floor.checkpointChainlength,
+                net.bigtai.state.SnapshotSelector.confirmedWindowStart(
+                        floor.checkpointChainlength, slots),
+                expectedEraId);
+        if (baseline == null) {
+            throw new BlockStoreException(
+                    "snapshot serving source rebuild refused: persisted floor is missing");
+        }
+        SnapshotFloor verifiedFloor = baseline.floor;
+        Sha256Hash checkpoint = Sha256Hash.wrap(verifiedFloor.checkpointHash);
+        byte[] localGenesisHash = VerifiedFloorBaseline.resolveGenesisHash(store, params);
+        if (localGenesisHash == null || localGenesisHash.length != 32) {
+            throw new BlockStoreException(
+                    "snapshot serving source rebuild refused: local genesis hash unavailable");
+        }
         RowSourceFactory rowSourceFactory = this.rowSourceFactory;
         SnapshotStateRowSource rowSource = rowSourceFactory != null
                 ? rowSourceFactory.open(store)
@@ -126,8 +162,8 @@ public class SnapshotServingSourceRebuilder {
             if (compute == null) {
                 compute = SnapshotComputation::compute;
             }
-            result = compute.compute(store, rowSource, params, checkpoint, floor.eraId,
-                    floor.genesisHash.clone(), floor.floorSource);
+            result = compute.compute(store, rowSource, params, checkpoint, expectedEraId,
+                    localGenesisHash.clone(), verifiedFloor.floorSource);
         } finally {
             try {
                 rowSource.close();
@@ -140,7 +176,7 @@ public class SnapshotServingSourceRebuilder {
             throw new BlockStoreException(
                     "snapshot serving source rebuild produced no floor bundle");
         }
-        byte[] persisted = floor.encode();
+        byte[] persisted = verifiedFloor.encode();
         byte[] recomputed = result.floorBundle().floor().encode();
         if (!Arrays.equals(persisted, recomputed)) {
             throw new BlockStoreException(
@@ -148,8 +184,8 @@ public class SnapshotServingSourceRebuilder {
                             + " the persisted verified floor");
         }
         log.info("snapshot serving source rebuilt from persisted floor at checkpoint {} (cl {},"
-                        + " floorSource={})", checkpoint, floor.checkpointChainlength,
-                floor.floorSource);
+                        + " floorSource={})", checkpoint, verifiedFloor.checkpointChainlength,
+                verifiedFloor.floorSource);
         byte[] manifestBytes = null;
         byte[] qcBytes = null;
         SnapshotServingCredentials credentials = this.servingCredentials;

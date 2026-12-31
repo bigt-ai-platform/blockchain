@@ -9,15 +9,18 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import net.bigtai.exception.BlockStoreException;
+import net.bigtai.params.NetworkParameters;
 import net.bigtai.state.SnapshotBody;
 import net.bigtai.state.SnapshotRecords.ImportJournal;
 import net.bigtai.state.SnapshotRecords.SnapshotFloor;
 import net.bigtai.state.SnapshotRecords.SnapshotFloor.ModuleEntry;
+import net.bigtai.state.SnapshotSelector;
 import net.bigtai.state.StateSnapshotBuilder;
 import net.bigtai.state.StateTree;
 import net.bigtai.store.BlockStoreInterface;
 import net.bigtai.store.SnapfloorState;
 import net.bigtai.store.SnapshotImportCoordinator;
+import net.bigtai.store.VerifiedFloorBaseline;
 
 /**
  * Runtime owner that binds the verified snapshot serving lifecycle, live
@@ -88,6 +91,7 @@ public final class SnapshotRuntimeCoordinator {
     private final SnapshotVoteCollector configuredVotes;
     private final SnapshotLiveReadiness readiness;
     private final SnapshotServingLifecycle lifecycle;
+    private final long expectedEraId;
     private volatile boolean indexed;
 
     public SnapshotRuntimeCoordinator(BlockStoreInterface coreStore,
@@ -121,12 +125,25 @@ public final class SnapshotRuntimeCoordinator {
             SnapshotPostImportHooks postImportHooks,
             SnapshotImportCoordinator importCoordinator,
             SnapshotVoteCollector configuredVotes) {
+        this(storeSource, binding, postImportHooks, importCoordinator, configuredVotes, 0L);
+    }
+
+    /** Coordinator with an explicit configured snapshot era for floor validation. */
+    public SnapshotRuntimeCoordinator(StoreSource storeSource,
+            SnapshotServingLifecycle.Binding binding,
+            SnapshotPostImportHooks postImportHooks,
+            SnapshotImportCoordinator importCoordinator,
+            SnapshotVoteCollector configuredVotes, long expectedEraId) {
         if (storeSource == null) {
             throw new IllegalArgumentException("storeSource is required");
+        }
+        if (expectedEraId < 0L) {
+            throw new IllegalArgumentException("expectedEraId must be >= 0");
         }
         this.storeSource = storeSource;
         this.importCoordinator = importCoordinator;
         this.configuredVotes = configuredVotes;
+        this.expectedEraId = expectedEraId;
         this.readiness = new SnapshotLiveReadiness(this::snapshotStateBusy);
         this.lifecycle = new SnapshotServingLifecycle(binding == null ? NOOP_BINDING : binding,
                 readiness, postImportHooks);
@@ -466,21 +483,46 @@ public final class SnapshotRuntimeCoordinator {
         if (source == null) {
             return null;
         }
+        BlockStoreInterface store;
         SnapshotFloor floor;
         ImportJournal journal;
+        VerifiedFloorBaseline baseline;
         try {
-            SnapfloorState state = snapfloor();
+            store = storeSource.open();
+            if (store == null) {
+                return null;
+            }
+            SnapfloorState state = new SnapfloorState(store);
             floor = state.loadFloor();
             journal = state.loadJournal();
+            if (floor == null || journal != null) {
+                return null;
+            }
+            // R21: a persisted floor is never trusted by its FLAG_VERIFIED bit
+            // alone. Every serving bind re-verifies the full baseline
+            // (chain identity, genesis, parameters, schema/rule, era, bundle,
+            // terminator and authenticated lookback evidence) fail-closed.
+            NetworkParameters params = store.getParams();
+            if (params == null || params.getSlotsPerEpoch() <= 0) {
+                log.debug("refusing snapshot source: chain parameters unavailable");
+                return null;
+            }
+            baseline = VerifiedFloorBaseline.load(store, params,
+                    net.bigtai.core.Sha256Hash.wrap(floor.checkpointHash),
+                    floor.checkpointChainlength,
+                    SnapshotSelector.confirmedWindowStart(floor.checkpointChainlength,
+                            params.getSlotsPerEpoch()),
+                    expectedEraId);
         } catch (BlockStoreException | RuntimeException e) {
             log.debug("refusing snapshot source: persisted snapfloor state unreadable: {}",
                     e.toString());
             return null;
         }
-        if (floor == null || journal != null) {
+        if (baseline == null) {
+            log.debug("refusing snapshot source: persisted floor baseline is missing");
             return null;
         }
-        return sourceMatchesFloor(source, floor) ? source : null;
+        return sourceMatchesFloor(source, baseline.floor) ? source : null;
     }
 
     private static boolean activeMatchesFloor(ImportJournal active, SnapshotFloor floor) {

@@ -40,6 +40,7 @@ import net.bigtai.store.SnapshotImportCoordinator;
 import net.bigtai.store.SnapshotImportStore;
 import net.bigtai.store.SnapshotRootCache;
 import net.bigtai.store.SnapshotRootCachePersistence;
+import net.bigtai.store.VerifiedFloorBaseline;
 
 /**
  * Chain-agnostic startup/lifecycle wiring for the snapshot runtime
@@ -202,6 +203,7 @@ public class SnapshotRuntimeBootstrap {
                             expectation);
             // Attach before recovery so the runtime service constructs its
             // coordinator with this import coordinator and shared readiness.
+            runtimeService.setRuntimeSettings(settings);
             runtimeService.attach(coordinator, null, null, null);
             this.importCoordinator = coordinator;
             this.wired = true;
@@ -481,9 +483,44 @@ public class SnapshotRuntimeBootstrap {
                     + " (service={}, rebuilder={})", service != null, rebuilder != null);
             return false;
         }
+        // R21: the persisted floor is only trusted through the centralized
+        // fail-closed baseline verified against local params/genesis/era,
+        // schema/rule and the checkpoint. Refusal clears serving and writes
+        // nothing.
+        NetworkParameters params;
+        try {
+            params = coreStore.getParams();
+        } catch (RuntimeException e) {
+            log.warn("snapshot runtime bootstrap: chain parameters are unreadable: {}",
+                    e.toString());
+            return false;
+        }
+        if (params == null || params.getSlotsPerEpoch() <= 0) {
+            log.warn("snapshot runtime bootstrap: chain parameters unavailable; not serving");
+            return false;
+        }
+        long eraId = settings != null ? settings.getEraId() : 0L;
+        VerifiedFloorBaseline baseline;
+        try {
+            baseline = VerifiedFloorBaseline.load(coreStore, params,
+                    net.bigtai.core.Sha256Hash.wrap(floor.checkpointHash),
+                    floor.checkpointChainlength,
+                    net.bigtai.state.SnapshotSelector.confirmedWindowStart(
+                            floor.checkpointChainlength, params.getSlotsPerEpoch()),
+                    eraId);
+        } catch (RuntimeException e) {
+            log.warn("snapshot runtime bootstrap: persisted floor baseline refused (serving"
+                    + " stays cleared): {}", e.toString());
+            return false;
+        }
+        if (baseline == null) {
+            log.debug("snapshot runtime bootstrap: persisted floor baseline is missing");
+            return false;
+        }
+        SnapshotFloor verifiedFloor = baseline.floor;
         byte[] floorEncoding;
         try {
-            floorEncoding = floor.encode();
+            floorEncoding = verifiedFloor.encode();
         } catch (RuntimeException e) {
             log.warn("snapshot runtime bootstrap: persisted floor not encodable: {}", e.toString());
             return false;
@@ -492,7 +529,7 @@ public class SnapshotRuntimeBootstrap {
         byte[] cached = cachedFloorEncoding;
         if (source == null || cached == null || !Arrays.equals(cached, floorEncoding)) {
             try {
-                source = rebuilder.rebuild(coreStore, floor);
+                source = rebuilder.rebuild(coreStore, verifiedFloor, eraId);
             } catch (Exception e) {
                 log.warn("snapshot runtime bootstrap: serving source rebuild failed (serving"
                         + " stays cleared): {}", e.toString());

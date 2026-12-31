@@ -1,12 +1,8 @@
 package net.bigtai.server.service;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.mockito.ArgumentMatchers.anyString;
-import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.when;
 
 import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
@@ -21,15 +17,18 @@ import net.bigtai.server.data.TransientCheckException;
 import net.bigtai.state.SnapshotConstants;
 import net.bigtai.state.SnapshotRecords;
 import net.bigtai.store.BlockStoreInterface;
+import net.bigtai.store.VerifiedFloorFixture;
 
 /**
  * R17/§5.2: a verified floor terminator seeded by snapshot import terminates
  * the ancestry fold and finality read at C without pre-floor bodies, and a
- * position bound below the floor window is a deterministic pruned result.
+ * position bound below the floor window is a deterministic pruned result. The
+ * terminator is only usable through the current verified floor baseline
+ * (U6): stale, orphan and corrupt records fail closed.
  */
 class FloorTerminatorReadTest {
 
-    private final NetworkParameters params = TestParams.get();
+    private final NetworkParameters params = new TestParams();
 
     private static Sha256Hash hash(int seed) {
         byte[] bytes = new byte[32];
@@ -37,11 +36,7 @@ class FloorTerminatorReadTest {
         return Sha256Hash.wrap(bytes);
     }
 
-    private static byte[] terminator(Sha256Hash checkpoint, long cl, long epoch, long slot,
-            long highestFinalizedEpoch) {
-        SnapshotRecords.FloorTerminator.Header header =
-                new SnapshotRecords.FloorTerminator.Header(checkpoint.getBytes(), cl, epoch, slot,
-                        highestFinalizedEpoch, true);
+    private VerifiedFloorFixture fixture(Sha256Hash checkpoint, long cl, long epoch, long slot) {
         List<SnapshotRecords.FloorTerminator.BeaconRow> beacons = List.of(
                 new SnapshotRecords.FloorTerminator.BeaconRow(checkpoint.getBytes(), cl, epoch,
                         true));
@@ -52,25 +47,9 @@ class FloorTerminatorReadTest {
                 new SnapshotRecords.FloorTerminator.EventRow(cl - 2, hash(8).getBytes(), 'S',
                         new byte[] {1, 2, 3}, BigInteger.TEN, new byte[] {4}, hash(7).getBytes(),
                         0L, 1L, checkpoint.getBytes(), 0L, true));
-        SnapshotRecords.FloorTerminator.DigestRow digest =
-                new SnapshotRecords.FloorTerminator.DigestRow(hash(1).getBytes(),
-                        hash(2).getBytes(), hash(3).getBytes(), hash(4).getBytes());
-        return new SnapshotRecords.FloorTerminator(header, beacons, confirmed, events, digest)
-                .toBytes();
-    }
-
-    private BlockStoreInterface storeWithFloor(Sha256Hash checkpoint, byte[] floor) throws Exception {
-        BlockStoreInterface store = mock(BlockStoreInterface.class);
-        when(store.getPosState(anyString(), anyString())).thenAnswer(inv -> {
-            String service = inv.getArgument(0);
-            String key = inv.getArgument(1);
-            if (AncestryCheckpointIndex.SERVICE.equals(service)
-                    && key.equals(AncestryCheckpointIndex.floorKey(checkpoint))) {
-                return floor;
-            }
-            return null;
-        });
-        return store;
+        return new VerifiedFloorFixture(params, cl, epoch, slot, 0L, checkpoint,
+                SnapshotRecords.SnapshotFloor.FLOOR_SOURCE_LOCAL, beacons, confirmed, events)
+                .seed();
     }
 
     @Test
@@ -78,8 +57,8 @@ class FloorTerminatorReadTest {
         long slots = params.getSlotsPerEpoch();
         long cl = 10_000L;
         Sha256Hash c = hash(5);
-        BlockStoreInterface store = storeWithFloor(c, terminator(c, cl, cl / slots, cl * slots,
-                cl / slots - 1));
+        VerifiedFloorFixture f = fixture(c, cl, cl / slots, cl * slots);
+        BlockStoreInterface store = f.store();
 
         // A read at/above the floor window uses the terminator and never reads
         // a pre-floor body.
@@ -99,8 +78,8 @@ class FloorTerminatorReadTest {
         long slots = params.getSlotsPerEpoch();
         long cl = 10_000L;
         Sha256Hash c = hash(6);
-        BlockStoreInterface store = storeWithFloor(c, terminator(c, cl, cl / slots, cl * slots,
-                cl / slots - 1));
+        VerifiedFloorFixture f = fixture(c, cl, cl / slots, cl * slots);
+        BlockStoreInterface store = f.store();
         long below = cl - SnapshotConstants.wConfirmed(slots) - 1;
         assertThrows(AncestryFold.PrunedAncestryException.class,
                 () -> AncestryFold.walk(c, below, store, params));
@@ -115,8 +94,8 @@ class FloorTerminatorReadTest {
         long cl = 10_000L;
         long epoch = cl / slots;
         Sha256Hash c = hash(7);
-        BlockStoreInterface store = storeWithFloor(c, terminator(c, cl, epoch, cl * slots,
-                epoch - 1));
+        VerifiedFloorFixture f = fixture(c, cl, epoch, cl * slots);
+        BlockStoreInterface store = f.store();
         CasperService.AncestryFinality fin = CasperService.finalityOnAncestry(c, cl, store, slots,
                 epoch);
         assertTrue(fin.complete);
@@ -126,10 +105,15 @@ class FloorTerminatorReadTest {
     @Test
     void corruptFloorTerminatorDefers() throws Exception {
         Sha256Hash c = hash(8);
-        BlockStoreInterface store = storeWithFloor(c, "V|2\nnot-a-record".getBytes(
-                StandardCharsets.UTF_8));
+        long cl = 10_000L;
+        long slots = params.getSlotsPerEpoch();
+        VerifiedFloorFixture f = fixture(c, cl, cl / slots, cl * slots);
+        f.seed();
+        f.pos.put(AncestryCheckpointIndex.SERVICE + "/"
+                        + AncestryCheckpointIndex.floorKey(c),
+                "V|2\nnot-a-record".getBytes(StandardCharsets.UTF_8));
         assertThrows(TransientCheckException.class,
-                () -> AncestryCheckpointIndex.loadFloor(store, c));
+                () -> AncestryCheckpointIndex.loadFloor(f.store(), c));
     }
 
     @Test
@@ -137,9 +121,14 @@ class FloorTerminatorReadTest {
         Sha256Hash c = hash(9);
         long cl = 10_000L;
         long slots = params.getSlotsPerEpoch();
-        BlockStoreInterface store = storeWithFloor(c, terminator(hash(10), cl, cl / slots,
-                cl * slots, cl / slots - 1));
+        VerifiedFloorFixture f = fixture(c, cl, cl / slots, cl * slots);
+        f.seed();
+        // A terminator describing another checkpoint stored under c's key.
+        VerifiedFloorFixture other = fixture(hash(10), cl, cl / slots, cl * slots);
+        f.pos.put(AncestryCheckpointIndex.SERVICE + "/"
+                        + AncestryCheckpointIndex.floorKey(c),
+                other.terminator.toBytes());
         assertThrows(TransientCheckException.class,
-                () -> AncestryCheckpointIndex.loadFloor(store, c));
+                () -> AncestryCheckpointIndex.loadFloor(f.store(), c));
     }
 }

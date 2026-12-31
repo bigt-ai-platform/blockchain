@@ -118,8 +118,12 @@ class SnapshotImportCoordinatorTest {
                 epoch - 1, finalizedHash, true);
         LookbackCodec.FloorTermEntry floorTerm =
                 new LookbackCodec.FloorTermEntry(List.of(), List.of(), List.of());
+        long anchorCl = SnapshotConstants.expectedHeaderAnchorChainlength(cl, 8L);
+        LookbackCodec.HdrchainEntry hdrchain = new LookbackCodec.HdrchainEntry(anchorCl,
+                headerChainDigest);
         List<StateTree.Leaf> lookback = new ArrayList<>();
         lookback.add(finality.toLeaf());
+        lookback.add(hdrchain.toLeaf());
         lookback.add(ckpt.toLeaf());
         lookback.add(finalizedCkpt.toLeaf());
         lookback.add(checkpointJust.toLeaf());
@@ -155,7 +159,6 @@ class SnapshotImportCoordinatorTest {
             images.put(moduleName, image);
         }
         byte[] stateRoot = SnapshotRecords.stateRoot(floorModules);
-        long anchorCl = SnapshotConstants.expectedHeaderAnchorChainlength(cl, 8L);
         SnapshotFloor floor = new SnapshotFloor(SnapshotConstants.SCHEMA_VERSION_BASELINE, 1L,
                 paramsDigest, 7L, "bigt-test", genesisHash, checkpointHash, cl, slot, epoch,
                 stateRoot, snapshotId, commitment, coverageDigest, floorModules, anchorCl,
@@ -175,6 +178,7 @@ class SnapshotImportCoordinatorTest {
                 new StagedRow(domainTag, keyBytes2, leafValue2));
         List<StagedRow> lookbackRows = List.of(
                 new StagedRow(LookbackCodec.DOMAIN_FINALITY, new byte[0], finality.valueBytes()),
+                new StagedRow(LookbackCodec.DOMAIN_HDRCHAIN, new byte[0], hdrchain.valueBytes()),
                 new StagedRow(LookbackCodec.DOMAIN_CKPT, ckpt.keyBytes(), ckpt.valueBytes()),
                 new StagedRow(LookbackCodec.DOMAIN_CKPT, finalizedCkpt.keyBytes(),
                         finalizedCkpt.valueBytes()),
@@ -186,7 +190,7 @@ class SnapshotImportCoordinatorTest {
                         floorTerm.valueBytes()));
         SnapshotFloorVerifier.LookbackEvidence evidence =
                 new SnapshotFloorVerifier.LookbackEvidence(finality, floorTerm, ckpt,
-                        checkpointJust, finalizedCkpt, finalizedJust);
+                        checkpointJust, finalizedCkpt, finalizedJust, hdrchain);
         SnapshotImportCoordinator.ChainExpectation expectation =
                 new SnapshotImportCoordinator.ChainExpectation(
                         (int) SnapshotConstants.SCHEMA_VERSION_BASELINE, 1, paramsDigest,
@@ -726,7 +730,7 @@ class SnapshotImportCoordinatorTest {
         assertMarker(core.journal, a, f);
         assertMarker(core.journal, b, f);
         assertEquals(1, a.liveDomains());
-        assertEquals(4, b.liveDomains());
+        assertEquals(5, b.liveDomains());
         assertFalse(a.hasStaging());
         assertFalse(b.hasStaging());
     }
@@ -755,7 +759,7 @@ class SnapshotImportCoordinatorTest {
         assertMarker(core.journal, a, f);
         assertMarker(core.journal, b, f);
         assertEquals(1, a.liveDomains());
-        assertEquals(4, b.liveDomains());
+        assertEquals(5, b.liveDomains());
     }
 
     @Test
@@ -783,7 +787,7 @@ class SnapshotImportCoordinatorTest {
                 "store whose marker already matches COMMITTED is not swapped again");
         assertMarker(core.journal, a, f);
         assertMarker(core.journal, b, f);
-        assertEquals(4, b.liveDomains());
+        assertEquals(5, b.liveDomains());
         assertNull(core.journal);
     }
 
@@ -1056,6 +1060,52 @@ class SnapshotImportCoordinatorTest {
         assertEquals(0, core.completionWrites);
         assertArrayEquals(floorBytes, core.floor.encode(),
                 "existing floor must remain untouched after conflict");
+    }
+
+    @Test
+    void refusedImportDoesNotPoisonChainExpectationOrRecoveryTrust() throws Exception {
+        Fixture high = fixtureAt(5008L, 626L, 5008L, 11);
+        Fixture low = fixtureAt(4992L, 624L, 4992L, 12);
+        FakeCoreJournal core = new FakeCoreJournal();
+        core.floor = high.floor();
+        FakeStore a = new FakeStore("a-store");
+        SnapshotImportCoordinator c = coordinator(core, a);
+        assertNull(c.chainExpectation());
+        long defaultSlots = c.slotsPerEpoch();
+
+        assertThrows(BlockStoreException.class, () -> c.importSnapshot(request(low, "a-store")),
+                "a lower floor must be refused");
+        assertNull(c.chainExpectation(),
+                "a refused import must not adopt the request chain expectation");
+        assertEquals(defaultSlots, c.slotsPerEpoch());
+        assertFalse(a.hasStaging());
+        assertNull(core.journal);
+        assertArrayEquals(high.floor().encode(), core.floor.encode(),
+                "refused import must leave the existing floor untouched");
+
+        // An expectation mismatch refusal must also leave the coordinator unpoisoned.
+        SnapshotImportCoordinator c2 = coordinator(core, a);
+        assertThrows(BlockStoreException.class,
+                () -> c2.importSnapshot(requestWithExpectation(high,
+                        mutated(high.expectation(), 0, 0, false, "other-chain", 0L, false, 0L,
+                                false, 0L, 0L, 0L), high.evidence())));
+        assertNull(c2.chainExpectation());
+        assertEquals(defaultSlots, c2.slotsPerEpoch());
+
+        // No poisoned expectation may let a later COMMITTED recovery proceed;
+        // recovery without an explicit expectation must fail closed.
+        SnapshotImportCoordinator c3 = coordinator(core, a);
+        c3.importSnapshot(request(high, "a-store"));
+        assertNotNull(c3.chainExpectation(), "an accepted import adopts its expectation");
+        core.journal = new ImportJournal(ImportJournal.PHASE_COMMITTED, low.snapshotId(),
+                low.commitment(), low.floor().checkpointChainlength, low.floor().checkpointSlot,
+                low.floor().checkpointEpoch, low.stateRoot(), low.coverageDigest(),
+                List.of(new StoreEntry("a-store", low.rows().size(),
+                        SnapshotRecords.stagedHash(low.rows()))));
+        SnapshotImportCoordinator fresh = coordinator(core, a);
+        BlockStoreException missing = assertThrows(BlockStoreException.class, fresh::recover);
+        assertTrue(missing.getMessage().contains("trusted chain expectation is required"),
+                missing.getMessage());
     }
 
     @Test

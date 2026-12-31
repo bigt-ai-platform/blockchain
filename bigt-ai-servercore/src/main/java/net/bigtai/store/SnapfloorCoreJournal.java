@@ -157,6 +157,11 @@ public final class SnapfloorCoreJournal implements SnapshotImportCoordinator.Cor
             // The verified bundle is now durably applied; any restart
             // roll-forward artifact is stale in the same transaction.
             snapfloor.clearPendingCompletion();
+            // Durable binding of the floor terminator's finality fields and
+            // header-chain anchor to the verified lookback evidence, written in
+            // the same transaction as the floor so a reload can re-verify the
+            // full bundle (including the authenticated lookback leaf values).
+            snapfloor.saveFloorEvidence(completion);
             // R9 node-local Kafka offset-to-floor bootstrap marker, written in
             // the same completion transaction as the floor. It is Node-local
             // metadata (settings table), never consensus state. A resolver /

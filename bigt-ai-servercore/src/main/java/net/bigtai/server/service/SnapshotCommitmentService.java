@@ -5,6 +5,7 @@ import java.util.Map;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
 import net.bigtai.core.Sha256Hash;
@@ -22,6 +23,7 @@ import net.bigtai.store.SnapshotComputation;
 import net.bigtai.store.SnapshotRootCache;
 import net.bigtai.store.SnapshotStateRowSource;
 import net.bigtai.store.SnapfloorState;
+import net.bigtai.store.VerifiedFloorBaseline;
 
 /**
  * R4/R12/R13 epoch-boundary snapshot commitment production.
@@ -64,6 +66,23 @@ public class SnapshotCommitmentService {
         byte[] snapshotCommitment(BlockStoreInterface store, NetworkParameters params,
                 Sha256Hash checkpoint, long chainlength, long slot, long epoch,
                 SnapshotSelector.Witness witness) throws Exception;
+
+        /**
+         * Era-aware commitment derivation. The configured era is part of the
+         * snapshot body identity and cache key; a provider that does not
+         * override this fails closed when a non-default era is configured
+         * rather than silently computing an era-0 commitment.
+         */
+        default byte[] snapshotCommitment(BlockStoreInterface store, NetworkParameters params,
+                Sha256Hash checkpoint, long chainlength, long slot, long epoch,
+                SnapshotSelector.Witness witness, long eraId) throws Exception {
+            if (eraId != 0L) {
+                throw new TransientCheckException(
+                        "snapshot commitment provider cannot compute era " + eraId);
+            }
+            return snapshotCommitment(store, params, checkpoint, chainlength, slot, epoch,
+                    witness);
+        }
     }
 
     /** Resolves a finalized checkpoint anchor on an ancestry. */
@@ -94,6 +113,9 @@ public class SnapshotCommitmentService {
 
     private final CommitmentProvider provider;
     private final Selector selector;
+    /** Configured snapshot era (defaults to the runtime settings, else era 0). */
+    private volatile long expectedEraId = 0L;
+    private volatile boolean expectedEraIdExplicit;
     private final Map<String, byte[]> cache = new LinkedHashMap<>(16, 0.75f, true) {
         private static final long serialVersionUID = 1L;
 
@@ -104,16 +126,65 @@ public class SnapshotCommitmentService {
     };
 
     public SnapshotCommitmentService() {
-        this(SnapshotRootCache.shared()::snapshotCommitment,
-                defaultSelector(defaultAncestryProvider()));
+        this.provider = new CommitmentProvider() {
+            @Override
+            public byte[] snapshotCommitment(BlockStoreInterface store, NetworkParameters params,
+                    Sha256Hash checkpoint, long chainlength, long slot, long epoch,
+                    SnapshotSelector.Witness witness) throws Exception {
+                return SnapshotRootCache.shared().snapshotCommitment(store, params, checkpoint,
+                        chainlength, slot, epoch, witness, 0L);
+            }
+
+            @Override
+            public byte[] snapshotCommitment(BlockStoreInterface store, NetworkParameters params,
+                    Sha256Hash checkpoint, long chainlength, long slot, long epoch,
+                    SnapshotSelector.Witness witness, long eraId) throws Exception {
+                return SnapshotRootCache.shared().snapshotCommitment(store, params, checkpoint,
+                        chainlength, slot, epoch, witness, eraId);
+            }
+        };
+        this.selector = defaultSelector(
+                defaultAncestryProvider(() -> this.expectedEraId),
+                () -> this.expectedEraId);
     }
 
     public SnapshotCommitmentService(CommitmentProvider provider, Selector selector) {
+        this(provider, selector, null);
+    }
+
+    /** Service with an explicit configured snapshot era. */
+    public SnapshotCommitmentService(CommitmentProvider provider, Selector selector,
+            Long expectedEraId) {
         if (provider == null || selector == null) {
             throw new IllegalArgumentException("provider and selector are required");
         }
         this.provider = provider;
         this.selector = selector;
+        if (expectedEraId != null) {
+            setExpectedEraId(expectedEraId);
+        }
+    }
+
+    /** Spring-configured snapshot runtime settings (era/schema/rule). */
+    @Autowired(required = false)
+    public void setRuntimeSettings(SnapshotRuntimeSettings settings) {
+        if (settings != null && !expectedEraIdExplicit) {
+            setExpectedEraId(settings.getEraId());
+        }
+    }
+
+    /** Sets the configured snapshot era used for commitment computation and caching. */
+    public void setExpectedEraId(long eraId) {
+        if (eraId < 0L) {
+            throw new IllegalArgumentException("eraId must be >= 0");
+        }
+        this.expectedEraId = eraId;
+        this.expectedEraIdExplicit = true;
+    }
+
+    /** The configured snapshot era this service computes commitments for. */
+    public long expectedEraId() {
+        return expectedEraId;
     }
 
     // ------------------------------------------------------------------
@@ -204,7 +275,7 @@ public class SnapshotCommitmentService {
             throw new TransientCheckException(
                     "snapshot checkpoint selection is incomplete: " + selection);
         }
-        String key = cacheKey(params, selection);
+        String key = cacheKey(params, selection, expectedEraId);
         byte[] cached = cached(key);
         if (cached != null) {
             return cached;
@@ -213,7 +284,7 @@ public class SnapshotCommitmentService {
         try {
             computed = provider.snapshotCommitment(store, params,
                     Sha256Hash.wrap(selection.checkpointHash()), selection.chainlength(),
-                    selection.slot(), selection.epoch(), selection.witness());
+                    selection.slot(), selection.epoch(), selection.witness(), expectedEraId);
         } catch (TransientCheckException e) {
             throw e;
         } catch (SnapshotSelector.DeferredSelectionException e) {
@@ -235,10 +306,11 @@ public class SnapshotCommitmentService {
         return computed.clone();
     }
 
-    private static String cacheKey(NetworkParameters params, SnapshotSelector.Selection s) {
+    private static String cacheKey(NetworkParameters params, SnapshotSelector.Selection s,
+            long eraId) {
         return Utils.HEX.encode(params.consensusDigest()) + "|"
                 + Utils.HEX.encode(s.checkpointHash()) + "|" + s.chainlength() + "|"
-                + s.slot() + "|" + s.epoch();
+                + s.slot() + "|" + s.epoch() + "|" + eraId;
     }
 
     /**
@@ -260,9 +332,24 @@ public class SnapshotCommitmentService {
     public static byte[] computePostgreSqlSnapshotCommitment(BlockStoreInterface store,
             NetworkParameters params, Sha256Hash checkpoint, long chainlength, long slot,
             long epoch, SnapshotSelector.Witness witness) throws Exception {
+        return computePostgreSqlSnapshotCommitment(store, params, checkpoint, chainlength, slot,
+                epoch, witness, 0L);
+    }
+
+    /**
+     * Same provider with the explicitly configured snapshot era; the era is
+     * part of the snapshot body identity and must be threaded into the
+     * computation rather than assumed to be 0.
+     */
+    public static byte[] computePostgreSqlSnapshotCommitment(BlockStoreInterface store,
+            NetworkParameters params, Sha256Hash checkpoint, long chainlength, long slot,
+            long epoch, SnapshotSelector.Witness witness, long eraId) throws Exception {
         if (!(store instanceof PostgreSQLFullBlockStore pg)) {
             throw new TransientCheckException(
                     "snapshot commitment requires a PostgreSQLFullBlockStore state source");
+        }
+        if (eraId < 0L) {
+            throw new IllegalArgumentException("eraId must be >= 0");
         }
         byte[] genesisHash = resolveGenesisHash(pg, params);
         if (genesisHash == null || genesisHash.length != 32) {
@@ -270,7 +357,7 @@ public class SnapshotCommitmentService {
         }
         try {
             SnapshotComputation.Result result = SnapshotComputation.compute(pg, params,
-                    checkpoint, 0L, genesisHash, SnapshotFloor.FLOOR_SOURCE_LOCAL, epoch,
+                    checkpoint, eraId, genesisHash, SnapshotFloor.FLOOR_SOURCE_LOCAL, epoch,
                     witness);
             byte[] commitment = result.body().body().snapshotCommitment();
             if (commitment == null || commitment.length != 32 || allZero(commitment)) {
@@ -312,8 +399,17 @@ public class SnapshotCommitmentService {
 
     /** Default R4 selector: retained-slot epoch-start + strict-below-epoch anchor. */
     public static Selector defaultSelector(AncestryProvider ancestry) {
+        return defaultSelector(ancestry, () -> 0L);
+    }
+
+    /** Era-aware default selector (retained slots bind the configured era). */
+    public static Selector defaultSelector(AncestryProvider ancestry,
+            java.util.function.LongSupplier expectedEra) {
         if (ancestry == null) {
             throw new IllegalArgumentException("ancestry provider is required");
+        }
+        if (expectedEra == null) {
+            throw new IllegalArgumentException("expected era supplier is required");
         }
         return (store, params, beaconHash, beaconChainlength, validatedBeaconSlot,
                 rewardParentHash) -> {
@@ -328,7 +424,8 @@ public class SnapshotCommitmentService {
             }
             long retained = -1L;
             if (beaconHash != null) {
-                Long retainedSlot = retainedSlotOrNull(store, beaconHash);
+                Long retainedSlot = retainedSlotOrNull(store, beaconHash,
+                        expectedEra.getAsLong());
                 if (retainedSlot != null) {
                     retained = retainedSlot;
                 }
@@ -468,6 +565,15 @@ public class SnapshotCommitmentService {
 
     /** Default ancestry reader backed by {@link CasperService} + retained slots. */
     public static AncestryProvider defaultAncestryProvider() {
+        return defaultAncestryProvider(() -> 0L);
+    }
+
+    /** Era-aware default ancestry reader (retained slots bind the configured era). */
+    public static AncestryProvider defaultAncestryProvider(
+            java.util.function.LongSupplier expectedEra) {
+        if (expectedEra == null) {
+            throw new IllegalArgumentException("expected era supplier is required");
+        }
         return (store, params, tipHash, tipChainlength, maxEpoch) -> {
             if (maxEpoch < 1) {
                 return null;
@@ -486,7 +592,7 @@ public class SnapshotCommitmentService {
             if (anchor == null) {
                 return null;
             }
-            Long slot = retainedSlotOrNull(store, anchor.blockHash());
+            Long slot = retainedSlotOrNull(store, anchor.blockHash(), expectedEra.getAsLong());
             if (slot == null || slot < 0) {
                 throw new TransientCheckException(
                         "checkpoint slot is not retained for " + anchor.blockHash());
@@ -504,8 +610,17 @@ public class SnapshotCommitmentService {
      * Never decodes a prunable block body.
      */
     public static Long retainedSlotOrNull(BlockStoreInterface store, Sha256Hash blockHash) {
+        return retainedSlotOrNull(store, blockHash, 0L);
+    }
+
+    /** Era-aware retained slot resolution; the persisted floor must match the configured era. */
+    public static Long retainedSlotOrNull(BlockStoreInterface store, Sha256Hash blockHash,
+            long expectedEraId) {
         if (store == null || blockHash == null) {
             return null;
+        }
+        if (expectedEraId < 0L) {
+            throw new IllegalArgumentException("expectedEraId must be >= 0");
         }
         try {
             long slot = store.getBlockSlot(blockHash);
@@ -523,13 +638,34 @@ public class SnapshotCommitmentService {
             if (!java.util.Arrays.equals(floor.checkpointHash, blockHash.getBytes())) {
                 return null;
             }
-            if ((floor.flags & SnapshotFloor.FLAG_VERIFIED) == 0) {
-                throw new TransientCheckException("snapfloor/floor is not verified");
+            // R21: a persisted floor is only trusted through the centralized
+            // fail-closed baseline (identity, parameters, genesis, schema/rule,
+            // era, membership images, anchor, terminator, authenticated lookback
+            // evidence and the completion evidence).
+            NetworkParameters params = store.getParams();
+            if (params == null) {
+                throw new TransientCheckException(
+                        "snapfloor metadata requires chain parameters for " + blockHash);
             }
-            if (floor.checkpointSlot < 0) {
-                throw new TransientCheckException("snapfloor/floor checkpointSlot is missing");
+            long slots = params.getSlotsPerEpoch();
+            if (slots <= 0) {
+                throw new TransientCheckException(
+                        "snapfloor metadata requires positive slotsPerEpoch for " + blockHash);
             }
-            return floor.checkpointSlot;
+            long floorCl = floor.checkpointChainlength;
+            VerifiedFloorBaseline baseline = VerifiedFloorBaseline.load(store, params, blockHash,
+                    floorCl, SnapshotSelector.confirmedWindowStart(floorCl, slots),
+                    expectedEraId);
+            if (baseline == null) {
+                return null;
+            }
+            if (baseline.floor.checkpointSlot < 0) {
+                throw new TransientCheckException(
+                        "verified snapfloor checkpointSlot is missing for " + blockHash);
+            }
+            return baseline.floor.checkpointSlot;
+        } catch (TransientCheckException e) {
+            throw e;
         } catch (BlockStoreException e) {
             throw new TransientCheckException("snapfloor metadata is unreadable", e);
         }

@@ -7,8 +7,12 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 import java.lang.reflect.Field;
 import java.nio.charset.StandardCharsets;
@@ -30,6 +34,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import net.bigtai.core.Sha256Hash;
+import net.bigtai.core.TXReward;
 import net.bigtai.crypto.pq.BcPQSignatureProvider;
 import net.bigtai.crypto.pq.PQConstants;
 import net.bigtai.crypto.pq.PQSignatureProvider;
@@ -51,6 +56,7 @@ import net.bigtai.store.BlockStoreInterface;
 import net.bigtai.store.SnapshotComputation;
 import net.bigtai.store.SnapshotFloorAssembler;
 import net.bigtai.store.SnapshotStateRowSource;
+import net.bigtai.store.VerifiedFloorFixture;
 
 /** Tests for operator-signed serving credentials (manifest + QC) and wiring. */
 class SnapshotServingCredentialsTest {
@@ -96,6 +102,7 @@ class SnapshotServingCredentialsTest {
 
         Fixture() throws Exception {
             params = new TestParams();
+            params.setSlotsPerEpoch(SnapshotConstants.SLOTS_PER_EPOCH);
             params.setModuleSetAuthorityPubkey(authority.publicKey());
             chainId = params.getChainId();
             List<PQSignatureProvider.KeyPair> pairs = new ArrayList<>();
@@ -125,6 +132,10 @@ class SnapshotServingCredentialsTest {
                     : filled(13, 32);
             leaves.put("lookback", List.of(
                     new LookbackCodec.FinalityEntry(EPOCH - 1L, filled(12, 32), true).toLeaf(),
+                    new LookbackCodec.HdrchainEntry(
+                            SnapshotConstants.expectedHeaderAnchorChainlength(CL,
+                                    SnapshotConstants.SLOTS_PER_EPOCH),
+                            filled(10, 32)).toLeaf(),
                     new LookbackCodec.CkptEntry(EPOCH, ckptBoundaryHash, ckptBoundaryChainlength,
                             true, false).toLeaf(),
                     new LookbackCodec.CkptEntry(EPOCH - 1L, filled(12, 32),
@@ -569,7 +580,7 @@ class SnapshotServingCredentialsTest {
     @Test
     void rebuilderAttachesValidCredentialsAndFailsClosedOnRefusal() throws Exception {
         Fixture fx = new Fixture();
-        BlockStoreInterface store = mock(BlockStoreInterface.class);
+        BlockStoreInterface store = verifiedStore(fx);
         SnapshotStateRowSource rows = new SnapshotStateRowSource() {
             @Override
             public TableSnapshot readTable(String tableName, RowFilter filter) {
@@ -598,7 +609,44 @@ class SnapshotServingCredentialsTest {
         BlockStoreException ex = assertThrows(BlockStoreException.class,
                 () -> refused.rebuild(store, fx.floorBundle.floor()));
         assertTrue(ex.getMessage().contains("credentials rejected"), ex.getMessage());
-        verifyNoInteractions(store);
+        verify(store, never()).savePosState(anyString(), anyString(), any(byte[].class));
+        verify(store, never()).deletePosState(anyString(), anyString());
+    }
+
+    private static BlockStoreInterface verifiedStore(Fixture fx) throws Exception {
+        Map<String, byte[]> pos = VerifiedFloorFixture.posRecordsFor(fx.floorBundle);
+        BlockStoreInterface store = mock(BlockStoreInterface.class);
+        when(store.getParams()).thenReturn(fx.params);
+        when(store.getPosState(anyString(), anyString())).thenAnswer(inv -> {
+            byte[] value = pos.get(inv.getArgument(0) + "/" + inv.getArgument(1));
+            return value == null ? null : value.clone();
+        });
+        when(store.getPosStateByServicePrefix(anyString(), anyString())).thenAnswer(inv -> {
+            String servicePrefix = inv.getArgument(0) + "/";
+            String fullPrefix = servicePrefix + inv.getArgument(1);
+            Map<String, byte[]> out = new LinkedHashMap<>();
+            for (Map.Entry<String, byte[]> e : pos.entrySet()) {
+                if (e.getKey().startsWith(fullPrefix)) {
+                    out.put(e.getKey().substring(servicePrefix.length()),
+                            e.getValue().clone());
+                }
+            }
+            return out;
+        });
+        when(store.getPosStateKeysByServicePrefix(anyString(), anyString())).thenAnswer(inv -> {
+            String servicePrefix = inv.getArgument(0) + "/";
+            String fullPrefix = servicePrefix + inv.getArgument(1);
+            java.util.Set<String> keys = new java.util.LinkedHashSet<>();
+            for (String key : pos.keySet()) {
+                if (key.startsWith(fullPrefix)) {
+                    keys.add(key.substring(servicePrefix.length()));
+                }
+            }
+            return keys;
+        });
+        when(store.getRewardConfirmedAtHeight(0L)).thenReturn(
+                new TXReward(Sha256Hash.wrap(fx.genesis), true, false, null, null, 0L));
+        return store;
     }
 
     private static List<TrustAnchorCodec.Validator> anchorValidators(

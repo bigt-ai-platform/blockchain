@@ -390,6 +390,22 @@ public final class SnapshotRootCache {
     public byte[] snapshotCommitment(BlockStoreInterface store, NetworkParameters params,
             Sha256Hash checkpoint, long chainlength, long slot, long epoch,
             net.bigtai.state.SnapshotSelector.Witness witness) throws Exception {
+        return snapshotCommitment(store, params, checkpoint, chainlength, slot, epoch, witness,
+                0L);
+    }
+
+    /**
+     * Same cache-aware commitment with the configured snapshot era. The era is
+     * part of the cache key, the persisted-body lookup and the snapshot
+     * computation, so an era-0 entry can never satisfy a non-default era (and
+     * vice versa).
+     */
+    public byte[] snapshotCommitment(BlockStoreInterface store, NetworkParameters params,
+            Sha256Hash checkpoint, long chainlength, long slot, long epoch,
+            net.bigtai.state.SnapshotSelector.Witness witness, long eraId) throws Exception {
+        if (eraId < 0L) {
+            throw new IllegalArgumentException("eraId must be >= 0");
+        }
         if (!(store instanceof PostgreSQLFullBlockStore pg)) {
             throw new TransientCheckException(
                     "snapshot commitment requires a PostgreSQLFullBlockStore state source");
@@ -398,7 +414,7 @@ public final class SnapshotRootCache {
         if (genesisHash == null || genesisHash.length != 32) {
             throw new TransientCheckException("genesis hash unavailable for snapshot commitment");
         }
-        Key key = keyFor(params, checkpoint, 0L, genesisHash, SnapshotFloor.FLOOR_SOURCE_LOCAL)
+        Key key = keyFor(params, checkpoint, eraId, genesisHash, SnapshotFloor.FLOOR_SOURCE_LOCAL)
                 .withSelection(chainlength, slot, epoch);
         SnapshotRootCachePersistence persistent = persistence;
         if (persistent != null) {
@@ -413,7 +429,7 @@ public final class SnapshotRootCache {
         }
         try {
             SnapshotComputation.Result result = getOrCompute(key,
-                    () -> SnapshotComputation.compute(pg, params, checkpoint, 0L, genesisHash,
+                    () -> SnapshotComputation.compute(pg, params, checkpoint, eraId, genesisHash,
                             SnapshotFloor.FLOOR_SOURCE_LOCAL, epoch, witness,
                             moduleBodyBuilder()));
             byte[] commitment = result.body().body().snapshotCommitment();

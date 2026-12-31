@@ -62,6 +62,9 @@ class SnapshotFloorTerminatorDerivationTest {
         byte[] finalizedHash = highestFinalizedEpoch >= 0L ? h(12) : new byte[32];
         lookback.add(new LookbackCodec.FinalityEntry(highestFinalizedEpoch, finalizedHash, true)
                 .toLeaf());
+        lookback.add(new LookbackCodec.HdrchainEntry(
+                SnapshotConstants.expectedHeaderAnchorChainlength(chainlength, SLOTS), h(6))
+                .toLeaf());
         long ckptBoundaryChainlength = Math.min(chainlength, epoch * SLOTS);
         byte[] ckptBoundaryHash = ckptBoundaryChainlength == chainlength ? h(4) : h(13);
         boolean ckptFinalized = epoch == 0L

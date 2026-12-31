@@ -29,6 +29,7 @@ import net.bigtai.state.SnapshotRecords.SnapshotFloor;
 import net.bigtai.state.SnapshotSelector;
 import net.bigtai.store.BlockStoreInterface;
 import net.bigtai.store.SnapfloorState;
+import net.bigtai.store.VerifiedFloorFixture;
 
 /**
  * R4/R12/R13 SnapshotCommitmentService selector, retained-slot and provider
@@ -377,30 +378,89 @@ class SnapshotCommitmentServiceTest {
 
     @Test
     void retainedSlotFallsBackToVerifiedSnapfloorAndDefersOnMissingOrCorrupt() throws Exception {
-        byte[] cp = fill(21);
-        BlockStoreInterface store = mock(BlockStoreInterface.class);
+        NetworkParameters params = configuredParams();
+        Sha256Hash cp = Sha256Hash.wrap(fill(21));
+        VerifiedFloorFixture f = VerifiedFloorFixture.local(params, cp, 5000L, 625L, 4000L)
+                .seed();
+        BlockStoreInterface store = f.store();
         when(store.getBlockSlot(any())).thenReturn(-1L);
-        SnapshotFloor floor = new SnapshotFloor(
-                SnapshotConstants.SCHEMA_VERSION_BASELINE, 2L, fill(1), 0L, "bigt-test", cp, cp,
-                5000L, 4000L, 625L, fill(2), net.bigtai.state.SnapshotRecords.ZERO_HASH,
-                net.bigtai.state.SnapshotRecords.ZERO_HASH, fill(3), List.of(),
-                SnapshotConstants.expectedHeaderAnchorChainlength(5000L, 8L), fill(4),
-                SnapshotFloor.FLOOR_SOURCE_LOCAL, SnapshotFloor.FLAG_VERIFIED);
-        when(store.getPosState(SnapfloorState.SERVICE, SnapfloorState.FLOOR_KEY))
-                .thenReturn(floor.encode());
-        assertEquals(4000L, SnapshotCommitmentService.retainedSlotOrNull(store,
-                Sha256Hash.wrap(cp)));
+        assertEquals(4000L, SnapshotCommitmentService.retainedSlotOrNull(store, cp));
+        assertThrows(TransientCheckException.class,
+                () -> SnapshotCommitmentService.retainedSlotOrNull(store, cp, 7L),
+                "a persisted era-0 floor must not satisfy an era-7 retained-slot lookup");
 
-        when(store.getPosState(SnapfloorState.SERVICE, SnapfloorState.FLOOR_KEY))
-                .thenReturn(null);
-        assertNull(SnapshotCommitmentService.retainedSlotOrNull(store, Sha256Hash.wrap(cp)),
+        // Missing evidence for a present floor is not trusted: fail closed.
+        f.pos.remove(SnapfloorState.SERVICE + "/" + SnapfloorState.FLOOR_EVIDENCE_KEY);
+        assertThrows(TransientCheckException.class,
+                () -> SnapshotCommitmentService.retainedSlotOrNull(store, cp),
+                "a floor without persisted completion evidence defers");
+
+        f.pos.remove(SnapfloorState.SERVICE + "/" + SnapfloorState.FLOOR_KEY);
+        assertNull(SnapshotCommitmentService.retainedSlotOrNull(store, cp),
                 "no retained blocks.slot row and no floor metadata is absent, not a slot");
 
-        when(store.getPosState(SnapfloorState.SERVICE, SnapfloorState.FLOOR_KEY))
-                .thenReturn(new byte[] { 1, 2, 3 });
+        f.pos.put(SnapfloorState.SERVICE + "/" + SnapfloorState.FLOOR_KEY,
+                new byte[] { 1, 2, 3 });
         assertThrows(TransientCheckException.class,
-                () -> SnapshotCommitmentService.retainedSlotOrNull(store, Sha256Hash.wrap(cp)),
+                () -> SnapshotCommitmentService.retainedSlotOrNull(store, cp),
                 "corrupt snapfloor metadata defers");
+    }
+
+    @Test
+    void configuredEraIsThreadedIntoProviderAndIsolatesTheCache() throws Exception {
+        byte[] cpHash = fill(61);
+        byte[] eraOne = commitment(62);
+        byte[] eraTwo = commitment(63);
+        java.util.List<Long> providerEras = new java.util.ArrayList<>();
+        SnapshotCommitmentService.CommitmentProvider provider =
+                new SnapshotCommitmentService.CommitmentProvider() {
+                    @Override
+                    public byte[] snapshotCommitment(BlockStoreInterface store,
+                            NetworkParameters params, Sha256Hash cp, long cl, long slot,
+                            long epoch, SnapshotSelector.Witness witness) {
+                        throw new AssertionError("era-0 overload must not run for era 1/2");
+                    }
+
+                    @Override
+                    public byte[] snapshotCommitment(BlockStoreInterface store,
+                            NetworkParameters params, Sha256Hash cp, long cl, long slot,
+                            long epoch, SnapshotSelector.Witness witness, long eraId) {
+                        providerEras.add(eraId);
+                        return eraId == 1L ? eraOne : eraTwo;
+                    }
+                };
+        SnapshotCommitmentService service = new SnapshotCommitmentService(provider,
+                (store, params, bh, cl, slot, parent) -> selection(cpHash, 2 * SLOTS, SLOTS, 1L),
+                1L);
+        BlockStoreInterface store = emptyStore();
+
+        assertEquals(Sha256Hash.wrap(eraOne), service.expectedCommitmentForCandidate(store,
+                configuredParams(), SLOTS, 2 * SLOTS, Sha256Hash.of(fill(1))));
+        // Same checkpoint/selection, different configured era must recompute.
+        service.setExpectedEraId(2L);
+        assertEquals(Sha256Hash.wrap(eraTwo), service.expectedCommitmentForCandidate(store,
+                configuredParams(), SLOTS, 2 * SLOTS, Sha256Hash.of(fill(1))));
+        assertEquals(java.util.List.of(1L, 2L), providerEras,
+                "the configured era must be passed to the era-aware provider");
+        // Returning to era 1 reuses its own cached entry, never era 2's value.
+        service.setExpectedEraId(1L);
+        assertEquals(Sha256Hash.wrap(eraOne), service.expectedCommitmentForCandidate(store,
+                configuredParams(), SLOTS, 2 * SLOTS, Sha256Hash.of(fill(1))));
+        assertEquals(2, providerEras.size(), "era-1 cache entry must be reused");
+    }
+
+    @Test
+    void providerWithoutEraSupportFailsClosedForNonDefaultEra() throws Exception {
+        SnapshotCommitmentService legacy = new SnapshotCommitmentService(
+                (store, params, cp, cl, slot, epoch, witness) -> commitment(64),
+                (store, params, bh, cl, slot, parent) -> selection(fill(65), 2 * SLOTS, SLOTS, 1L));
+        legacy.setExpectedEraId(3L);
+
+        assertThrows(TransientCheckException.class,
+                () -> legacy.expectedCommitmentForCandidate(emptyStore(), configuredParams(),
+                        SLOTS, 2 * SLOTS, Sha256Hash.of(fill(1))),
+                "a provider that cannot compute a non-default era must fail closed");
+        assertThrows(IllegalArgumentException.class, () -> legacy.setExpectedEraId(-1L));
     }
 
     @Test

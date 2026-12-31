@@ -4,27 +4,31 @@ import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
-import static org.mockito.ArgumentMatchers.anyString;
-import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.when;
 
 import java.nio.charset.StandardCharsets;
+import java.util.List;
 
 import org.junit.jupiter.api.Test;
 
 import net.bigtai.core.Sha256Hash;
+import net.bigtai.params.NetworkParameters;
+import net.bigtai.params.TestParams;
 import net.bigtai.server.data.TransientCheckException;
 import net.bigtai.state.SnapshotConstants;
 import net.bigtai.state.SnapshotFloorVerifier;
+import net.bigtai.state.SnapshotRecords;
+import net.bigtai.state.SnapshotRecords.FloorTerminator;
 import net.bigtai.state.StateCodec;
 import net.bigtai.store.BlockStoreInterface;
+import net.bigtai.store.VerifiedFloorFixture;
 
 /**
- * Finding 6: the durable {@code floor_<C>} terminator loader validates through
- * the canonical {@link SnapshotFloorVerifier#verifyTerminator} rules (window
- * bounds, canonical row order, mandatory hashes and header ranges) and fails
- * closed with {@link TransientCheckException} instead of trusting a weakly
- * parsed record that then feeds consensus finality.
+ * Finding 6 + U6: the durable {@code floor_<C>} terminator is only usable when
+ * it belongs to the current verified floor baseline. Every canonical rule of
+ * {@link SnapshotFloorVerifier#verifyTerminator} applies, stale/orphan
+ * terminators are ignored (never used as a shortcut), and the current
+ * terminator is bound to the authenticated lookback evidence and persisted
+ * floor.
  */
 class AncestryCheckpointIndexFloorTest {
 
@@ -44,21 +48,13 @@ class AncestryCheckpointIndexFloorTest {
     }
 
     private static String bRow(Sha256Hash beacon, long cl, long epoch, boolean epochStart) {
-        return "B|" + hex(beacon.getBytes()) + "|" + cl + "|" + epoch + "|" + (epochStart ? "1" : "0")
-                + "\n";
+        return "B|" + hex(beacon.getBytes()) + "|" + cl + "|" + epoch + "|"
+                + (epochStart ? "1" : "0") + "\n";
     }
 
     private static String cRow(Sha256Hash block, long confirmingCl, Sha256Hash beacon) {
         return "C|" + hex(block.getBytes()) + "|" + confirmingCl + "|"
                 + (beacon == null ? "-" : hex(beacon.getBytes())) + "\n";
-    }
-
-    private static String eRow(long position, Sha256Hash block, char kind, Sha256Hash txHash,
-            Sha256Hash beacon) {
-        return "E|" + position + "|" + hex(block.getBytes()) + "|" + kind + "|"
-                + hex(new byte[] { 1, 2, 3 }) + "|10|" + hex(new byte[] { 4 }) + "|"
-                + (txHash == null ? "-" : hex(txHash.getBytes())) + "|0|1|"
-                + (beacon == null ? "-" : hex(beacon.getBytes())) + "|0|1\n";
     }
 
     private static byte[] record(Sha256Hash checkpoint, long epoch, long highestFinalized,
@@ -76,19 +72,33 @@ class AncestryCheckpointIndexFloorTest {
         return sb.toString().getBytes(StandardCharsets.UTF_8);
     }
 
-    private static BlockStoreInterface storeWithFloor(Sha256Hash checkpoint, byte[] floor)
+    private static NetworkParameters params() {
+        TestParams params = new TestParams();
+        params.setSlotsPerEpoch(SLOTS);
+        return params;
+    }
+
+    private static VerifiedFloorFixture fixture(Sha256Hash checkpoint, long epoch,
+            List<FloorTerminator.BeaconRow> beacons, List<FloorTerminator.ConfirmedRow> confirmed)
             throws Exception {
-        BlockStoreInterface store = mock(BlockStoreInterface.class);
-        when(store.getPosState(anyString(), anyString())).thenAnswer(inv -> {
-            String service = inv.getArgument(0);
-            String key = inv.getArgument(1);
-            if (AncestryCheckpointIndex.SERVICE.equals(service)
-                    && key.equals(AncestryCheckpointIndex.floorKey(checkpoint))) {
-                return floor;
-            }
-            return null;
-        });
-        return store;
+        return new VerifiedFloorFixture(params(), CL, epoch, CL * SLOTS, 0L, checkpoint,
+                SnapshotRecords.SnapshotFloor.FLOOR_SOURCE_LOCAL, beacons, confirmed,
+                List.of()).seed();
+    }
+
+    private static void assertCanonicalRejected(byte[] raw) {
+        assertThrows(SnapshotFloorVerifier.CorruptFloorException.class,
+                () -> SnapshotFloorVerifier.verifyTerminator(FloorTerminator.fromBytes(raw), SLOTS));
+    }
+
+    private static VerifiedFloorFixture emptyFixture(Sha256Hash checkpoint) throws Exception {
+        return fixture(checkpoint, EPOCH, List.of(), List.of());
+    }
+
+    private static void putRawTerminator(VerifiedFloorFixture f, Sha256Hash checkpoint,
+            byte[] raw) {
+        f.pos.put(AncestryCheckpointIndex.SERVICE + "/"
+                + AncestryCheckpointIndex.floorKey(checkpoint), raw);
     }
 
     @Test
@@ -103,12 +113,13 @@ class AncestryCheckpointIndexFloorTest {
         Sha256Hash first = StateCodec.compareUnsigned(low.getBytes(), high.getBytes()) < 0
                 ? low : high;
         Sha256Hash second = first == low ? high : low;
-        byte[] floor = record(c, EPOCH, EPOCH - 1,
-                bRow(first, CL, EPOCH, true) + bRow(second, CL, EPOCH, true));
-        BlockStoreInterface store = storeWithFloor(c, floor);
+        VerifiedFloorFixture f = fixture(c, EPOCH,
+                List.of(new FloorTerminator.BeaconRow(first.getBytes(), CL, EPOCH, true),
+                        new FloorTerminator.BeaconRow(second.getBytes(), CL, EPOCH, true)),
+                List.of());
 
         AncestryCheckpointIndex.FloorTerminator loaded =
-                AncestryCheckpointIndex.loadFloor(store, c, SLOTS);
+                AncestryCheckpointIndex.loadFloor(f.store(), c, SLOTS);
         assertEquals(2, loaded.beacons().size());
         assertArrayEquals(first.getBytes(), loaded.beacons().get(0).hash().getBytes(),
                 "B| rows must stay in canonical BEACON_ORDER");
@@ -125,101 +136,180 @@ class AncestryCheckpointIndexFloorTest {
         Sha256Hash first = StateCodec.compareUnsigned(low.getBytes(), high.getBytes()) < 0
                 ? low : high;
         Sha256Hash second = first == low ? high : low;
-        // Reversed order inside the same chainlength.
-        byte[] floor = record(c, EPOCH, EPOCH - 1,
-                bRow(second, CL, EPOCH, true) + bRow(first, CL, EPOCH, true));
-        BlockStoreInterface store = storeWithFloor(c, floor);
+        VerifiedFloorFixture f = emptyFixture(c);
+        putRawTerminator(f, c, record(c, EPOCH, EPOCH - 1,
+                bRow(second, CL, EPOCH, true) + bRow(first, CL, EPOCH, true)));
         assertThrows(TransientCheckException.class,
-                () -> AncestryCheckpointIndex.loadFloor(store, c, SLOTS));
+                () -> AncestryCheckpointIndex.loadFloor(f.store(), c, SLOTS));
         assertThrows(TransientCheckException.class,
-                () -> AncestryCheckpointIndex.loadFloor(store, c),
-                "canonical ordering is slots-independent and always enforced");
+                () -> AncestryCheckpointIndex.loadFloor(f.store(), c));
     }
 
     @Test
     void windowViolatingRowsDeferWithTheChainSlotsPerEpoch() throws Exception {
         Sha256Hash c = hash(7);
         long belowWindow = CL - SnapshotConstants.wConfirmed(SLOTS) - 1;
-        byte[] floor = record(c, EPOCH, EPOCH - 1, bRow(hash(20), belowWindow,
-                belowWindow / SLOTS, false));
-        BlockStoreInterface store = storeWithFloor(c, floor);
+        VerifiedFloorFixture f = emptyFixture(c);
+        putRawTerminator(f, c, record(c, EPOCH, EPOCH - 1,
+                bRow(hash(20), belowWindow, belowWindow / SLOTS, false)));
         assertThrows(TransientCheckException.class,
-                () -> AncestryCheckpointIndex.loadFloor(store, c, SLOTS),
+                () -> AncestryCheckpointIndex.loadFloor(f.store(), c, SLOTS),
                 "a B| row below the R15 window must defer");
-        // The slots-independent overload cannot compute the window; it still
-        // validates every other canonical rule.
-        AncestryCheckpointIndex.FloorTerminator loaded =
-                AncestryCheckpointIndex.loadFloor(store, c);
-        assertEquals(1, loaded.beacons().size());
+        assertThrows(TransientCheckException.class,
+                () -> AncestryCheckpointIndex.loadFloor(f.store(), c),
+                "the slots-aware loader resolves slots from params and validates the window");
     }
 
     @Test
     void wrongBeaconEpochDerivationDefersWithSlots() throws Exception {
         Sha256Hash c = hash(8);
         // B| row epoch disagrees with chainlength / slotsPerEpoch.
-        byte[] floor = record(c, EPOCH, EPOCH - 1, bRow(hash(21), CL, EPOCH - 1, true));
-        BlockStoreInterface store = storeWithFloor(c, floor);
+        VerifiedFloorFixture f = emptyFixture(c);
+        putRawTerminator(f, c, record(c, EPOCH, EPOCH - 1,
+                bRow(hash(21), CL, EPOCH - 1, true)));
         assertThrows(TransientCheckException.class,
-                () -> AncestryCheckpointIndex.loadFloor(store, c, SLOTS));
+                () -> AncestryCheckpointIndex.loadFloor(f.store(), c, SLOTS));
     }
 
     @Test
-    void nullMandatoryHashesDefer() throws Exception {
+    void nullMandatoryHashesDefer() {
         Sha256Hash c = hash(9);
         // C| row without a confirming beacon: the text codec accepts a "-"
         // field, the canonical rules refuse it.
-        byte[] floor = record(c, EPOCH, EPOCH - 1,
-                bRow(c, CL, EPOCH, true) + cRow(hash(30), CL, null));
-        BlockStoreInterface store = storeWithFloor(c, floor);
-        assertThrows(TransientCheckException.class,
-                () -> AncestryCheckpointIndex.loadFloor(store, c, SLOTS));
-        assertThrows(TransientCheckException.class,
-                () -> AncestryCheckpointIndex.loadFloor(store, c));
+        assertCanonicalRejected(record(c, EPOCH, EPOCH - 1,
+                bRow(c, CL, EPOCH, true) + cRow(hash(30), CL, null)));
     }
 
     @Test
     void nullableOptionalHashesLoadWithoutFailing() throws Exception {
         Sha256Hash c = hash(10);
         // txHash and confirmingBeacon are optional in the E| row format.
-        byte[] floor = record(c, EPOCH, EPOCH - 1,
-                bRow(c, CL, EPOCH, true) + eRow(CL - 2, hash(31), 'S', null, null));
-        BlockStoreInterface store = storeWithFloor(c, floor);
+        FloorTerminator.EventRow event = new FloorTerminator.EventRow(CL - 2, hash(31).getBytes(),
+                'S', new byte[] {1, 2, 3}, java.math.BigInteger.TEN, new byte[] {4}, null, 0L,
+                1L, null, 0L, true);
+        VerifiedFloorFixture f = new VerifiedFloorFixture(params(), CL, EPOCH, CL * SLOTS, 0L,
+                c, SnapshotRecords.SnapshotFloor.FLOOR_SOURCE_LOCAL,
+                List.of(new FloorTerminator.BeaconRow(c.getBytes(), CL, EPOCH, true)), List.of(),
+                List.of(event)).seed();
         AncestryCheckpointIndex.FloorTerminator loaded =
-                AncestryCheckpointIndex.loadFloor(store, c, SLOTS);
+                AncestryCheckpointIndex.loadFloor(f.store(), c, SLOTS);
         assertEquals(1, loaded.events().size());
         assertNull(loaded.events().get(0).txHash());
         assertNull(loaded.events().get(0).confirmingBeacon());
     }
 
     @Test
-    void headerRangeViolationsDefer() throws Exception {
+    void headerRangeViolationsDefer() {
         Sha256Hash c = hash(11);
         // highestFinalizedEpoch must stay strictly below the checkpoint epoch.
-        byte[] floor = record(c, EPOCH, EPOCH, "");
-        BlockStoreInterface store = storeWithFloor(c, floor);
-        assertThrows(TransientCheckException.class,
-                () -> AncestryCheckpointIndex.loadFloor(store, c, SLOTS));
-        assertThrows(TransientCheckException.class,
-                () -> AncestryCheckpointIndex.loadFloor(store, c));
+        assertCanonicalRejected(record(c, EPOCH, EPOCH, ""));
     }
 
     @Test
     void duplicateBeaconIdentityDefers() throws Exception {
         Sha256Hash c = hash(12);
-        byte[] floor = record(c, EPOCH, EPOCH - 1,
-                bRow(hash(22), CL, EPOCH, true) + bRow(hash(22), CL, EPOCH, true));
-        BlockStoreInterface store = storeWithFloor(c, floor);
+        VerifiedFloorFixture f = emptyFixture(c);
+        putRawTerminator(f, c, record(c, EPOCH, EPOCH - 1,
+                bRow(hash(22), CL, EPOCH, true) + bRow(hash(22), CL, EPOCH, true)));
         assertThrows(TransientCheckException.class,
-                () -> AncestryCheckpointIndex.loadFloor(store, c, SLOTS));
+                () -> AncestryCheckpointIndex.loadFloor(f.store(), c, SLOTS));
     }
 
     @Test
     void canonicalVerifierAcceptsTheSameRecord() throws Exception {
         Sha256Hash c = hash(13);
         byte[] floor = record(c, EPOCH, EPOCH - 1, bRow(c, CL, EPOCH, true));
-        SnapshotFloorVerifier.verifyTerminator(
-                net.bigtai.state.SnapshotRecords.FloorTerminator.fromBytes(floor), SLOTS);
-        assertEquals(1, AncestryCheckpointIndex.loadFloor(storeWithFloor(c, floor), c, SLOTS)
-                .beacons().size());
+        SnapshotFloorVerifier.verifyTerminator(FloorTerminator.fromBytes(floor), SLOTS);
+        VerifiedFloorFixture f = fixture(c, EPOCH,
+                List.of(new FloorTerminator.BeaconRow(c.getBytes(), CL, EPOCH, true)),
+                List.of());
+        assertEquals(1, AncestryCheckpointIndex.loadFloor(f.store(), c, SLOTS).beacons().size());
+    }
+
+    // ------------------------------------------------------------------
+    // U6: stale, orphan, unbound and tampered terminators are refused
+    // ------------------------------------------------------------------
+
+    @Test
+    void staleTerminatorAtAnOrphanCheckpointIsNotUsedAsAShortcut() throws Exception {
+        Sha256Hash current = hash(40);
+        Sha256Hash orphan = hash(41);
+        VerifiedFloorFixture f = fixture(current, EPOCH,
+                List.of(new FloorTerminator.BeaconRow(current.getBytes(), CL, EPOCH, true)),
+                List.of());
+        // Seed a stale/orphan terminator for another checkpoint.
+        VerifiedFloorFixture other = fixture(orphan, EPOCH,
+                List.of(new FloorTerminator.BeaconRow(orphan.getBytes(), CL, EPOCH, true)),
+                List.of());
+        f.pos.put(AncestryCheckpointIndex.SERVICE + "/"
+                        + AncestryCheckpointIndex.floorKey(orphan),
+                other.terminator.toBytes());
+        assertNull(AncestryCheckpointIndex.loadFloor(f.store(), orphan, SLOTS),
+                "an orphan terminator must not authorize a finality shortcut");
+        // The deterministic walk has no bodies for the orphan and fails closed
+        // rather than accepting the orphan terminator's finality.
+        CasperService.AncestryFinality fin = CasperService.finalityOnAncestry(orphan, CL,
+                f.store(), SLOTS, EPOCH);
+        assertEquals(false, fin.complete);
+        // The current verified floor still loads.
+        assertEquals(CL, AncestryCheckpointIndex.loadFloor(f.store(), current, SLOTS)
+                .chainlength());
+    }
+
+    @Test
+    void terminatorWithoutAnyCurrentFloorFailsClosed() throws Exception {
+        Sha256Hash c = hash(42);
+        VerifiedFloorFixture f = fixture(c, EPOCH,
+                List.of(new FloorTerminator.BeaconRow(c.getBytes(), CL, EPOCH, true)),
+                List.of());
+        f.pos.remove("snapfloor/floor");
+        assertThrows(TransientCheckException.class,
+                () -> AncestryCheckpointIndex.loadFloor(f.store(), c, SLOTS));
+    }
+
+    @Test
+    void tamperedTerminatorFinalityAndDigestFailClosed() throws Exception {
+        Sha256Hash c = hash(43);
+        List<FloorTerminator.BeaconRow> rows =
+                List.of(new FloorTerminator.BeaconRow(c.getBytes(), CL, EPOCH, true));
+
+        // Tampered H| highestFinalizedEpoch: not bound to lookback:finality.
+        VerifiedFloorFixture finality = fixture(c, EPOCH, rows, List.of());
+        FloorTerminator tamperedFinality = new FloorTerminator(
+                new FloorTerminator.Header(c.getBytes(), CL, EPOCH, CL * SLOTS, EPOCH - 2,
+                        true),
+                finality.terminator.beacons, finality.terminator.confirmed,
+                finality.terminator.events, finality.terminator.digest);
+        finality.pos.put(AncestryCheckpointIndex.SERVICE + "/"
+                        + AncestryCheckpointIndex.floorKey(c),
+                tamperedFinality.toBytes());
+        assertThrows(TransientCheckException.class,
+                () -> AncestryCheckpointIndex.loadFloor(finality.store(), c, SLOTS),
+                "a tampered H| finality line must not authorize the finality shortcut");
+
+        // Tampered D| digest row: not bound to lookback:floorterm/floor.
+        VerifiedFloorFixture digest = fixture(c, EPOCH, rows, List.of());
+        FloorTerminator tamperedDigest = new FloorTerminator(digest.terminator.header,
+                digest.terminator.beacons, digest.terminator.confirmed,
+                digest.terminator.events,
+                new FloorTerminator.DigestRow(hash(50).getBytes(),
+                        digest.terminator.digest.snapshotId,
+                        digest.terminator.digest.snapshotCommitment,
+                        digest.terminator.digest.coverageDigest));
+        digest.pos.put(AncestryCheckpointIndex.SERVICE + "/"
+                        + AncestryCheckpointIndex.floorKey(c), tamperedDigest.toBytes());
+        assertThrows(TransientCheckException.class,
+                () -> AncestryCheckpointIndex.loadFloor(digest.store(), c, SLOTS),
+                "a tampered D| binding must be refused");
+
+        // Tampered rows: a row not carried by the authenticated lookback:floorterm leaf.
+        VerifiedFloorFixture tamperedRows = fixture(c, EPOCH, rows, List.of());
+        FloorTerminator rowTampered = new FloorTerminator(tamperedRows.terminator.header,
+                List.of(new FloorTerminator.BeaconRow(hash(51).getBytes(), CL, EPOCH, true)),
+                List.of(), List.of(), tamperedRows.terminator.digest);
+        tamperedRows.pos.put(AncestryCheckpointIndex.SERVICE + "/"
+                        + AncestryCheckpointIndex.floorKey(c), rowTampered.toBytes());
+        assertThrows(TransientCheckException.class,
+                () -> AncestryCheckpointIndex.loadFloor(tamperedRows.store(), c, SLOTS));
     }
 }

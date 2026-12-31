@@ -235,6 +235,70 @@ class SnapfloorStateTest {
         assertNull(state.loadPendingCompletion());
     }
 
+    private static SnapshotImportCoordinator.Completion evidenceCompletion(SnapshotFloor f,
+            LookbackCodec.HdrchainEntry hdrchain) {
+        byte[] moduleRoot = hash(20);
+        FloorMembership membership = new FloorMembership(hash(4), hash(7), 5000L,
+                List.of(new MembershipModule("core", moduleRoot, 1L, 42L + 36L + 5L, hash(30))));
+        FloorMembershipImage image = new FloorMembershipImage(moduleRoot, 1L,
+                List.of(new ImageLeaf(keyMaterial("blocks", new byte[] { 1, 2, 3 }), hash(31))));
+        HeaderChainAnchor anchor = new HeaderChainAnchor(5000L, hash(3), 311L, hash(8));
+        FloorTerminator terminator = new FloorTerminator(
+                new FloorTerminator.Header(hash(3), 5000L, 625L, 4000L, 624L, true),
+                List.of(), List.of(), List.of(),
+                new FloorTerminator.DigestRow(hash(4), hash(5), hash(6), hash(7)));
+        LookbackCodec.FinalityEntry finality = new LookbackCodec.FinalityEntry(624L, hash(40),
+                true);
+        LookbackCodec.CkptEntry ckpt = new LookbackCodec.CkptEntry(625L, hash(3), 5000L, true,
+                false);
+        LookbackCodec.JustEntry just = new LookbackCodec.JustEntry(625L, 624L, hash(40), 625L,
+                hash(3), true);
+        LookbackCodec.CkptEntry finalizedCkpt = new LookbackCodec.CkptEntry(624L, hash(40), 4992L,
+                true, true);
+        LookbackCodec.JustEntry finalizedJust = new LookbackCodec.JustEntry(624L, 623L, hash(41),
+                624L, hash(40), true);
+        SnapshotFloorVerifier.LookbackEvidence evidence =
+                new SnapshotFloorVerifier.LookbackEvidence(finality,
+                        new LookbackCodec.FloorTermEntry(List.of(), List.of(), List.of()), ckpt,
+                        just, finalizedCkpt, finalizedJust, hdrchain);
+        return new SnapshotImportCoordinator.Completion(f, membership, Map.of("core", image),
+                anchor, terminator, 624L, true, null, evidence, null);
+    }
+
+    @Test
+    void floorEvidenceRoundTripsHdrchainAndLegacyV1Decodes() throws Exception {
+        assertNull(state.loadFloorEvidence());
+        SnapshotFloor f = floor();
+        LookbackCodec.HdrchainEntry hdrchain = new LookbackCodec.HdrchainEntry(311L, hash(42));
+        SnapshotImportCoordinator.Completion completion = evidenceCompletion(f, hdrchain);
+        state.saveFloorEvidence(completion);
+        assertNotNull(pos.get(SnapfloorState.SERVICE + "\0" + SnapfloorState.FLOOR_EVIDENCE_KEY));
+
+        SnapshotImportCoordinator.Completion loaded = state.loadFloorEvidence();
+        assertNotNull(loaded);
+        assertArrayEquals(f.encode(), loaded.floor().encode());
+        assertNotNull(loaded.lookbackEvidence().hdrchain());
+        assertArrayEquals(hdrchain.valueBytes(), loaded.lookbackEvidence().hdrchain().valueBytes());
+        assertEquals(311L, loaded.lookbackEvidence().hdrchain().anchorChainlength);
+        assertArrayEquals(hash(42), loaded.lookbackEvidence().hdrchain().headerChainDigest);
+
+        // A legacy v1 record carries no hdrchain field and must still decode.
+        SnapshotImportCoordinator.Completion noHdrchain = evidenceCompletion(f, null);
+        byte[] v2 = SnapshotCompletionRecord.encode(noHdrchain);
+        byte[] v1 = java.util.Arrays.copyOf(v2, v2.length - 1);
+        v1[0] = 0;
+        v1[1] = 1;
+        SnapshotImportCoordinator.Completion legacy = SnapshotCompletionRecord.decode(v1);
+        assertNotNull(legacy.lookbackEvidence());
+        assertNull(legacy.lookbackEvidence().hdrchain());
+        assertEquals(624L, legacy.expectedHighestFinalizedEpoch());
+
+        state.clearFloorEvidence();
+        assertNull(state.loadFloorEvidence());
+        state.clearFloorEvidence();
+        assertNull(state.loadFloorEvidence());
+    }
+
     @Test
     void corruptStoredBytesAreReportedNotTreatedAsAbsent() {
         pos.put(SnapfloorState.SERVICE + "\0" + SnapfloorState.FLOOR_KEY, new byte[] { 1, 2, 3 });
@@ -250,5 +314,9 @@ class SnapfloorStateTest {
         pos.put(SnapfloorState.SERVICE + "\0" + SnapfloorState.PENDING_COMPLETION_KEY,
                 new byte[] { 9, 10 });
         assertThrows(BlockStoreException.class, () -> state.loadPendingCompletion());
+
+        pos.put(SnapfloorState.SERVICE + "\0" + SnapfloorState.FLOOR_EVIDENCE_KEY,
+                new byte[] { 11, 12 });
+        assertThrows(BlockStoreException.class, () -> state.loadFloorEvidence());
     }
 }

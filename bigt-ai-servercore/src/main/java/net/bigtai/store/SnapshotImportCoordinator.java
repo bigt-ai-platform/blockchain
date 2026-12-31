@@ -496,12 +496,6 @@ public final class SnapshotImportCoordinator {
         // or value-tampered row), and no unowned store key may be supplied.
         validateStagedStoreNames(request);
         validateStagedRowsMatchMembership(request);
-        // Recovery on this coordinator (crash between PREPARED/COMMITTED and
-        // completion) must validate the same chain parameters and pinned
-        // anchor the import was accepted under, even when the coordinator was
-        // built with defaults.
-        this.slotsPerEpoch = chainExpectation.slotsPerEpoch();
-        this.expectation = chainExpectation;
 
         // R17/R24: the authoritative floor may only be replaced by a strictly
         // higher verified floor (or an identical idempotent floor). Enforce
@@ -572,6 +566,14 @@ public final class SnapshotImportCoordinator {
             coreJournal.saveJournal(prepared);
             coreJournal.saveJournal(committedJournal);
             committed = true;
+            // Recovery on this coordinator (crash between PREPARED/COMMITTED and
+            // completion) must validate the same chain parameters and pinned
+            // anchor the import was accepted under, even when the coordinator was
+            // built with defaults. Only adopt the expectation once every
+            // precondition and the COMMITTED journal are durable, so a refused
+            // import never poisons the coordinator's trust expectation.
+            this.slotsPerEpoch = chainExpectation.slotsPerEpoch();
+            this.expectation = chainExpectation;
 
             rollForwardSwaps(committedJournal, floor.checkpointHash);
             verifyAllMarkers(committedJournal, floor.checkpointHash);

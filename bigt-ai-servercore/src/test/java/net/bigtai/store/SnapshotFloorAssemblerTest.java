@@ -19,6 +19,7 @@ import org.junit.jupiter.api.Test;
 import net.bigtai.exception.BlockStoreException;
 import net.bigtai.state.CoverageManifest;
 import net.bigtai.state.LookbackCodec;
+import net.bigtai.state.SnapshotConstants;
 import net.bigtai.state.SnapshotFloorVerifier;
 import net.bigtai.state.SnapshotRecords;
 import net.bigtai.state.StateCodec;
@@ -65,6 +66,8 @@ public class SnapshotFloorAssemblerTest {
         // Authenticated finality singleton and the checkpoint-epoch ckpt entry
         // that binds the floor checkpoint (h(4), CL) to its logical epoch.
         lookback.add(new LookbackCodec.FinalityEntry(EPOCH - 1, h(7), true).toLeaf());
+        lookback.add(new LookbackCodec.HdrchainEntry(
+                SnapshotConstants.expectedHeaderAnchorChainlength(CL, SLOTS), h(6)).toLeaf());
         lookback.add(new LookbackCodec.CkptEntry(EPOCH, h(4), CL, true, false).toLeaf());
         lookback.add(new LookbackCodec.CkptEntry(EPOCH - 1, h(7), CL - SLOTS, true, true).toLeaf());
         lookback.add(new LookbackCodec.JustEntry(EPOCH, EPOCH - 1, h(7), EPOCH, h(4), true)

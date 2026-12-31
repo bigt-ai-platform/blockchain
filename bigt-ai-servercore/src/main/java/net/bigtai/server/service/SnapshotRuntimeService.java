@@ -34,11 +34,20 @@ public class SnapshotRuntimeService {
     @Autowired(required = false)
     private CacheBlockService cacheBlockService;
 
+    @Autowired(required = false)
+    private SnapshotRuntimeSettings runtimeSettings;
+
     private volatile SnapshotImportCoordinator importCoordinator;
     private volatile SnapshotServingLifecycle.Binding binding;
     private volatile SnapshotPostImportHooks postImportHooks;
     private volatile SnapshotVoteCollector voteCollector;
     private volatile SnapshotRuntimeCoordinator coordinator;
+
+    /** Explicit runtime settings injection for tests/bootstrap wiring. */
+    public void setRuntimeSettings(SnapshotRuntimeSettings runtimeSettings) {
+        this.runtimeSettings = runtimeSettings;
+        this.coordinator = null;
+    }
 
     /** Explicit wiring for module/startup services (all arguments optional except none). */
     public synchronized void attach(SnapshotImportCoordinator importCoordinator,
@@ -67,9 +76,11 @@ public class SnapshotRuntimeService {
         SnapshotPostImportHooks hooks = postImportHooks != null
                 ? postImportHooks
                 : SnapshotPostImportHooks.standard(cacheBlockService);
+        SnapshotRuntimeSettings settings = runtimeSettings;
+        long eraId = settings != null ? settings.getEraId() : 0L;
         SnapshotRuntimeCoordinator created = new SnapshotRuntimeCoordinator(
                 (SnapshotRuntimeCoordinator.StoreSource) storeService::getStore,
-                effectiveBinding, hooks, importCoordinator, voteCollector);
+                effectiveBinding, hooks, importCoordinator, voteCollector, eraId);
         if (p2pRelayService != null) {
             p2pRelayService.setSnapshotReadiness(created.readiness());
         }

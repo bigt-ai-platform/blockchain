@@ -37,6 +37,14 @@ public final class SnapfloorState {
      * forward after a process restart.
      */
     public static final String PENDING_COMPLETION_KEY = "pendingcompletion";
+    /**
+     * Node-local verified floor evidence persisted in the same atomic
+     * completion transaction as the floor: the verified lookback evidence
+     * (finality/hdrchain/floorterm/ckpt/just entries) and the expected
+     * finality values that bind the stored floor terminator's finality fields
+     * to the authenticated {@code lookback} module leaves.
+     */
+    public static final String FLOOR_EVIDENCE_KEY = "floorevidence";
     public static final String MEMBERSHIP_KEY = "membership";
     public static final String MODULE_TREE_PREFIX = "mtree_";
     public static final String HEADER_CHAIN_PREFIX = "hdranchain_";
@@ -131,6 +139,37 @@ public final class SnapfloorState {
         byte[] raw = store.getPosState(SERVICE, PENDING_COMPLETION_KEY);
         if (raw != null) {
             store.deletePosState(SERVICE, PENDING_COMPLETION_KEY);
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // verified floor evidence (completion-time binding, restart reload)
+    // ------------------------------------------------------------------
+
+    public void saveFloorEvidence(SnapshotImportCoordinator.Completion completion)
+            throws BlockStoreException {
+        if (completion == null) {
+            throw new IllegalArgumentException("completion is required");
+        }
+        store.savePosState(SERVICE, FLOOR_EVIDENCE_KEY,
+                SnapshotCompletionRecord.encode(completion));
+    }
+
+    /** The persisted verified floor evidence, or {@code null} when absent. */
+    public SnapshotImportCoordinator.Completion loadFloorEvidence()
+            throws BlockStoreException {
+        byte[] raw = store.getPosState(SERVICE, FLOOR_EVIDENCE_KEY);
+        if (raw == null) {
+            return null;
+        }
+        return SnapshotCompletionRecord.decode(raw);
+    }
+
+    /** Clears the verified floor evidence key when present. */
+    public void clearFloorEvidence() throws BlockStoreException {
+        byte[] raw = store.getPosState(SERVICE, FLOOR_EVIDENCE_KEY);
+        if (raw != null) {
+            store.deletePosState(SERVICE, FLOOR_EVIDENCE_KEY);
         }
     }
 

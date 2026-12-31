@@ -359,6 +359,30 @@ public class SnapshotRootCacheTest {
     }
 
     @Test
+    void configuredEraIsPartOfTheRootCacheKeyAndIsolation() throws Exception {
+        SnapshotRootCache cache = new SnapshotRootCache();
+        Sha256Hash checkpoint = cp("era-key");
+        SnapshotRootCache.Key era0 = SnapshotRootCache.keyFor(PARAMS, checkpoint, 0L,
+                genesis(), SnapshotFloor.FLOOR_SOURCE_LOCAL);
+        SnapshotRootCache.Key era1 = SnapshotRootCache.keyFor(PARAMS, checkpoint, 1L,
+                genesis(), SnapshotFloor.FLOOR_SOURCE_LOCAL);
+        assertTrue(!era0.equals(era1), "the configured era must change the cache key");
+        AtomicInteger loads = new AtomicInteger();
+        SnapshotComputation.Result a = cache.getOrCompute(era0,
+                countingLoader(loads, minimalResult(checkpoint, 10, 40, 2, 1)));
+        SnapshotComputation.Result b = cache.getOrCompute(era1,
+                countingLoader(loads, minimalResult(checkpoint, 10, 40, 2, 1)));
+        assertNotNull(a);
+        assertNotNull(b);
+        assertEquals(2, loads.get(), "era 1 must not reuse an era-0 cached body");
+        assertEquals(2, cache.size());
+
+        BlockStoreInterface store = mock(BlockStoreInterface.class);
+        assertThrows(IllegalArgumentException.class,
+                () -> cache.snapshotCommitment(store, PARAMS, checkpoint, 10, 40, 2, null, -1L));
+    }
+
+    @Test
     void snapshotCommitmentRequiresPostgresStoreLikeTheProductionProvider() {
         SnapshotRootCache cache = new SnapshotRootCache();
         BlockStoreInterface store = mock(BlockStoreInterface.class);

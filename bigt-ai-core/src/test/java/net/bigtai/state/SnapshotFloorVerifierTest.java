@@ -49,7 +49,10 @@ public class SnapshotFloorVerifierTest {
                     new LookbackCodec.FloorTermEntry(List.of(), List.of(), List.of()),
                     new LookbackCodec.CkptEntry(0L, checkpointHash, chainlength, true, true),
                     new LookbackCodec.JustEntry(0L, -1L, new byte[32], 0L, checkpointHash, true),
-                    null, null);
+                    null, null,
+                    new LookbackCodec.HdrchainEntry(
+                            SnapshotConstants.expectedHeaderAnchorChainlength(chainlength, SLOTS),
+                            bytes(12)));
         }
         long finalizedEpoch = epoch - 1L;
         long finalizedBoundary = Math.multiplyExact(finalizedEpoch, SLOTS);
@@ -66,7 +69,10 @@ public class SnapshotFloorVerifierTest {
                 new LookbackCodec.FinalityEntry(finalizedEpoch, FINALITY_HASH, true),
                 new LookbackCodec.FloorTermEntry(List.of(), List.of(), List.of()),
                 new LookbackCodec.CkptEntry(epoch, checkpointHash, chainlength, true, false),
-                checkpointJust, finalizedCkpt, finalizedJust);
+                checkpointJust, finalizedCkpt, finalizedJust,
+                new LookbackCodec.HdrchainEntry(
+                        SnapshotConstants.expectedHeaderAnchorChainlength(chainlength, SLOTS),
+                        bytes(12)));
     }
 
     private static List<StateTree.Leaf> lookbackLeaves(
@@ -144,6 +150,20 @@ public class SnapshotFloorVerifierTest {
             long epoch, Map<String, List<StateTree.Leaf>> modules,
             SnapshotFloorVerifier.LookbackEvidence evidence) {
         long anchorCl = SnapshotConstants.expectedHeaderAnchorChainlength(cl, slotsPerEpoch);
+        // U3: the live path binds the anchor's header-chain digest to the
+        // authenticated lookback:hdrchain singleton. Build the exact evidence
+        // and lookback leaf for the assembled anchor so coherent bundles pass.
+        LookbackCodec.HdrchainEntry hdrchain = new LookbackCodec.HdrchainEntry(anchorCl,
+                bytes(12));
+        LookbackEvidenceWithHdrchain bound = new LookbackEvidenceWithHdrchain()
+                .bind(evidence, hdrchain);
+        Map<String, List<StateTree.Leaf>> withHdrchain = new LinkedHashMap<>(modules);
+        List<StateTree.Leaf> lookbackLeaves = new ArrayList<>(
+                withHdrchain.getOrDefault("lookback", List.of()));
+        lookbackLeaves.add(hdrchain.toLeaf());
+        withHdrchain.put("lookback", lookbackLeaves);
+        modules = withHdrchain;
+        evidence = bound.evidence;
         List<SnapshotRecords.SnapshotFloor.ModuleEntry> floorModules = new ArrayList<>();
         List<SnapshotRecords.FloorMembership.MembershipModule> memModules = new ArrayList<>();
         Map<String, SnapshotRecords.FloorMembershipImage> images = new LinkedHashMap<>();
@@ -227,6 +247,20 @@ public class SnapshotFloorVerifierTest {
                 bytes(1), "ordermatch", 0L, bytes(2), slotsPerEpoch);
         b.evidence = evidence;
         return b;
+    }
+
+    /** Helper binding the hdrchain evidence to the assembled anchor. */
+    private static final class LookbackEvidenceWithHdrchain {
+        SnapshotFloorVerifier.LookbackEvidence evidence;
+
+        LookbackEvidenceWithHdrchain bind(SnapshotFloorVerifier.LookbackEvidence source,
+                LookbackCodec.HdrchainEntry hdrchain) {
+            evidence = new SnapshotFloorVerifier.LookbackEvidence(source.finality(),
+                    source.floorTerm(), source.checkpointEpoch(),
+                    source.checkpointJustification(), source.highestFinalizedCheckpoint(),
+                    source.highestFinalizedJustification(), hdrchain);
+            return this;
+        }
     }
 
     @Test
@@ -572,7 +606,7 @@ public class SnapshotFloorVerifierTest {
                 b.evidence.floorTerm(), b.evidence.checkpointEpoch(),
                 b.evidence.checkpointJustification(),
                 b.evidence.highestFinalizedCheckpoint(),
-                b.evidence.highestFinalizedJustification());
+                b.evidence.highestFinalizedJustification(), b.evidence.hdrchain());
         assertThrows(SnapshotFloorVerifier.CorruptFloorException.class,
                 () -> SnapshotFloorVerifier.verify(b.floor, b.membership, b.images, b.anchor,
                         b.terminator, b.identity, EPOCH - 1, true, b.evidence),
@@ -584,7 +618,7 @@ public class SnapshotFloorVerifierTest {
                 c.evidence.floorTerm(), c.evidence.checkpointEpoch(),
                 c.evidence.checkpointJustification(),
                 c.evidence.highestFinalizedCheckpoint(),
-                c.evidence.highestFinalizedJustification());
+                c.evidence.highestFinalizedJustification(), c.evidence.hdrchain());
         verifyFails(c, EPOCH - 1, true);
     }
 
@@ -599,7 +633,7 @@ public class SnapshotFloorVerifierTest {
                         original.events),
                 b.evidence.checkpointEpoch(), b.evidence.checkpointJustification(),
                 b.evidence.highestFinalizedCheckpoint(),
-                b.evidence.highestFinalizedJustification());
+                b.evidence.highestFinalizedJustification(), b.evidence.hdrchain());
         // The terminator rows still restate the image, so the mismatch is the
         // supplied floorterm entry against the authenticated leaf.
         assertThrows(SnapshotFloorVerifier.CorruptFloorException.class,
@@ -680,14 +714,14 @@ public class SnapshotFloorVerifierTest {
                         good.checkpointEpoch(), good.checkpointJustification(),
                         new LookbackCodec.CkptEntry(EPOCH - 1L, FINALITY_HASH,
                                 (EPOCH - 1L) * SLOTS + 1L, true, true),
-                        good.highestFinalizedJustification());
+                        good.highestFinalizedJustification(), good.hdrchain());
         verifyFails(buildWithEvidence(aboveThreshold), EPOCH - 1, true);
         // Finalized boundary at or above the floor checkpoint is refused.
         SnapshotFloorVerifier.LookbackEvidence atFloor =
                 new SnapshotFloorVerifier.LookbackEvidence(good.finality(), good.floorTerm(),
                         good.checkpointEpoch(), good.checkpointJustification(),
                         new LookbackCodec.CkptEntry(EPOCH - 1L, FINALITY_HASH, CL, true, true),
-                        good.highestFinalizedJustification());
+                        good.highestFinalizedJustification(), good.hdrchain());
         verifyFails(buildWithEvidence(atFloor), EPOCH - 1, true);
 
         // An all-zero floor checkpoint hash is refused even at an exact epoch
@@ -786,6 +820,87 @@ public class SnapshotFloorVerifierTest {
     }
 
     @Test
+    void lookbackHdrchainEvidenceIsRequiredAndBoundToTheAnchor() {
+        Bundle missing = bundle(true);
+        SnapshotFloorVerifier.LookbackEvidence noHdrchain =
+                new SnapshotFloorVerifier.LookbackEvidence(missing.evidence.finality(),
+                        missing.evidence.floorTerm(), missing.evidence.checkpointEpoch(),
+                        missing.evidence.checkpointJustification(),
+                        missing.evidence.highestFinalizedCheckpoint(),
+                        missing.evidence.highestFinalizedJustification());
+        SnapshotFloorVerifier.CorruptFloorException absent =
+                assertThrows(SnapshotFloorVerifier.CorruptFloorException.class,
+                        () -> SnapshotFloorVerifier.verify(missing.floor, missing.membership,
+                                missing.images, missing.anchor, missing.terminator,
+                                missing.identity, EPOCH - 1, true, noHdrchain));
+        assertTrue(absent.getMessage().contains("lookback:hdrchain"), absent.getMessage());
+
+        Bundle digest = bundle(true);
+        LookbackCodec.HdrchainEntry original = digest.evidence.hdrchain();
+        digest.evidence = new SnapshotFloorVerifier.LookbackEvidence(
+                digest.evidence.finality(), digest.evidence.floorTerm(),
+                digest.evidence.checkpointEpoch(), digest.evidence.checkpointJustification(),
+                digest.evidence.highestFinalizedCheckpoint(),
+                digest.evidence.highestFinalizedJustification(),
+                new LookbackCodec.HdrchainEntry(original.anchorChainlength, bytes(58)));
+        SnapshotFloorVerifier.CorruptFloorException wrongDigest =
+                assertThrows(SnapshotFloorVerifier.CorruptFloorException.class,
+                        () -> SnapshotFloorVerifier.verify(digest.floor, digest.membership,
+                                digest.images, digest.anchor, digest.terminator,
+                                digest.identity, EPOCH - 1, true, digest.evidence));
+        assertTrue(wrongDigest.getMessage().contains(
+                "lookback:hdrchain disagrees with the durable header-chain anchor"),
+                wrongDigest.getMessage());
+
+        Bundle length = bundle(true);
+        LookbackCodec.HdrchainEntry anchorEntry = length.evidence.hdrchain();
+        length.evidence = new SnapshotFloorVerifier.LookbackEvidence(
+                length.evidence.finality(), length.evidence.floorTerm(),
+                length.evidence.checkpointEpoch(), length.evidence.checkpointJustification(),
+                length.evidence.highestFinalizedCheckpoint(),
+                length.evidence.highestFinalizedJustification(),
+                new LookbackCodec.HdrchainEntry(anchorEntry.anchorChainlength + 1L,
+                        anchorEntry.headerChainDigest));
+        assertThrows(SnapshotFloorVerifier.CorruptFloorException.class,
+                () -> SnapshotFloorVerifier.verify(length.floor, length.membership,
+                        length.images, length.anchor, length.terminator, length.identity,
+                        EPOCH - 1, true, length.evidence));
+    }
+
+    @Test
+    void nonEmptySingletonLookbackKeysAreRejected() {
+        for (String domain : List.of(LookbackCodec.DOMAIN_FINALITY,
+                LookbackCodec.DOMAIN_HDRCHAIN, LookbackCodec.DOMAIN_FLOORTERM)) {
+            byte[] keyMaterial = StateTree.keyMaterial(domain, new byte[] {1});
+            SnapshotRecords.FloorMembershipImage image =
+                    new SnapshotRecords.FloorMembershipImage(bytes(78), 1,
+                            List.of(new SnapshotRecords.FloorMembershipImage.ImageLeaf(
+                                    keyMaterial, bytes(79))));
+            SnapshotFloorVerifier.CorruptFloorException error =
+                    assertThrows(SnapshotFloorVerifier.CorruptFloorException.class,
+                            () -> SnapshotFloorVerifier.verifyLookbackEpochLeaves(image));
+            assertTrue(error.getMessage().contains("non-canonical non-empty key"),
+                    error.getMessage());
+            assertTrue(error.getMessage().contains(domain), error.getMessage());
+        }
+
+        // The same rule is reached through the full live verification path.
+        SnapshotFloorVerifier.LookbackEvidence evidence = evidence(EPOCH, CL, bytes(3));
+        List<StateTree.Leaf> leaves = new ArrayList<>(lookbackLeaves(evidence));
+        leaves.add(new StateTree.Leaf(
+                StateTree.keyMaterial(LookbackCodec.DOMAIN_FINALITY, new byte[] {1}),
+                evidence.finality().valueBytes()));
+        Bundle b = build(true, SLOTS, CL, SLOT, EPOCH, modules(5, leaves), evidence);
+        SnapshotFloorVerifier.CorruptFloorException live =
+                assertThrows(SnapshotFloorVerifier.CorruptFloorException.class,
+                        () -> SnapshotFloorVerifier.verify(b.floor, b.membership, b.images,
+                                b.anchor, b.terminator, b.identity, EPOCH - 1, true,
+                                b.evidence));
+        assertTrue(live.getMessage().contains("non-canonical non-empty key"),
+                live.getMessage());
+    }
+
+    @Test
     void lookbackEvidenceEnforcesJustificationAndFinalityInvariants() {
         SnapshotFloorVerifier.LookbackEvidence good = evidence(EPOCH, CL, bytes(3));
         LookbackCodec.FinalityEntry fin = good.finality();
@@ -803,7 +918,7 @@ public class SnapshotFloorVerifierTest {
                         new LookbackCodec.JustEntry(just.epoch, just.sourceEpoch,
                                 just.sourceCheckpointHash, just.targetEpoch,
                                 just.targetCheckpointHash, false),
-                        finalizedCkpt, finalizedJust);
+                        finalizedCkpt, finalizedJust, good.hdrchain());
         verifyFails(buildWithEvidence(ckptUnjustified), EPOCH - 1, true);
 
         // Highest-finalized epoch ckpt cannot be finalized without justification.
@@ -816,7 +931,7 @@ public class SnapshotFloorVerifierTest {
                                 finalizedJust.sourceEpoch,
                                 finalizedJust.sourceCheckpointHash,
                                 finalizedJust.targetEpoch,
-                                finalizedJust.targetCheckpointHash, false));
+                                finalizedJust.targetCheckpointHash, false), good.hdrchain());
         verifyFails(buildWithEvidence(finalizedUnjustified), EPOCH - 1, true);
 
         // Epoch 0 must always be justified.
@@ -828,7 +943,7 @@ public class SnapshotFloorVerifierTest {
                                 epochZero.checkpointEpoch().boundaryChainlength, false, true),
                         new LookbackCodec.JustEntry(0L, -1L, new byte[32], 0L,
                                 epochZero.checkpointJustification().targetCheckpointHash, false),
-                        null, null);
+                        null, null, epochZero.hdrchain());
         Bundle zero = build(true, SLOTS, 0L, 0L, 0L,
                 modules(5, lookbackLeaves(epochZeroUnjustified)), epochZeroUnjustified);
         verifyFails(zero, -1L, true);
@@ -843,13 +958,13 @@ public class SnapshotFloorVerifierTest {
                                 ckpt.boundaryChainlength, true, false),
                         new LookbackCodec.JustEntry(just.epoch, -1L, new byte[32],
                                 just.targetEpoch, just.targetCheckpointHash, true),
-                        null, null);
+                        null, null, good.hdrchain());
         verifyFails(buildWithEvidence(nonzeroWithoutEpoch), -1L, true);
         SnapshotFloorVerifier.LookbackEvidence zeroWithEpoch =
                 new SnapshotFloorVerifier.LookbackEvidence(
                         new LookbackCodec.FinalityEntry(fin.highestFinalizedEpoch, new byte[32],
                                 true),
-                        term, ckpt, just, finalizedCkpt, finalizedJust);
+                        term, ckpt, just, finalizedCkpt, finalizedJust, good.hdrchain());
         verifyFails(buildWithEvidence(zeroWithEpoch), EPOCH - 1, true);
 
         // The finalized checkpoint hash must equal the finalized epoch boundary ckpt hash.
@@ -857,7 +972,7 @@ public class SnapshotFloorVerifierTest {
                 new SnapshotFloorVerifier.LookbackEvidence(
                         new LookbackCodec.FinalityEntry(fin.highestFinalizedEpoch, bytes(55),
                                 true),
-                        term, ckpt, just, finalizedCkpt, finalizedJust);
+                        term, ckpt, just, finalizedCkpt, finalizedJust, good.hdrchain());
         verifyFails(buildWithEvidence(wrongFinalizedHash), EPOCH - 1, true);
 
         // The checkpoint justification flag must match the lookback:just record.
@@ -866,7 +981,7 @@ public class SnapshotFloorVerifierTest {
                         new LookbackCodec.JustEntry(just.epoch, just.sourceEpoch,
                                 just.sourceCheckpointHash, just.targetEpoch,
                                 just.targetCheckpointHash, false),
-                        finalizedCkpt, finalizedJust);
+                        finalizedCkpt, finalizedJust, good.hdrchain());
         verifyFails(buildWithEvidence(justDisagrees), EPOCH - 1, true);
 
         // A justification target that disagrees with the ckpt entry is refused.
@@ -874,7 +989,7 @@ public class SnapshotFloorVerifierTest {
                 new SnapshotFloorVerifier.LookbackEvidence(fin, term, ckpt,
                         new LookbackCodec.JustEntry(just.epoch, just.sourceEpoch,
                                 just.sourceCheckpointHash, just.targetEpoch, bytes(56), true),
-                        finalizedCkpt, finalizedJust);
+                        finalizedCkpt, finalizedJust, good.hdrchain());
         verifyFails(buildWithEvidence(justWrongTarget), EPOCH - 1, true);
     }
 

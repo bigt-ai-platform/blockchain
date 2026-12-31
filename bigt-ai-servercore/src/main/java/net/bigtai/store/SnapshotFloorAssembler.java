@@ -52,7 +52,8 @@ public final class SnapshotFloorAssembler {
             List<FloorTerminator.BeaconRow> beacons,
             List<FloorTerminator.ConfirmedRow> confirmed,
             List<FloorTerminator.EventRow> events,
-            SnapshotFloorVerifier.BoundaryProof boundaryProof) {
+            SnapshotFloorVerifier.BoundaryProof boundaryProof,
+            SnapshotImportCoordinator.ChainExpectation trustedAnchorExpectation) {
         public Inputs {
             parametersDigest = parametersDigest.clone();
             genesisHash = genesisHash.clone();
@@ -67,6 +68,26 @@ public final class SnapshotFloorAssembler {
             beacons = beacons == null ? List.of() : List.copyOf(beacons);
             confirmed = confirmed == null ? List.of() : List.copyOf(confirmed);
             events = events == null ? List.of() : List.copyOf(events);
+        }
+
+        /** Inputs without an explicit trusted anchor expectation. */
+        public Inputs(int coverageSchemaVersion, long ruleVersion, byte[] parametersDigest,
+                long eraId, String chainId, byte[] genesisHash,
+                byte[] checkpointHash, long checkpointChainlength, long checkpointSlot,
+                long checkpointEpoch, long slotsPerEpoch, int floorSource,
+                byte[] headerChainDigest,
+                Map<String, List<StateTree.Leaf>> moduleLeaves,
+                StateSnapshotBuilder.Result built,
+                long highestFinalizedEpoch, boolean finalityComplete,
+                List<FloorTerminator.BeaconRow> beacons,
+                List<FloorTerminator.ConfirmedRow> confirmed,
+                List<FloorTerminator.EventRow> events,
+                SnapshotFloorVerifier.BoundaryProof boundaryProof) {
+            this(coverageSchemaVersion, ruleVersion, parametersDigest, eraId, chainId,
+                    genesisHash, checkpointHash, checkpointChainlength, checkpointSlot,
+                    checkpointEpoch, slotsPerEpoch, floorSource, headerChainDigest,
+                    moduleLeaves, built, highestFinalizedEpoch, finalityComplete, beacons,
+                    confirmed, events, boundaryProof, null);
         }
 
         /** Inputs without an explicit missed-slot boundary proof. */
@@ -85,7 +106,7 @@ public final class SnapshotFloorAssembler {
                     genesisHash, checkpointHash, checkpointChainlength, checkpointSlot,
                     checkpointEpoch, slotsPerEpoch, floorSource, headerChainDigest,
                     moduleLeaves, built, highestFinalizedEpoch, finalityComplete, beacons,
-                    confirmed, events, null);
+                    confirmed, events, null, null);
         }
     }
 
@@ -121,7 +142,21 @@ public final class SnapshotFloorAssembler {
         events.sort(FloorTerminator.EVENT_ORDER);
         SnapshotFloorVerifier.LookbackEvidence lookbackEvidence =
                 requireLookbackEvidence(in.moduleLeaves(), in.checkpointEpoch(), beacons,
-                        confirmed, events);
+                        confirmed, events, anchorChainlength, in.headerChainDigest());
+        SnapshotFloorVerifier.BoundaryProof boundaryProof = in.boundaryProof();
+        // A local (floorSource=0) missed-slot floor has no operator-pinned
+        // trust anchor: a pinned-anchor proof may only be used when an explicit
+        // trusted anchor expectation is supplied and the floor matches it.
+        if (in.floorSource() == SnapshotFloor.FLOOR_SOURCE_LOCAL
+                && boundaryProof != null && boundaryProof.pinnedToAnchor()) {
+            if (in.trustedAnchorExpectation() == null) {
+                throw new BlockStoreException("local floor assembly refused: pinned-anchor"
+                        + " boundary proof requires an explicit trusted anchor expectation");
+            }
+            requireFloorMatchesExpectation(in, in.trustedAnchorExpectation());
+        } else if (in.trustedAnchorExpectation() != null) {
+            requireFloorMatchesExpectation(in, in.trustedAnchorExpectation());
+        }
         if (lookbackEvidence.finality().highestFinalizedEpoch != in.highestFinalizedEpoch()
                 || lookbackEvidence.finality().finalityComplete != in.finalityComplete()) {
             throw new BlockStoreException("floor finality expectations disagree with the "
@@ -203,7 +238,7 @@ public final class SnapshotFloorAssembler {
         try {
             SnapshotFloorVerifier.verify(floor, membership, images, anchor, terminator, identity,
                     in.highestFinalizedEpoch(), in.finalityComplete(), lookbackEvidence,
-                    in.boundaryProof());
+                    boundaryProof);
         } catch (SnapshotFloorVerifier.CorruptFloorException e) {
             throw new BlockStoreException(
                     "assembled floor bundle failed verification: " + e.getMessage(), e);
@@ -211,10 +246,30 @@ public final class SnapshotFloorAssembler {
         SnapshotImportCoordinator.Completion completion = new SnapshotImportCoordinator.Completion(
                 floor, membership, images, anchor, terminator,
                 in.highestFinalizedEpoch(), in.finalityComplete(), null, lookbackEvidence,
-                in.boundaryProof());
+                boundaryProof);
         return new Bundle(floor, membership, images, anchor, terminator, completion, identity,
                 in.highestFinalizedEpoch(), in.finalityComplete(), lookbackEvidence,
-                in.boundaryProof());
+                boundaryProof);
+    }
+
+    private static void requireFloorMatchesExpectation(Inputs in,
+            SnapshotImportCoordinator.ChainExpectation expectation) throws BlockStoreException {
+        if (expectation.schemaVersion() != in.coverageSchemaVersion()
+                || expectation.ruleVersion() != in.ruleVersion()
+                || !Arrays.equals(expectation.parametersDigest(), in.parametersDigest())
+                || !expectation.chainId().equals(in.chainId())
+                || expectation.eraId() != in.eraId()
+                || !Arrays.equals(expectation.genesisHash(), in.genesisHash())) {
+            throw new BlockStoreException("floor assembly refused: floor chain identity/schema/"
+                    + "rule/parameters disagrees with the trusted anchor expectation");
+        }
+        if (!Arrays.equals(expectation.pinnedCheckpointHash(), in.checkpointHash())
+                || expectation.pinnedCheckpointChainlength() != in.checkpointChainlength()
+                || expectation.pinnedCheckpointSlot() != in.checkpointSlot()
+                || expectation.pinnedCheckpointEpoch() != in.checkpointEpoch()) {
+            throw new BlockStoreException("floor assembly refused: floor checkpoint disagrees"
+                    + " with the pinned trusted anchor expectation");
+        }
     }
 
     /** Commits a verified bundle through the core-store completion transaction. */
@@ -275,13 +330,16 @@ public final class SnapshotFloorAssembler {
             Map<String, List<StateTree.Leaf>> moduleLeaves, long checkpointEpoch,
             List<FloorTerminator.BeaconRow> beacons,
             List<FloorTerminator.ConfirmedRow> confirmed,
-            List<FloorTerminator.EventRow> events) throws BlockStoreException {
+            List<FloorTerminator.EventRow> events,
+            long anchorChainlength, byte[] expectedHeaderChainDigest)
+            throws BlockStoreException {
         List<StateTree.Leaf> lookbackLeaves = moduleLeaves.get("lookback");
         if (lookbackLeaves == null) {
             throw new BlockStoreException("floor assembly requires a lookback module leaf set");
         }
         LookbackCodec.FloorTermEntry floorTerm = null;
         LookbackCodec.FinalityEntry finality = null;
+        LookbackCodec.HdrchainEntry hdrchain = null;
         Map<Long, LookbackCodec.CkptEntry> ckpts = new TreeMap<>();
         Map<Long, LookbackCodec.JustEntry> justs = new TreeMap<>();
         for (StateTree.Leaf leaf : lookbackLeaves) {
@@ -299,17 +357,27 @@ public final class SnapshotFloorAssembler {
             try {
                 switch (domainTag) {
                     case LookbackCodec.DOMAIN_FLOORTERM -> {
-                        if (floorTerm != null) {
-                            throw new BlockStoreException("duplicate lookback:floorterm leaf");
+                        if (floorTerm != null || keyBytes.length != 0) {
+                            throw new BlockStoreException("duplicate or non-canonical"
+                                    + " lookback:floorterm leaf");
                         }
                         floorTerm = LookbackCodec.FloorTermEntry.decode(keyBytes,
                                 leaf.valueBytes());
                     }
                     case LookbackCodec.DOMAIN_FINALITY -> {
-                        if (finality != null) {
-                            throw new BlockStoreException("duplicate lookback:finality leaf");
+                        if (finality != null || keyBytes.length != 0) {
+                            throw new BlockStoreException("duplicate or non-canonical"
+                                    + " lookback:finality leaf");
                         }
                         finality = LookbackCodec.FinalityEntry.decode(keyBytes,
+                                leaf.valueBytes());
+                    }
+                    case LookbackCodec.DOMAIN_HDRCHAIN -> {
+                        if (hdrchain != null || keyBytes.length != 0) {
+                            throw new BlockStoreException("duplicate or non-canonical"
+                                    + " lookback:hdrchain leaf");
+                        }
+                        hdrchain = LookbackCodec.HdrchainEntry.decode(keyBytes,
                                 leaf.valueBytes());
                     }
                     case LookbackCodec.DOMAIN_CKPT -> {
@@ -345,6 +413,14 @@ public final class SnapshotFloorAssembler {
         if (finality == null) {
             throw new BlockStoreException("floor assembly requires a lookback:finality leaf");
         }
+        if (hdrchain == null) {
+            throw new BlockStoreException("floor assembly requires a lookback:hdrchain leaf");
+        }
+        if (hdrchain.anchorChainlength != anchorChainlength
+                || !Arrays.equals(hdrchain.headerChainDigest, expectedHeaderChainDigest)) {
+            throw new BlockStoreException("lookback:hdrchain disagrees with the assembled"
+                    + " header-chain anchor");
+        }
         if (finality.highestFinalizedEpoch < -1L) {
             throw new BlockStoreException("lookback:finality highestFinalizedEpoch out of range");
         }
@@ -379,7 +455,7 @@ public final class SnapshotFloorAssembler {
                     + "lookback:floorterm leaf");
         }
         return new SnapshotFloorVerifier.LookbackEvidence(finality, floorTerm, checkpointCkpt,
-                checkpointJust, finalizedCkpt, finalizedJust);
+                checkpointJust, finalizedCkpt, finalizedJust, hdrchain);
     }
 
     private static boolean allZero(byte[] bytes) {

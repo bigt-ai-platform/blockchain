@@ -57,6 +57,7 @@ import net.bigtai.state.CoverageEntries;
 import net.bigtai.state.CoverageEntry;
 import net.bigtai.state.LookbackCodec;
 import net.bigtai.state.SnapshotConstants;
+import net.bigtai.state.SnapshotFloorVerifier;
 import net.bigtai.state.SnapshotRecords;
 import net.bigtai.state.SnapshotRecords.FloorMembership;
 import net.bigtai.state.SnapshotRecords.FloorMembershipImage;
@@ -447,10 +448,13 @@ class SnapshotStateCollectorCanonicalTest {
             images.put(module.name,
                     FloorMembershipImage.decode(f.pos.get("snapfloor/mtree_" + module.name)));
         }
-        updateLookbackFloorterm(images,
-                StateTree.valueHash(new LookbackCodec.FloorTermEntry(beacons, confirmed, events)
-                        .valueBytes()));
-        writeFloorBundle(f, floorCl, slot, floorCl / slots,
+        long epoch = floorCl / slots;
+        SnapshotFloorVerifier.LookbackEvidence evidence = floorLookbackEvidence(floorCl,
+                Sha256Hash.wrap(floor.checkpointHash), epoch, slots,
+                floor.headerAnchorChainlength, floor.headerChainDigest, highestFinalizedEpoch,
+                finalityComplete, beacons, confirmed, events);
+        images.put("lookback", imageFromLeaves("lookback", lookbackLeaves(evidence)));
+        writeFloorBundle(f, floorCl, slot, epoch,
                 floor.headerAnchorChainlength, floor.headerChainDigest,
                 floor.stateCoverageDigest, floorBeacon.getHash(), highestFinalizedEpoch,
                 finalityComplete, images, beacons, confirmed, events);
@@ -523,42 +527,64 @@ class SnapshotStateCollectorCanonicalTest {
         byte[] headerChainDigest = h(203).getBytes();
         Map<String, FloorMembershipImage> images = new LinkedHashMap<>();
         images.put(module, imageFromLeaves(module, leaves));
-        images.put("lookback", imageFromLeaves("lookback",
-                floorLookbackLeaves(cl, checkpointBeacon.getHash(), epoch, slots, anchorCl,
-                        headerChainDigest)));
+        images.put("lookback", imageFromLeaves("lookback", lookbackLeaves(
+                floorLookbackEvidence(cl, checkpointBeacon.getHash(), epoch, slots, anchorCl,
+                        headerChainDigest, epoch > 0L ? epoch - 1L : -1L, true,
+                        List.of(), List.of(), List.of()))));
         writeFloorBundle(f, cl, slot, epoch, anchorCl, headerChainDigest, h(200).getBytes(),
                 checkpointBeacon.getHash(), epoch > 0L ? epoch - 1L : -1L, true, images,
                 List.of(), List.of(), List.of());
     }
 
-    private static List<StateTree.Leaf> floorLookbackLeaves(long cl, Sha256Hash checkpointHash,
-            long epoch, long slots, long anchorCl, byte[] headerChainDigest) {
-        List<StateTree.Leaf> out = new ArrayList<>();
-        long highestFinalized = epoch > 0L ? epoch - 1L : -1L;
+    private static SnapshotFloorVerifier.LookbackEvidence floorLookbackEvidence(long cl,
+            Sha256Hash checkpointHash, long epoch, long slots, long anchorCl,
+            byte[] headerChainDigest, long highestFinalized, boolean finalityComplete,
+            List<FloorTerminator.BeaconRow> beacons,
+            List<FloorTerminator.ConfirmedRow> confirmed,
+            List<FloorTerminator.EventRow> events) {
         byte[] finalizedHash = highestFinalized >= 0L ? h(240).getBytes() : new byte[32];
-        out.add(new LookbackCodec.FinalityEntry(highestFinalized, finalizedHash, true).toLeaf());
-        out.add(new LookbackCodec.HdrchainEntry(anchorCl, headerChainDigest).toLeaf());
+        LookbackCodec.FinalityEntry finality = new LookbackCodec.FinalityEntry(highestFinalized,
+                finalizedHash, finalityComplete);
+        LookbackCodec.HdrchainEntry hdrchain = new LookbackCodec.HdrchainEntry(anchorCl,
+                headerChainDigest);
         long boundaryCl = Math.min(cl, epoch * slots);
         byte[] boundaryHash = boundaryCl == cl ? checkpointHash.getBytes() : h(241).getBytes();
         boolean finalized = epoch == 0L
                 || (highestFinalized >= 0L && epoch <= highestFinalized);
-        out.add(new LookbackCodec.CkptEntry(epoch, boundaryHash, boundaryCl, true, finalized)
-                .toLeaf());
+        LookbackCodec.CkptEntry ckpt = new LookbackCodec.CkptEntry(epoch, boundaryHash, boundaryCl,
+                true, finalized);
         long sourceEpoch = highestFinalized >= 0L && highestFinalized < epoch
                 ? highestFinalized : -1L;
-        out.add(new LookbackCodec.JustEntry(epoch, sourceEpoch,
-                sourceEpoch >= 0L ? finalizedHash : new byte[32], epoch, boundaryHash, true)
-                .toLeaf());
+        LookbackCodec.JustEntry just = new LookbackCodec.JustEntry(epoch, sourceEpoch,
+                sourceEpoch >= 0L ? finalizedHash : new byte[32], epoch, boundaryHash, true);
+        LookbackCodec.CkptEntry finalizedCkpt = null;
+        LookbackCodec.JustEntry finalizedJust = null;
         if (highestFinalized >= 0L) {
             long finalizedBoundaryCl = Math.min(cl, highestFinalized * slots);
-            out.add(new LookbackCodec.CkptEntry(highestFinalized, finalizedHash,
-                    finalizedBoundaryCl, true, true).toLeaf());
+            finalizedCkpt = new LookbackCodec.CkptEntry(highestFinalized, finalizedHash,
+                    finalizedBoundaryCl, true, true);
             long finalizedSource = highestFinalized > 0L ? highestFinalized - 1L : -1L;
-            out.add(new LookbackCodec.JustEntry(highestFinalized, finalizedSource,
-                    finalizedSource >= 0L ? h(242).getBytes() : new byte[32], highestFinalized,
-                    finalizedHash, true).toLeaf());
+            finalizedJust = new LookbackCodec.JustEntry(highestFinalized, finalizedSource,
+                    finalizedSource >= 0L ? h(242).getBytes() : new byte[32],
+                    highestFinalized, finalizedHash, true);
         }
-        out.add(new LookbackCodec.FloorTermEntry(List.of(), List.of(), List.of()).toLeaf());
+        return new SnapshotFloorVerifier.LookbackEvidence(finality,
+                new LookbackCodec.FloorTermEntry(beacons, confirmed, events), ckpt, just,
+                finalizedCkpt, finalizedJust, hdrchain);
+    }
+
+    private static List<StateTree.Leaf> lookbackLeaves(
+            SnapshotFloorVerifier.LookbackEvidence evidence) {
+        List<StateTree.Leaf> out = new ArrayList<>();
+        out.add(evidence.finality().toLeaf());
+        out.add(evidence.hdrchain().toLeaf());
+        out.add(evidence.checkpointEpoch().toLeaf());
+        out.add(evidence.checkpointJustification().toLeaf());
+        if (evidence.highestFinalizedCheckpoint() != null) {
+            out.add(evidence.highestFinalizedCheckpoint().toLeaf());
+            out.add(evidence.highestFinalizedJustification().toLeaf());
+        }
+        out.add(evidence.floorTerm().toLeaf());
         return out;
     }
 
@@ -670,6 +696,18 @@ class SnapshotStateCollectorCanonicalTest {
         f.pos.put("snapfloor/" + HeaderChainAnchor.stateKey(anchorCl), anchor.encode());
         f.pos.put("ancckpt/" + FloorTerminator.floorKey(checkpointHash.getBytes()),
                 terminator.toBytes());
+        SnapshotFloorVerifier.LookbackEvidence evidence = floorLookbackEvidence(cl,
+                checkpointHash, epoch, f.params.getSlotsPerEpoch(), anchorCl, headerChainDigest,
+                highestFinalized, finalityComplete, beacons, confirmed, events);
+        SnapshotImportCoordinator.Completion completion = new SnapshotImportCoordinator.Completion(
+                floor, membership, canonicalImages, anchor, terminator, highestFinalized,
+                finalityComplete, null, evidence, null);
+        try {
+            f.pos.put("snapfloor/" + SnapfloorState.FLOOR_EVIDENCE_KEY,
+                    SnapshotCompletionRecord.encode(completion));
+        } catch (Exception e) {
+            throw new IllegalStateException("canonical floor fixture evidence", e);
+        }
     }
 
     private static void validateFloorImageLeaf(FloorMembershipImage.ImageLeaf leaf) {

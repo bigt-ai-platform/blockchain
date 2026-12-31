@@ -275,27 +275,23 @@ public final class AncestryCheckpointIndex {
     }
 
     /**
-     * Loads the verified floor terminator seeded by a snapshot import (R17) at
-     * exactly {@code checkpoint}, or null when none exists. A missing record
-     * is not invented; a present but corrupt/mismatched record defers
-     * ({@link TransientCheckException}) and never falls back to a genesis walk
-     * over missing bodies.
+     * Loads the verified floor terminator that belongs to the <em>current</em>
+     * persisted verified floor at exactly {@code checkpoint}, or {@code null}
+     * when no terminator for a non-current checkpoint or no floor exists.
      *
-     * <p>This overload validates every slots-independent canonical rule
-     * (round-trip encoding, mandatory hashes, header ranges, strict row order
-     * and duplicate identities). Callers that know the chain
-     * {@code slotsPerEpoch} must use {@link #loadFloor(BlockStoreInterface,
-     * Sha256Hash, long)} so the R15 window bounds and B| epoch derivation are
-     * verified too.</p>
-     */
-    public static FloorTerminator loadFloor(BlockStoreInterface store, Sha256Hash checkpoint) {
-        return loadFloor(store, checkpoint, 0L);
-    }
-
-    /**
-     * Full canonical floor-terminator load with the chain {@code slotsPerEpoch}:
-     * the R15 window bounds and every B| row's epoch derivation are validated in
-     * addition to the slots-independent rules.
+     * <p>A terminator is node-local state and is only trusted through
+     * {@link net.bigtai.store.VerifiedFloorBaseline}: the persisted
+     * {@code snapfloor/floor}, its membership images, durable header-chain
+     * anchor and {@code floor_<C>} terminator, the authenticated
+     * {@code lookback} leaves and the persisted verified completion evidence
+     * must all verify. The caller's {@code slotsPerEpoch} must match the
+     * verified store parameters.</p>
+     *
+     * <p>A terminator stored at any other checkpoint (stale/orphan) is not used
+     * as an ancestry shortcut; the deterministic walk remains the fallback.
+     * A corrupt/unbound current terminator, an unreadable floor or a missing
+     * local chain identity fails closed with
+     * {@link TransientCheckException}.</p>
      */
     public static FloorTerminator loadFloor(BlockStoreInterface store, Sha256Hash checkpoint,
             long slotsPerEpoch) {
@@ -313,31 +309,78 @@ public final class AncestryCheckpointIndex {
         if (raw == null) {
             return null;
         }
-        net.bigtai.state.SnapshotRecords.FloorTerminator parsed;
+        net.bigtai.state.SnapshotRecords.SnapshotFloor current;
         try {
-            parsed = net.bigtai.state.SnapshotRecords.FloorTerminator.fromBytes(raw);
-        } catch (RuntimeException e) {
-            throw new TransientCheckException("corrupt floor terminator at " + checkpoint, e);
+            current = new net.bigtai.store.SnapfloorState(store).loadFloor();
+        } catch (Exception e) {
+            throw new TransientCheckException("snapfloor floor is unreadable at " + checkpoint, e);
         }
-        if (parsed == null || parsed.header == null || parsed.digest == null) {
-            throw new TransientCheckException("corrupt floor terminator at " + checkpoint);
+        if (current == null) {
+            throw new TransientCheckException(
+                    "floor terminator at " + checkpoint + " has no verified current floor");
         }
-        // Canonical R17 validation: round-trip encoding, non-null mandatory
-        // hashes, header ranges, strict canonical row order, no duplicate
-        // identity and (with slotsPerEpoch > 0) exact R15 window bounds.
+        if (!java.util.Arrays.equals(current.checkpointHash, checkpoint.getBytes())) {
+            // Stale/orphan terminator that does not belong to the current
+            // verified floor: never use it as a shortcut.
+            return null;
+        }
+        if (slotsPerEpoch <= 0) {
+            throw new TransientCheckException(
+                    "snapshot floor terminator requires slotsPerEpoch at " + checkpoint);
+        }
+        net.bigtai.params.NetworkParameters params;
         try {
-            net.bigtai.state.SnapshotFloorVerifier.verifyTerminator(parsed, slotsPerEpoch);
+            params = store.getParams();
         } catch (RuntimeException e) {
-            throw new TransientCheckException("corrupt floor terminator at " + checkpoint
-                    + ": " + e.getMessage(), e);
+            throw new TransientCheckException("chain parameters are unreadable at " + checkpoint,
+                    e);
         }
-        if (!java.util.Arrays.equals(parsed.header.checkpointHash, checkpoint.getBytes())) {
-            throw new TransientCheckException("floor terminator checkpoint mismatch at " + checkpoint);
+        if (params == null || params.getSlotsPerEpoch() != slotsPerEpoch) {
+            throw new TransientCheckException("floor terminator slotsPerEpoch " + slotsPerEpoch
+                    + " disagrees with the local chain parameters at " + checkpoint);
         }
-        if (!parsed.header.finalityComplete) {
-            throw new TransientCheckException("floor terminator finality flag is not verified at "
-                    + checkpoint);
+        net.bigtai.store.VerifiedFloorBaseline baseline;
+        try {
+            baseline = net.bigtai.store.VerifiedFloorBaseline.load(store, params, checkpoint,
+                    current.checkpointChainlength,
+                    net.bigtai.state.SnapshotSelector.confirmedWindowStart(
+                            current.checkpointChainlength, slotsPerEpoch),
+                    0L);
+        } catch (TransientCheckException e) {
+            throw e;
+        } catch (RuntimeException e) {
+            throw new TransientCheckException("verified floor baseline is unavailable at "
+                    + checkpoint, e);
         }
+        if (baseline == null) {
+            return null;
+        }
+        net.bigtai.state.SnapshotRecords.FloorTerminator parsed = baseline.terminator;
+        if (!java.util.Arrays.equals(parsed.toBytes(), raw)) {
+            throw new TransientCheckException("floor terminator at " + checkpoint
+                    + " disagrees with the verified floor baseline");
+        }
+        return toFloorTerminator(checkpoint, parsed);
+    }
+
+    /** Slots-aware overload resolving the local chain slotsPerEpoch from params. */
+    public static FloorTerminator loadFloor(BlockStoreInterface store, Sha256Hash checkpoint) {
+        long slots = 0L;
+        if (store != null) {
+            try {
+                net.bigtai.params.NetworkParameters params = store.getParams();
+                if (params != null) {
+                    slots = params.getSlotsPerEpoch();
+                }
+            } catch (RuntimeException ignore) {
+                slots = 0L;
+            }
+        }
+        return loadFloor(store, checkpoint, slots);
+    }
+
+    private static FloorTerminator toFloorTerminator(Sha256Hash checkpoint,
+            net.bigtai.state.SnapshotRecords.FloorTerminator parsed) {
         List<AncestryFold.Beacon> beacons = new ArrayList<>();
         for (net.bigtai.state.SnapshotRecords.FloorTerminator.BeaconRow row : parsed.beacons) {
             if (row == null || row.beaconHash == null || row.beaconHash.length != 32) {

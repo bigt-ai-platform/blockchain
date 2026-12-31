@@ -30,7 +30,9 @@ import net.bigtai.state.StateCodec;
  */
 final class SnapshotCompletionRecord {
 
-    private static final int VERSION = 1;
+    private static final int VERSION = 2;
+    /** Legacy version without the {@code lookback:hdrchain} evidence field. */
+    private static final int VERSION_V1 = 1;
 
     private SnapshotCompletionRecord() {
     }
@@ -84,7 +86,7 @@ final class SnapshotCompletionRecord {
         try {
             StateCodec.Reader r = new StateCodec.Reader(bytes);
             int version = r.u16();
-            if (version != VERSION) {
+            if (version != VERSION && version != VERSION_V1) {
                 throw new BlockStoreException("unsupported pending completion version " + version);
             }
             long expectedHighestFinalizedEpoch = r.i64();
@@ -108,7 +110,8 @@ final class SnapshotCompletionRecord {
             }
             HeaderChainAnchor anchor = HeaderChainAnchor.decode(r.bytes());
             FloorTerminator terminator = FloorTerminator.fromBytes(r.bytes());
-            SnapshotFloorVerifier.LookbackEvidence evidence = decodeLookbackEvidence(r);
+            SnapshotFloorVerifier.LookbackEvidence evidence =
+                    decodeLookbackEvidence(r, version >= VERSION);
             r.requireFinished();
             return new SnapshotImportCoordinator.Completion(floor, membership, images, anchor,
                     terminator, expectedHighestFinalizedEpoch, expectedFinalityComplete, null,
@@ -177,10 +180,14 @@ final class SnapshotCompletionRecord {
             w.bytes(evidence.highestFinalizedJustification().keyBytes());
             w.bytes(evidence.highestFinalizedJustification().valueBytes());
         }
+        w.u8(evidence.hdrchain() == null ? 0 : 1);
+        if (evidence.hdrchain() != null) {
+            w.bytes(evidence.hdrchain().valueBytes());
+        }
     }
 
     private static SnapshotFloorVerifier.LookbackEvidence decodeLookbackEvidence(
-            StateCodec.Reader r) {
+            StateCodec.Reader r, boolean withHdrchain) {
         int present = r.u8();
         if (present == 0) {
             return null;
@@ -212,7 +219,17 @@ final class SnapshotCompletionRecord {
             throw new StateCodec.MalformedEncodingException(
                     "non-canonical finalized just flag " + hasFinalizedJust);
         }
+        LookbackCodec.HdrchainEntry hdrchain = null;
+        if (withHdrchain) {
+            int hasHdrchain = r.u8();
+            if (hasHdrchain == 1) {
+                hdrchain = LookbackCodec.HdrchainEntry.decode(empty, r.bytes());
+            } else if (hasHdrchain != 0) {
+                throw new StateCodec.MalformedEncodingException(
+                        "non-canonical hdrchain flag " + hasHdrchain);
+            }
+        }
         return new SnapshotFloorVerifier.LookbackEvidence(finality, floorTerm, ckpt, just,
-                finalizedCkpt, finalizedJust);
+                finalizedCkpt, finalizedJust, hdrchain);
     }
 }

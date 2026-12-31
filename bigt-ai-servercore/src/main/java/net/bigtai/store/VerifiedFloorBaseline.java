@@ -189,17 +189,101 @@ public final class VerifiedFloorBaseline {
         SnapshotFloorVerifier.ChainIdentity identity = new SnapshotFloorVerifier.ChainIdentity(
                 schemaVersion, ruleVersion, parametersDigest, chainId, expectedEraId, genesisHash,
                 slotsPerEpoch);
-        SnapshotFloorVerifier.BoundaryProof boundaryProof =
-                verifyMissedSlotBoundary(store, floor, slotsPerEpoch);
+
+        // The verified completion evidence persisted atomically with the floor
+        // binds the stored terminator's finality fields and header-chain anchor
+        // to the authenticated lookback module leaves. Without it the stored
+        // records cannot be re-verified fail-closed.
+        SnapshotImportCoordinator.Completion evidence;
         try {
-            SnapshotFloorVerifier.verifyStoredFloorBundle(floor, membership, images, anchor,
-                    terminator, identity, boundaryProof);
+            evidence = snapfloor.loadFloorEvidence();
+        } catch (BlockStoreException e) {
+            throw new TransientCheckException("snapfloor verified floor evidence is unreadable", e);
+        }
+        if (evidence == null) {
+            throw new TransientCheckException("snapfloor verified floor evidence is missing");
+        }
+        requireEvidenceMatchesStoredBundle(evidence, floor, membership, images, anchor, terminator);
+        if (evidence.expectedHighestFinalizedEpoch() == null
+                || evidence.expectedFinalityComplete() == null) {
+            throw new TransientCheckException(
+                    "snapfloor verified floor evidence lacks lookback:finality expectations");
+        }
+        SnapshotFloorVerifier.BoundaryProof boundaryProof;
+        long derivedEpoch = floor.checkpointChainlength / slotsPerEpoch;
+        if (floor.checkpointEpoch == derivedEpoch + 1L) {
+            SnapshotFloorVerifier.BoundaryProof persisted = evidence.boundaryProof();
+            if (floor.floorSource == SnapshotFloor.FLOOR_SOURCE_SNAPSHOT
+                    && persisted != null && persisted.pinnedToAnchor()) {
+                // A snapshot floor accepted under the operator-pinned anchor
+                // expectation (C == A) keeps that proof across reload; the
+                // import path already verified the floor against the trusted
+                // local expectation and the snapshot QC.
+                boundaryProof = persisted;
+            } else {
+                boundaryProof = verifyMissedSlotBoundary(store, floor, slotsPerEpoch);
+            }
+        } else {
+            boundaryProof = null;
+        }
+        try {
+            SnapshotFloorVerifier.verify(floor, membership, images, anchor, terminator, identity,
+                    evidence.expectedHighestFinalizedEpoch(),
+                    evidence.expectedFinalityComplete(), evidence.lookbackEvidence(),
+                    boundaryProof);
         } catch (SnapshotFloorVerifier.CorruptFloorException e) {
             throw new TransientCheckException("snapfloor baseline failed verification: "
                     + e.getMessage(), e);
         }
         requireOnAncestry(store, checkpoint, checkpointChainlength, floor);
         return new VerifiedFloorBaseline(floor, membership, images, anchor, terminator);
+    }
+
+    /**
+     * Requires the persisted verified completion evidence to describe exactly
+     * the stored floor bundle (floor, membership, images, anchor and
+     * terminator), so a stale/tampered evidence record can never authorize a
+     * different live floor.
+     */
+    private static void requireEvidenceMatchesStoredBundle(
+            SnapshotImportCoordinator.Completion evidence, SnapshotFloor floor,
+            FloorMembership membership, Map<String, FloorMembershipImage> images,
+            HeaderChainAnchor anchor, FloorTerminator terminator) {
+        try {
+            if (evidence.floor() == null || evidence.membership() == null
+                    || evidence.headerChainAnchor() == null
+                    || evidence.floorTerminator() == null
+                    || evidence.lookbackEvidence() == null) {
+                throw new TransientCheckException(
+                        "snapfloor verified floor evidence is incomplete");
+            }
+            if (!Arrays.equals(evidence.floor().encode(), floor.encode())
+                    || !Arrays.equals(evidence.membership().encode(), membership.encode())
+                    || !Arrays.equals(evidence.headerChainAnchor().encode(), anchor.encode())
+                    || !Arrays.equals(evidence.floorTerminator().toBytes(),
+                            terminator.toBytes())) {
+                throw new TransientCheckException(
+                        "snapfloor verified floor evidence disagrees with the stored floor bundle");
+            }
+            Map<String, FloorMembershipImage> evidenceImages = evidence.membershipImages();
+            if (!evidenceImages.keySet().equals(images.keySet())) {
+                throw new TransientCheckException(
+                        "snapfloor verified floor evidence module set disagrees with the stored "
+                                + "membership images");
+            }
+            for (Map.Entry<String, FloorMembershipImage> e : images.entrySet()) {
+                FloorMembershipImage other = evidenceImages.get(e.getKey());
+                if (other == null || !Arrays.equals(other.encode(), e.getValue().encode())) {
+                    throw new TransientCheckException("snapfloor verified floor evidence image "
+                            + e.getKey() + " disagrees with the stored image");
+                }
+            }
+        } catch (TransientCheckException e) {
+            throw e;
+        } catch (RuntimeException e) {
+            throw new TransientCheckException(
+                    "snapfloor verified floor evidence is not canonical: " + e.getMessage(), e);
+        }
     }
 
     /** Value hash for one leaf of a verified floor membership image, or null. */

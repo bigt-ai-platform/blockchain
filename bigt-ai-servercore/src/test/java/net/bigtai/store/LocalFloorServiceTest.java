@@ -34,16 +34,19 @@ import net.bigtai.exception.BlockStoreException;
 import net.bigtai.params.NetworkParameters;
 import net.bigtai.params.TestParams;
 import net.bigtai.server.data.TransientCheckException;
+import net.bigtai.server.service.BranchFacts;
 import net.bigtai.server.service.HistoryWindowPruner;
 import net.bigtai.state.CoverageManifest;
 import net.bigtai.state.LookbackCodec;
 import net.bigtai.state.SnapshotConstants;
+import net.bigtai.state.SnapshotFloorVerifier;
 import net.bigtai.state.SnapshotRecords;
 import net.bigtai.state.SnapshotRecords.FloorMembershipImage;
 import net.bigtai.state.SnapshotRecords.FloorTerminator;
 import net.bigtai.state.SnapshotRecords.HeaderChainAnchor;
 import net.bigtai.state.SnapshotRecords.ImportJournal;
 import net.bigtai.state.SnapshotRecords.SnapshotFloor;
+import net.bigtai.state.SnapshotSelector;
 import net.bigtai.state.StateCodec;
 import net.bigtai.state.StateSnapshotBuilder;
 import net.bigtai.state.StateTree;
@@ -81,7 +84,12 @@ class LocalFloorServiceTest {
 
     private static SnapshotFloorAssembler.Bundle bundle(byte[] checkpointHash, long chainlength,
             int floorSource) throws Exception {
-        long epoch = chainlength / SLOTS;
+        return bundle(checkpointHash, chainlength, chainlength / SLOTS, floorSource, null);
+    }
+
+    private static SnapshotFloorAssembler.Bundle bundle(byte[] checkpointHash, long chainlength,
+            long epoch, int floorSource, SnapshotFloorVerifier.BoundaryProof boundaryProof)
+            throws Exception {
         long slot = chainlength * SLOTS;
         Map<String, List<StateTree.Leaf>> modules = new LinkedHashMap<>();
         List<StateTree.Leaf> core = new ArrayList<>();
@@ -134,7 +142,8 @@ class LocalFloorServiceTest {
         SnapshotFloorAssembler.Inputs inputs = new SnapshotFloorAssembler.Inputs(
                 CoverageManifest.SCHEMA_VERSION, 2, h(5), 0L, "bigt-test", h(3),
                 checkpointHash, chainlength, slot, epoch, SLOTS, floorSource, h(6), modules,
-                built, Math.max(-1L, epoch - 1L), true, List.of(), List.of(), List.of());
+                built, Math.max(-1L, epoch - 1L), true, List.of(), List.of(), List.of(),
+                boundaryProof);
         // The assembler binds the finality expectations to the lookback leaves.
         return SnapshotFloorAssembler.assemble(inputs);
     }
@@ -147,6 +156,14 @@ class LocalFloorServiceTest {
     private static SnapshotFloorAssembler.Bundle snapshotBundle(int checkpointSeed,
             long chainlength) throws Exception {
         return bundle(h(checkpointSeed), chainlength, SnapshotFloor.FLOOR_SOURCE_SNAPSHOT);
+    }
+
+    private static SnapshotFloorAssembler.Bundle withBoundaryProof(
+            SnapshotFloorAssembler.Bundle b, SnapshotFloorVerifier.BoundaryProof proof) {
+        return new SnapshotFloorAssembler.Bundle(b.floor(), b.membership(),
+                b.membershipImages(), b.anchor(), b.terminator(), b.completion(), b.identity(),
+                b.expectedHighestFinalizedEpoch(), b.expectedFinalityComplete(),
+                b.lookbackEvidence(), proof);
     }
 
     private static LocalFloorService service(FakeStore core, FakeStore... importStores) {
@@ -595,6 +612,129 @@ class LocalFloorServiceTest {
     }
 
     // ------------------------------------------------------------------
+    // U5: local missed-slot boundary proof verification
+    // ------------------------------------------------------------------
+
+    private static final long MISSED_CL = 5004L;
+    private static final long MISSED_EPOCH = 626L;
+
+    private static FakeStore missedSlotCore(Sha256Hash checkpoint) {
+        FakeStore core = new FakeStore("core");
+        core.addReward(checkpoint, MISSED_CL);
+        return core;
+    }
+
+    private static SnapshotFloorAssembler.Bundle missedSlotBundle(Sha256Hash checkpoint,
+            SnapshotFloorVerifier.BoundaryProof proof) throws Exception {
+        return bundle(checkpoint.getBytes(), MISSED_CL, MISSED_EPOCH,
+                SnapshotFloor.FLOOR_SOURCE_LOCAL, proof);
+    }
+
+    private static SnapshotFloorVerifier.BoundaryProof witnessProof(Sha256Hash witness,
+            long chainlength) {
+        return SnapshotFloorVerifier.BoundaryProof.witness(
+                new SnapshotSelector.Witness(witness.getBytes(), chainlength));
+    }
+
+    @Test
+    void localMissedSlotFloorAcceptsCanonicalCrossingWitness() throws Exception {
+        Sha256Hash cp = checkpoint(101);
+        Sha256Hash witness = checkpoint(102);
+        FakeStore core = missedSlotCore(cp);
+        core.addReward(witness, 5016L);
+        core.putFact(witness, 5016L, cp);
+        core.putFact(cp, MISSED_CL, null);
+        SnapshotFloorAssembler.Bundle bundle = missedSlotBundle(cp,
+                witnessProof(witness, 5016L));
+
+        SnapshotFloor floor = service(core).advance(cp, bundle);
+
+        assertEquals(MISSED_EPOCH, floor.checkpointEpoch);
+        assertEquals(MISSED_CL, floor.checkpointChainlength);
+        assertNotNull(new SnapfloorState(core.proxy()).loadFloor());
+        assertNotNull(core.readAppliedMarker());
+    }
+
+    @Test
+    void localMissedSlotFloorRefusesMissingOrPinnedProofWithoutWrites() throws Exception {
+        Sha256Hash cp = checkpoint(111);
+        SnapshotFloorAssembler.Bundle valid = missedSlotBundle(cp,
+                witnessProof(checkpoint(112), 5016L));
+
+        FakeStore missingCore = missedSlotCore(cp);
+        BlockStoreException missing = assertThrows(BlockStoreException.class,
+                () -> service(missingCore).advance(cp, withBoundaryProof(valid, null)));
+        assertTrue(missing.getMessage().contains("boundary proof is missing"),
+                missing.getMessage());
+        assertNull(new SnapfloorState(missingCore.proxy()).loadFloor());
+        assertNull(missingCore.readAppliedMarker());
+
+        FakeStore pinnedCore = missedSlotCore(cp);
+        BlockStoreException pinned = assertThrows(BlockStoreException.class,
+                () -> service(pinnedCore).advance(cp,
+                        withBoundaryProof(valid,
+                                SnapshotFloorVerifier.BoundaryProof.pinnedAnchor())));
+        assertTrue(pinned.getMessage().contains("pinned-anchor"), pinned.getMessage());
+        assertNull(new SnapfloorState(pinnedCore.proxy()).loadFloor());
+        assertNull(pinnedCore.readAppliedMarker());
+    }
+
+    @Test
+    void localMissedSlotFloorRefusesSelfForgedNonCrossingAndWrongAncestryWitnesses()
+            throws Exception {
+        Sha256Hash cp = checkpoint(121);
+        Sha256Hash witness = checkpoint(122);
+        // Assemble a valid bundle first, then substitute each unproven witness
+        // so the refusal is exercised by LocalFloorService, not the assembler.
+        SnapshotFloorAssembler.Bundle base = missedSlotBundle(cp,
+                witnessProof(checkpoint(124), 5016L));
+        // Self witness (the floor checkpoint claims to prove its own boundary).
+        FakeStore selfCore = missedSlotCore(cp);
+        BlockStoreException self = assertThrows(BlockStoreException.class,
+                () -> service(selfCore).advance(cp, withBoundaryProof(base,
+                        witnessProof(cp, 5016L))));
+        assertTrue(self.getMessage().contains("floor checkpoint itself"), self.getMessage());
+        assertNull(new SnapfloorState(selfCore.proxy()).loadFloor());
+        assertNull(selfCore.readAppliedMarker());
+
+        // Forged witness: no reward-chain row exists for the claimed witness.
+        FakeStore forgedCore = missedSlotCore(cp);
+        BlockStoreException forged = assertThrows(BlockStoreException.class,
+                () -> service(forgedCore).advance(cp, withBoundaryProof(base,
+                        witnessProof(witness, 5016L))));
+        assertTrue(forged.getMessage().contains("not a reward-chain block"), forged.getMessage());
+        assertNull(new SnapfloorState(forgedCore.proxy()).loadFloor());
+        assertNull(forgedCore.readAppliedMarker());
+
+        // Non-crossing witness: its actual chainlength does not cross epoch*slots.
+        FakeStore shallowCore = missedSlotCore(cp);
+        shallowCore.addReward(witness, 5008L);
+        shallowCore.putFact(witness, 5008L, cp);
+        shallowCore.putFact(cp, MISSED_CL, null);
+        BlockStoreException shallow = assertThrows(BlockStoreException.class,
+                () -> service(shallowCore).advance(cp, withBoundaryProof(base,
+                        witnessProof(witness, 5016L))));
+        assertTrue(shallow.getMessage().contains("cannot be proven"), shallow.getMessage());
+        assertNull(new SnapfloorState(shallowCore.proxy()).loadFloor());
+        assertNull(shallowCore.readAppliedMarker());
+
+        // Crossing witness whose canonical boundary walk lands on another block.
+        Sha256Hash other = checkpoint(123);
+        FakeStore wrongCore = missedSlotCore(cp);
+        wrongCore.addReward(witness, 5016L);
+        wrongCore.addReward(other, 5004L);
+        wrongCore.putFact(witness, 5016L, other);
+        wrongCore.putFact(other, 5004L, null);
+        BlockStoreException wrong = assertThrows(BlockStoreException.class,
+                () -> service(wrongCore).advance(cp, withBoundaryProof(base,
+                        witnessProof(witness, 5016L))));
+        assertTrue(wrong.getMessage().contains("not the canonical missed-slot boundary"),
+                wrong.getMessage());
+        assertNull(new SnapfloorState(wrongCore.proxy()).loadFloor());
+        assertNull(wrongCore.readAppliedMarker());
+    }
+
+    // ------------------------------------------------------------------
     // Construction guards
     // ------------------------------------------------------------------
 
@@ -661,6 +801,14 @@ class LocalFloorServiceTest {
 
         void addReward(Sha256Hash hash, long chainlength) {
             rewards.put(hash, chainlength);
+        }
+
+        void putFact(Sha256Hash beacon, long chainlength, Sha256Hash prevReward) {
+            String text = "C|1\nR|" + chainlength + "|0|"
+                    + (prevReward == null ? "-" : prevReward) + "\n";
+            save(BranchFacts.SERVICE, "b_"
+                    + net.bigtai.core.Utils.HEX.encode(beacon.getBytes()),
+                    text.getBytes(StandardCharsets.UTF_8));
         }
 
         Long block(Sha256Hash hash) {

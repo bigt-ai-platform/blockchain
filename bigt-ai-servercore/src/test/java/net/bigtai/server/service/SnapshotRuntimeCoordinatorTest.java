@@ -19,9 +19,11 @@ import java.util.Map;
 
 import org.junit.jupiter.api.Test;
 
+import net.bigtai.core.Sha256Hash;
 import net.bigtai.crypto.pq.BcPQSignatureProvider;
 import net.bigtai.exception.BlockStoreException;
 import net.bigtai.state.CoverageManifest;
+import net.bigtai.state.LookbackCodec;
 import net.bigtai.state.SnapshotConstants;
 import net.bigtai.state.SnapshotRecords.FloorMembership;
 import net.bigtai.state.SnapshotRecords.FloorMembershipImage;
@@ -38,6 +40,7 @@ import net.bigtai.state.StateTree;
 import net.bigtai.state.ValidatorModule;
 import net.bigtai.store.BlockStoreInterface;
 import net.bigtai.store.SnapfloorState;
+import net.bigtai.store.SnapshotFloorAssembler;
 import net.bigtai.store.SnapshotImportCoordinator;
 import net.bigtai.store.SnapshotImportStore;
 
@@ -54,7 +57,11 @@ class SnapshotRuntimeCoordinatorTest {
         return out;
     }
 
-    private record Fixture(SnapshotServingSource source, SnapshotFloor floor) {
+    private record Fixture(SnapshotServingSource source,
+            net.bigtai.store.SnapshotFloorAssembler.Bundle bundle) {
+        SnapshotFloor floor() {
+            return bundle.floor();
+        }
     }
 
     private static Fixture fixture(int fill, long chainlength) {
@@ -62,52 +69,86 @@ class SnapshotRuntimeCoordinatorTest {
     }
 
     private static Fixture fixture(int fill, long chainlength, int floorSource) {
+        return fixture(fill, chainlength, floorSource, 0L);
+    }
+
+    private static Fixture fixture(int fill, long chainlength, int floorSource, long eraId) {
         byte[] genesis = filled(fill, 32);
         byte[] checkpoint = filled(fill + 1, 32);
-        Map<String, Integer> versions = Map.of("core", 1);
+        long epoch = chainlength / 8L;
+        net.bigtai.params.TestParams params = new net.bigtai.params.TestParams();
+        params.setSlotsPerEpoch(8L);
+        byte[] parametersDigest = params.consensusDigest();
+        int ruleVersion = params.getSnapshotRuleVersion();
+        String chainId = params.getChainId();
+        Map<String, Integer> versions = Map.of("core", 1, "lookback", 1);
         CoverageManifest coverage = CoverageManifest.baseline(versions);
         List<StateTree.Leaf> leaves = List.of(
                 new StateTree.Leaf(
                         StateTree.keyMaterial("outputs",
                                 new StateCodec.Writer().u64(0).toBytes()),
                         ("value-" + fill).getBytes(StandardCharsets.UTF_8)));
-        StateSnapshotBuilder builder = new StateSnapshotBuilder("runtime-test", 0L,
-                genesis, checkpoint, chainlength, SLOT, EPOCH, filled(9, 32), 2, coverage);
+        long anchorCl = SnapshotConstants.expectedHeaderAnchorChainlength(chainlength, 8L);
+        byte[] headerChainDigest = filled(0x55, 32);
+        byte[] finalizedHash = filled(0x15, 32);
+        List<StateTree.Leaf> lookbackLeaves = new ArrayList<>();
+        lookbackLeaves.add(new LookbackCodec.FinalityEntry(epoch - 1, finalizedHash, true)
+                .toLeaf());
+        lookbackLeaves.add(new LookbackCodec.HdrchainEntry(anchorCl, headerChainDigest).toLeaf());
+        lookbackLeaves.add(new LookbackCodec.CkptEntry(epoch, checkpoint, chainlength, true,
+                false).toLeaf());
+        lookbackLeaves.add(new LookbackCodec.JustEntry(epoch, epoch - 1, finalizedHash, epoch,
+                checkpoint, true).toLeaf());
+        lookbackLeaves.add(new LookbackCodec.CkptEntry(epoch - 1, finalizedHash,
+                Math.min(chainlength, (epoch - 1) * 8L), true, true).toLeaf());
+        lookbackLeaves.add(new LookbackCodec.JustEntry(epoch - 1, epoch - 2, filled(0x16, 32),
+                epoch - 1, finalizedHash, true).toLeaf());
+        lookbackLeaves.add(new LookbackCodec.FloorTermEntry(List.of(), List.of(), List.of())
+                .toLeaf());
+        StateSnapshotBuilder builder = new StateSnapshotBuilder(chainId, eraId,
+                genesis, checkpoint, chainlength, SLOT, epoch, parametersDigest, ruleVersion,
+                coverage);
         builder.addModule("core", 1, leaves);
+        builder.addModule("lookback", 1, lookbackLeaves);
         StateSnapshotBuilder.Result built = builder.build();
         Map<String, List<StateTree.Leaf>> byModule = new LinkedHashMap<>();
         byModule.put("core", leaves);
+        byModule.put("lookback", lookbackLeaves);
+        SnapshotFloorAssembler.Bundle bundle;
+        try {
+            bundle = SnapshotFloorAssembler.assemble(new SnapshotFloorAssembler.Inputs(
+                    coverage.schemaVersion(), ruleVersion, parametersDigest, eraId, chainId,
+                    genesis, checkpoint, chainlength, SLOT, epoch, 8L, floorSource,
+                    headerChainDigest, byModule, built, epoch - 1, true, List.of(), List.of(),
+                    List.of()));
+        } catch (Exception e) {
+            throw new IllegalStateException("fixture floor assembly failed", e);
+        }
         SnapshotServingSource source = SnapshotServingSource.fromBuilt(built, byModule,
                 filled(0x7a, 12), filled(0x7b, 20));
-        List<ModuleEntry> modules = new ArrayList<>();
-        for (Map.Entry<String, net.bigtai.state.SnapshotBody.Module> e
-                : built.body().modules().entrySet()) {
-            net.bigtai.state.SnapshotBody.Module m = e.getValue();
-            boolean snapshotFloor = floorSource == SnapshotFloor.FLOOR_SOURCE_SNAPSHOT;
-            modules.add(new ModuleEntry(e.getKey(), m.version(), m.root(),
-                    snapshotFloor ? m.chunkManifestRoot() : new byte[32],
-                    m.leafCount(), snapshotFloor ? m.chunkCount() : 0L));
+        return new Fixture(source, bundle);
+    }
+
+    private static void seed(FakeStore store, Fixture f) throws Exception {
+        SnapfloorState state = store.snapfloor();
+        state.saveFloor(f.bundle.floor());
+        state.saveMembership(f.bundle.membership());
+        for (Map.Entry<String, FloorMembershipImage> e : f.bundle.membershipImages().entrySet()) {
+            state.saveMembershipImage(e.getKey(), e.getValue());
         }
-        boolean snapshotFloor = floorSource == SnapshotFloor.FLOOR_SOURCE_SNAPSHOT;
-        SnapshotFloor floor = new SnapshotFloor(built.body().schemaVersion(),
-                built.body().ruleVersion(), built.body().parametersDigest(),
-                built.body().eraId(), built.body().chainId(), built.body().genesisHash(),
-                built.body().checkpointHash(), chainlength, SLOT, EPOCH,
-                built.body().stateRoot(),
-                snapshotFloor ? built.body().snapshotId() : new byte[32],
-                snapshotFloor ? built.body().snapshotCommitment() : new byte[32],
-                built.body().stateCoverageDigest(),
-                modules, SnapshotConstants.expectedHeaderAnchorChainlength(chainlength),
-                filled(0x55, 32), floorSource,
-                SnapshotFloor.FLAG_VERIFIED);
-        return new Fixture(source, floor);
+        state.saveHeaderChainAnchor(f.bundle.anchor());
+        state.saveFloorEvidence(f.bundle.completion());
+        store.putOfficial(net.bigtai.store.SnapfloorCoreJournal.ANCCKPT_SERVICE,
+                f.bundle.terminator().floorKey(), f.bundle.terminator().toBytes());
+        store.rewards.put(0L, new net.bigtai.core.TXReward(
+                Sha256Hash.wrap(f.bundle.floor().genesisHash), true, false, null, null, 0L));
     }
 
     private static ImportJournal journal(Fixture f, int phase) {
-        return new ImportJournal(phase, f.floor.snapshotId, f.floor.snapshotCommitment,
-                f.floor.checkpointChainlength, f.floor.checkpointSlot,
-                f.floor.checkpointEpoch, f.floor.stateRoot,
-                f.floor.stateCoverageDigest,
+        return new ImportJournal(phase, f.floor().snapshotId, f.floor().snapshotCommitment,
+                f.floor().checkpointChainlength, f.floor().checkpointSlot,
+                f.floor().checkpointEpoch, f.floor().stateRoot,
+                f.floor().stateCoverageDigest,
                 List.of(new StoreEntry("core", 0L, new byte[32])));
     }
 
@@ -124,7 +165,7 @@ class SnapshotRuntimeCoordinatorTest {
     void floorIndexedBindsSourceAndVoteCollectorAndAdvertisesBit() throws Exception {
         Fixture f = fixture(1, CL);
         FakeStore store = new FakeStore();
-        store.snapfloor().saveFloor(f.floor);
+        seed(store, f);
         store.resetWrites();
         FakeBinding binding = new FakeBinding();
         SnapshotVoteCollector votes = voteCollector();
@@ -150,7 +191,7 @@ class SnapshotRuntimeCoordinatorTest {
     void floorClearRemovesSourceAndWithdrawsBitWithoutStoreWrites() throws Exception {
         Fixture f = fixture(1, CL);
         FakeStore store = new FakeStore();
-        store.snapfloor().saveFloor(f.floor);
+        seed(store, f);
         store.resetWrites();
         FakeBinding binding = new FakeBinding();
         SnapshotRuntimeCoordinator coordinator =
@@ -172,7 +213,7 @@ class SnapshotRuntimeCoordinatorTest {
         Fixture stored = fixture(1, CL);
         Fixture other = fixture(2, CL);
         FakeStore store = new FakeStore();
-        store.snapfloor().saveFloor(stored.floor);
+        seed(store, stored);
         store.resetWrites();
         FakeBinding binding = new FakeBinding();
         SnapshotRuntimeCoordinator coordinator =
@@ -193,11 +234,66 @@ class SnapshotRuntimeCoordinatorTest {
     }
 
     @Test
+    void sourceValidationBindsConfiguredEraAndRefusesMismatchedOrTamperedIdentity()
+            throws Exception {
+        Fixture era7 = fixture(1, CL, SnapshotFloor.FLOOR_SOURCE_SNAPSHOT, 7L);
+        FakeStore store = new FakeStore();
+        seed(store, era7);
+        store.resetWrites();
+        FakeBinding binding = new FakeBinding();
+        SnapshotRuntimeCoordinator configured =
+                new SnapshotRuntimeCoordinator(
+                        (SnapshotRuntimeCoordinator.StoreSource) () -> store.proxy, binding, null,
+                        null, null, 7L);
+        assertTrue(configured.onFloorIndexed(era7.source, null),
+                "a configured era-7 coordinator must bind its era-7 verified floor");
+        assertTrue(binding.serving);
+        assertSame(era7.source, binding.installedSource);
+        assertEquals(0, store.writes);
+
+        FakeBinding wrongBinding = new FakeBinding();
+        SnapshotRuntimeCoordinator era0 =
+                new SnapshotRuntimeCoordinator(
+                        (SnapshotRuntimeCoordinator.StoreSource) () -> store.proxy, wrongBinding,
+                        null, null, null);
+        assertFalse(era0.onFloorIndexed(era7.source, null),
+                "an era-0 coordinator must refuse an era-7 floor");
+        assertNull(wrongBinding.installedSource);
+        assertFalse(era0.isIndexed());
+        assertEquals(0, store.writes);
+
+        // Tampered chain identity in the stored floor fails closed before serving.
+        Fixture tampered = fixture(1, CL);
+        FakeStore tamperedStore = new FakeStore();
+        seed(tamperedStore, tampered);
+        SnapshotFloor wrongChain = new SnapshotFloor(tampered.floor().schemaVersion,
+                tampered.floor().ruleVersion, tampered.floor().parametersDigest,
+                tampered.floor().eraId, "other-chain", tampered.floor().genesisHash,
+                tampered.floor().checkpointHash, tampered.floor().checkpointChainlength,
+                tampered.floor().checkpointSlot, tampered.floor().checkpointEpoch,
+                tampered.floor().stateRoot, tampered.floor().snapshotId,
+                tampered.floor().snapshotCommitment, tampered.floor().stateCoverageDigest,
+                tampered.floor().modules, tampered.floor().headerAnchorChainlength,
+                tampered.floor().headerChainDigest, tampered.floor().floorSource,
+                tampered.floor().flags);
+        tamperedStore.snapfloor().saveFloor(wrongChain);
+        tamperedStore.resetWrites();
+        FakeBinding tamperedBinding = new FakeBinding();
+        SnapshotRuntimeCoordinator rejectTampered =
+                new SnapshotRuntimeCoordinator(tamperedStore.proxy, tamperedBinding, null, null,
+                        null);
+        assertFalse(rejectTampered.onFloorIndexed(tampered.source, null));
+        assertNull(tamperedBinding.installedSource);
+        assertFalse(rejectTampered.isIndexed());
+        assertEquals(0, tamperedStore.writes);
+    }
+
+    @Test
     void localFloorIndexedBindsComputedServingSourceIdempotentlyWithoutWrites() throws Exception {
         Fixture local = fixture(1, CL, SnapshotFloor.FLOOR_SOURCE_LOCAL);
         Fixture other = fixture(2, CL, SnapshotFloor.FLOOR_SOURCE_LOCAL);
         FakeStore store = new FakeStore();
-        store.snapfloor().saveFloor(local.floor);
+        seed(store, local);
         store.resetWrites();
         FakeBinding binding = new FakeBinding();
         SnapshotRuntimeCoordinator coordinator =
@@ -231,7 +327,7 @@ class SnapshotRuntimeCoordinatorTest {
     void importStartRefusesReadsServingAndSigningAndClearsSource() throws Exception {
         Fixture f = fixture(1, CL);
         FakeStore store = new FakeStore();
-        store.snapfloor().saveFloor(f.floor);
+        seed(store, f);
         FakeBinding binding = new FakeBinding();
         SnapshotVoteCollector votes = voteCollector();
         SnapshotRuntimeCoordinator coordinator =
@@ -262,7 +358,7 @@ class SnapshotRuntimeCoordinatorTest {
         Fixture old = fixture(1, CL);
         Fixture fresh = fixture(2, CL + 1000L);
         FakeStore store = new FakeStore();
-        store.snapfloor().saveFloor(old.floor);
+        seed(store, old);
         store.snapfloor().saveJournal(journal(old, ImportJournal.PHASE_PREPARED));
         FakeBinding binding = new FakeBinding();
         List<String> events = new ArrayList<>();
@@ -278,12 +374,12 @@ class SnapshotRuntimeCoordinatorTest {
                 store.proxy, binding, hooks, null, null);
         coordinator.onImportStarted();
         // Simulate the import completion transaction: new floor, journal cleared.
-        store.snapfloor().saveFloor(fresh.floor);
+        seed(store, fresh);
         store.snapfloor().clearJournal();
         store.resetWrites();
 
         SnapshotSyncService.ImportOutcome outcome = new SnapshotSyncService.ImportOutcome(
-                fresh.floor, null, Map.of(), null, null, fresh.source.body(), Map.of());
+                fresh.floor(), null, Map.of(), null, null, fresh.source.body(), Map.of());
         List<String> executed = coordinator.onImportCompleted(outcome, fresh.source, votes);
 
         assertEquals(List.of("reset-cache-a", "reset-cache-b"), executed);
@@ -303,7 +399,7 @@ class SnapshotRuntimeCoordinatorTest {
             throws Exception {
         Fixture fresh = fixture(2, CL + 1000L);
         FakeStore store = new FakeStore();
-        store.snapfloor().saveFloor(fresh.floor);
+        seed(store, fresh);
         store.snapfloor().saveJournal(journal(fresh, ImportJournal.PHASE_COMMITTED));
         store.resetWrites();
         FakeBinding binding = new FakeBinding();
@@ -330,7 +426,7 @@ class SnapshotRuntimeCoordinatorTest {
         Fixture a = fixture(1, CL);
         Fixture b = fixture(2, CL + 1000L);
         FakeStore store = new FakeStore();
-        store.snapfloor().saveFloor(a.floor);
+        seed(store, a);
         store.resetWrites();
         FakeBinding binding = new FakeBinding();
         SnapshotRuntimeCoordinator coordinator =
@@ -358,7 +454,7 @@ class SnapshotRuntimeCoordinatorTest {
         assertNull(binding.installedSource);
         assertFalse(binding.serving);
 
-        store.snapfloor().saveFloor(b.floor);
+        seed(store, b);
         store.resetWrites();
         coordinator.onFloorRebuildStarted();
         assertTrue(coordinator.onFloorRebuildCompleted(b.source, null));
@@ -385,7 +481,7 @@ class SnapshotRuntimeCoordinatorTest {
             assertFalse(coordinator.isReady(op), op + " must be refused without a floor");
         }
 
-        store.snapfloor().saveFloor(f.floor);
+        seed(store, f);
         store.resetWrites();
         for (SnapshotLiveReadiness.Operation op : SnapshotLiveReadiness.Operation.values()) {
             assertTrue(coordinator.isReady(op));
@@ -427,7 +523,7 @@ class SnapshotRuntimeCoordinatorTest {
     void recoverAndBindClearsActiveJournalThenBindsDeterministically() throws Exception {
         Fixture f = fixture(1, CL);
         FakeStore store = new FakeStore();
-        store.snapfloor().saveFloor(f.floor);
+        seed(store, f);
         store.snapfloor().saveJournal(journal(f, ImportJournal.PHASE_ACTIVE));
         FakeBinding binding = new FakeBinding();
         SnapshotImportCoordinator importer = new SnapshotImportCoordinator(
@@ -461,7 +557,7 @@ class SnapshotRuntimeCoordinatorTest {
     void recoverAndBindDiscardsPreparedJournalAndLeavesServingCleared() throws Exception {
         Fixture f = fixture(1, CL);
         FakeStore store = new FakeStore();
-        store.snapfloor().saveFloor(f.floor);
+        seed(store, f);
         store.snapfloor().saveJournal(journal(f, ImportJournal.PHASE_PREPARED));
         FakeBinding binding = new FakeBinding();
         SnapshotImportCoordinator importer = new SnapshotImportCoordinator(
@@ -487,7 +583,7 @@ class SnapshotRuntimeCoordinatorTest {
     void recoverWithoutImportCoordinatorFailsClosedAndWritesNothing() throws Exception {
         Fixture f = fixture(1, CL);
         FakeStore store = new FakeStore();
-        store.snapfloor().saveFloor(f.floor);
+        seed(store, f);
         store.resetWrites();
         FakeBinding binding = new FakeBinding();
         SnapshotRuntimeCoordinator coordinator =
@@ -530,15 +626,34 @@ class SnapshotRuntimeCoordinatorTest {
     /** In-memory pos_state core store plus a write counter. */
     private static final class FakeStore {
         final Map<String, Map<String, byte[]>> services = new LinkedHashMap<>();
+        final Map<Long, net.bigtai.core.TXReward> rewards = new LinkedHashMap<>();
+        final net.bigtai.params.NetworkParameters params;
         int writes;
         final BlockStoreInterface proxy;
 
         FakeStore() {
+            net.bigtai.params.TestParams params = new net.bigtai.params.TestParams();
+            params.setSlotsPerEpoch(8L);
+            this.params = params;
             this.proxy = (BlockStoreInterface) Proxy.newProxyInstance(
                     SnapshotRuntimeCoordinatorTest.class.getClassLoader(),
                     new Class<?>[] { BlockStoreInterface.class }, (p, method, args) -> {
                         String name = method.getName();
                         switch (name) {
+                            case "getParams":
+                                return params;
+                            case "getRewardConfirmedAtHeight":
+                                return rewards.get((Long) args[0]);
+                            case "getMaxConfirmedReward": {
+                                net.bigtai.core.TXReward best = null;
+                                for (net.bigtai.core.TXReward r : rewards.values()) {
+                                    if (best == null
+                                            || r.getChainLength() > best.getChainLength()) {
+                                        best = r;
+                                    }
+                                }
+                                return best;
+                            }
                             case "getPosState":
                                 return get((String) args[0], (String) args[1]);
                             case "savePosState":
