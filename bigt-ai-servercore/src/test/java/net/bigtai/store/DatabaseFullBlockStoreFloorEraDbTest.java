@@ -109,7 +109,7 @@ public class DatabaseFullBlockStoreFloorEraDbTest {
             store.savePosState(BranchFacts.SERVICE, "b_" + beacon(cl),
                     fact(cl).getBytes(StandardCharsets.UTF_8));
         }
-        String fold = "V|1\nH|" + beacon(FOLD_CL) + "|" + FOLD_CL + "|-1|-1|0\n";
+        String fold = "V|2\nH|" + beacon(FOLD_CL) + "|" + FOLD_CL + "|-1|-1|0\nG|1\n";
         store.savePosState("ancckpt", "fold_" + beacon(FOLD_CL),
                 fold.getBytes(StandardCharsets.UTF_8));
     }

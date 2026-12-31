@@ -26,6 +26,7 @@ import net.bigtai.state.SnapshotRecords.FloorTerminator;
 import net.bigtai.state.SnapshotRecords.HeaderChainAnchor;
 import net.bigtai.state.SnapshotRecords.SnapshotFloor;
 import net.bigtai.state.StateCodec;
+import net.bigtai.state.StateRows;
 import net.bigtai.state.StateSnapshotBuilder;
 import net.bigtai.state.StateTree;
 
@@ -46,6 +47,40 @@ public final class VerifiedFloorFixture {
     public final Map<Long, TXReward> rewards = new LinkedHashMap<>();
     public final Map<Sha256Hash, Sha256Hash> rewardPrev = new LinkedHashMap<>();
     public final Map<Sha256Hash, Long> rewardChainlength = new LinkedHashMap<>();
+    /** Canonical {@code tokens} manifest rows keyed by the issuer block hash. */
+    public final Map<Sha256Hash, List<Object>> tokenRows = new LinkedHashMap<>();
+
+    public static final List<StateRows.Column> TOKEN_KEY_COLUMNS = List.of(
+            new StateRows.Column("blockhash", StateRows.Kind.BYTES, false));
+
+    /** The A.1 manifest included columns of the {@code tokens} table. */
+    public static final List<StateRows.Column> TOKEN_INCLUDED_COLUMNS = List.of(
+            new StateRows.Column("tokenid", StateRows.Kind.TEXT, false),
+            new StateRows.Column("tokenindex", StateRows.Kind.I64, false),
+            new StateRows.Column("amount", StateRows.Kind.BYTES, true),
+            new StateRows.Column("tokenname", StateRows.Kind.TEXT, true),
+            new StateRows.Column("description", StateRows.Kind.TEXT, true),
+            new StateRows.Column("domainname", StateRows.Kind.TEXT, true),
+            new StateRows.Column("signnumber", StateRows.Kind.I64, false),
+            new StateRows.Column("tokentype", StateRows.Kind.I32, true),
+            new StateRows.Column("tokenstop", StateRows.Kind.BOOL, true),
+            new StateRows.Column("prevblockhash", StateRows.Kind.BYTES, true),
+            new StateRows.Column("spent", StateRows.Kind.BOOL, false),
+            new StateRows.Column("spenderblockhash", StateRows.Kind.BYTES, true),
+            new StateRows.Column("tokenkeyvalues", StateRows.Kind.BYTES, true),
+            new StateRows.Column("revoked", StateRows.Kind.BOOL, true),
+            new StateRows.Column("language", StateRows.Kind.TEXT, true),
+            new StateRows.Column("classification", StateRows.Kind.TEXT, true),
+            new StateRows.Column("domainpredblockhash", StateRows.Kind.TEXT, false),
+            new StateRows.Column("decimals", StateRows.Kind.I32, true));
+
+    public void putTokenRow(Sha256Hash issuer, List<Object> includedValues) {
+        if (issuer == null || includedValues == null
+                || includedValues.size() != TOKEN_INCLUDED_COLUMNS.size()) {
+            throw new IllegalArgumentException("token row shape mismatch");
+        }
+        tokenRows.put(issuer, new ArrayList<>(includedValues));
+    }
 
     public final long slots;
     public final long cl;
@@ -320,7 +355,9 @@ public final class VerifiedFloorFixture {
         if (store != null) {
             return store;
         }
-        BlockStoreInterface mock = mock(BlockStoreInterface.class);
+        BlockStoreInterface mock = mock(BlockStoreInterface.class,
+                org.mockito.Mockito.withSettings()
+                        .extraInterfaces(SnapshotStateRowSource.class));
         try {
         when(mock.getParams()).thenReturn(params);
         when(mock.getPosState(anyString(), anyString())).thenAnswer(inv ->
@@ -345,6 +382,12 @@ public final class VerifiedFloorFixture {
         when(mock.getRewardChainLength(any(Sha256Hash.class))).thenAnswer(inv ->
                 rewardChainlength.getOrDefault((Sha256Hash) inv.getArgument(0), -1L));
         when(mock.snapshotExpectedEraId()).thenAnswer(inv -> snapshotExpectedEraId);
+        when(((SnapshotStateRowSource) mock).readTable(anyString(),
+                any(SnapshotStateRowSource.RowFilter.class))).thenAnswer(inv -> {
+                    String table = inv.getArgument(0);
+                    SnapshotStateRowSource.RowFilter filter = inv.getArgument(1);
+                    return tokenTable(table, filter);
+                });
         org.mockito.Mockito.doAnswer(inv -> {
             writes++;
             return null;
@@ -358,6 +401,24 @@ public final class VerifiedFloorFixture {
         }
         store = mock;
         return store;
+    }
+
+    private SnapshotStateRowSource.TableSnapshot tokenTable(String table,
+            SnapshotStateRowSource.RowFilter filter) {
+        if (!"tokens".equals(table)) {
+            return SnapshotStateRowSource.TableSnapshot.absent(table);
+        }
+        List<SnapshotStateRowSource.Row> rows = new ArrayList<>();
+        java.util.Set<Sha256Hash> wanted = filter == null ? null : filter.ownerHashes;
+        for (Map.Entry<Sha256Hash, List<Object>> e : tokenRows.entrySet()) {
+            if (wanted != null && !wanted.contains(e.getKey())) {
+                continue;
+            }
+            rows.add(new SnapshotStateRowSource.Row(List.of((Object) e.getKey().getBytes()),
+                    e.getValue()));
+        }
+        return new SnapshotStateRowSource.TableSnapshot(table, true, TOKEN_KEY_COLUMNS,
+                TOKEN_INCLUDED_COLUMNS, rows);
     }
 
     /** Seeds reward-chain ancestry records used by the missed-slot witness proof. */

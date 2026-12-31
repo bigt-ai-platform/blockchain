@@ -2,12 +2,18 @@ package net.bigtai.server.service;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 
 import net.bigtai.core.Block;
 import net.bigtai.core.BlockType;
 import net.bigtai.core.Sha256Hash;
 import net.bigtai.server.data.TransientCheckException;
+import net.bigtai.state.StateRows;
+import net.bigtai.state.StateTree;
 import net.bigtai.store.BlockStoreInterface;
+import net.bigtai.store.DatabaseFullBlockStoreBase;
+import net.bigtai.store.PostgreSQLSnapshotStateRowSource;
+import net.bigtai.store.SnapshotStateRowSource;
 
 /**
  * Branch-derived TOKEN_CREATION uniqueness.
@@ -163,7 +169,13 @@ public final class BranchIssuance {
             if (confirmed.containsKey(local)) {
                 return local;
             }
-            return authenticatedFloorIssuer(local, identity, floor, store);
+            if (authenticatedFloorMember(local, identity, floor, store)
+                    == FloorMembership.MEMBER) {
+                return local;
+            }
+            throw new TransientCheckException(
+                    "local issuance index names " + local
+                            + " which is not an authenticated floor token member");
         }
         // No node-local index row: an authenticated floor token member may
         // still be the unique pre-window issuer. Confirm any locally indexed
@@ -181,11 +193,13 @@ public final class BranchIssuance {
             }
             BranchFacts.TokenIssuanceFact fact = BranchFacts.readTokenIssuanceFact(issuer, store);
             if (fact != null && matches(fact, identity)) {
-                try {
-                    return authenticatedFloorIssuer(issuer, identity, floor, store);
-                } catch (TransientCheckException notMember) {
-                    // A sibling/stale candidate is not proof of absence.
+                if (authenticatedFloorMember(issuer, identity, floor, store)
+                        == FloorMembership.MEMBER) {
+                    return issuer;
                 }
+                // A genuine non-member is a sibling/stale candidate, not proof
+                // of absence: continue into the authenticated floor scan. Any
+                // unreadable row, mismatch or baseline error propagates.
             }
         }
         return floorTokenIssuer(identity, candidateHash, floor, store);
@@ -219,23 +233,12 @@ public final class BranchIssuance {
             byte[] issuerBytes = java.util.Arrays.copyOfRange(leaf.keyMaterial, offset,
                     leaf.keyMaterial.length);
             Sha256Hash issuer = Sha256Hash.wrap(issuerBytes);
-            net.bigtai.core.Token token;
-            try {
-                token = store.getTokenByBlockHash(issuer);
-            } catch (UnsupportedOperationException ignored) {
+            if (leaf.valueHash == null || leaf.valueHash.length != 32) {
                 throw new TransientCheckException(
-                        "floor token rows are not readable for " + issuer);
-            } catch (TransientCheckException e) {
-                throw e;
-            } catch (Exception e) {
-                throw new TransientCheckException(
-                        "floor token row is not readable for " + issuer, e);
+                        "floor token member leaf has no authenticated value hash for " + issuer);
             }
-            if (token == null) {
-                throw new TransientCheckException(
-                        "floor token member row is missing locally for " + issuer);
-            }
-            if (!matchesToken(token, identity) || issuer.equals(candidateHash)) {
+            TokenRowIdentity row = canonicalTokenRow(issuer, leaf.valueHash, store);
+            if (!matches(row, identity) || issuer.equals(candidateHash)) {
                 continue;
             }
             if (match != null && !match.equals(issuer)) {
@@ -263,40 +266,167 @@ public final class BranchIssuance {
         return true;
     }
 
+    /** Explicit result of checking an issuer against the authenticated floor image. */
+    private enum FloorMembership {
+        MEMBER,
+        NOT_MEMBER
+    }
+
     /**
      * Resolves an imported issuer from the verified floor membership image.
      * The floor baseline is loaded fail-closed with the store's configured
      * snapshot era; the issuer must be an authenticated {@code tokens} floor
-     * member and, when the local row is readable, must still match the requested
-     * issuance identity. Any missing baseline/membership or mismatch defers.
+     * member and its local canonical token row must hash exactly to the
+     * authenticated image value and match the requested issuance identity.
+     * Only a proven key absence is reported as {@link FloorMembership#NOT_MEMBER};
+     * any missing module/baseline, unreadable or missing local row, or hash or
+     * identity mismatch defers.
      */
-    private static Sha256Hash authenticatedFloorIssuer(Sha256Hash issuer, Identity identity,
+    private static FloorMembership authenticatedFloorMember(Sha256Hash issuer, Identity identity,
             AncestryCheckpointIndex.FloorBaseline floor, BlockStoreInterface store) {
         if (floor == null) {
             throw new TransientCheckException(
                     "imported issuance has no verified floor baseline for " + issuer);
         }
+        if (floor.baseline().images.get("token") == null) {
+            throw new TransientCheckException(
+                    "imported issuance has no verified floor token module image");
+        }
         byte[] keyMaterial = net.bigtai.state.StateTree.keyMaterial("tokens",
                 issuer.getBytes());
-        if (floor.baseline().valueHash("token", keyMaterial) == null) {
-            throw new TransientCheckException(
-                    "issuer " + issuer + " is not an authenticated floor token member");
+        byte[] imageValueHash = floor.baseline().valueHash("token", keyMaterial);
+        if (imageValueHash == null) {
+            return FloorMembership.NOT_MEMBER;
         }
+        TokenRowIdentity row = canonicalTokenRow(issuer, imageValueHash, store);
+        if (!matches(row, identity)) {
+            throw new TransientCheckException(
+                    "local token row " + issuer + " disagrees with the requested issuance");
+        }
+        return FloorMembership.MEMBER;
+    }
+
+    /** Identity fields of a canonical {@code tokens} state row. */
+    private record TokenRowIdentity(String tokenId, long tokenIndex, boolean domain,
+            String tokenName, String domainPred) {
+    }
+
+    /**
+     * Reads the local canonical {@code tokens} state row for {@code issuer} and
+     * proves that its A.1 leaf value hashes exactly to the authenticated floor
+     * membership image value. The identity is then derived from that proven
+     * row, so a tampered/advanced local row cannot silently pass as an
+     * authenticated identity. Any missing/unreadable/multiple row or value-hash
+     * mismatch defers.
+     */
+    private static TokenRowIdentity canonicalTokenRow(Sha256Hash issuer,
+            byte[] expectedValueHash, BlockStoreInterface store) {
+        if (expectedValueHash == null || expectedValueHash.length != 32) {
+            throw new TransientCheckException(
+                    "authenticated floor token leaf has no value hash for " + issuer);
+        }
+        SnapshotStateRowSource source = rowSource(store);
+        SnapshotStateRowSource.TableSnapshot snap;
         try {
-            net.bigtai.core.Token token = store.getTokenByBlockHash(issuer);
-            if (token != null && !matchesToken(token, identity)) {
-                throw new TransientCheckException(
-                        "local token row " + issuer + " disagrees with the requested issuance");
-            }
+            snap = source.readTable("tokens",
+                    SnapshotStateRowSource.RowFilter.ownerIn("blockhash", Set.of(issuer)));
         } catch (TransientCheckException e) {
             throw e;
-        } catch (UnsupportedOperationException ignored) {
-            // Fixture without token rows: the authenticated floor leaf stands.
         } catch (Exception e) {
             throw new TransientCheckException(
-                    "local token row is not readable for " + issuer, e);
+                    "local token row state is not readable for " + issuer, e);
         }
-        return issuer;
+        if (snap == null || !snap.present) {
+            throw new TransientCheckException(
+                    "local token row state table is not readable for " + issuer);
+        }
+        SnapshotStateRowSource.Row match = null;
+        for (SnapshotStateRowSource.Row row : snap.rows) {
+            byte[] key;
+            try {
+                key = StateRows.encodeKey(snap.keyColumns, row.keyValues);
+            } catch (RuntimeException e) {
+                throw new TransientCheckException(
+                        "local token row key is malformed for " + issuer, e);
+            }
+            if (!java.util.Arrays.equals(key, issuer.getBytes())) {
+                throw new TransientCheckException(
+                        "local token row key disagrees with the floor member " + issuer);
+            }
+            if (match != null) {
+                throw new TransientCheckException(
+                        "multiple local token rows for the floor member " + issuer);
+            }
+            match = row;
+        }
+        if (match == null) {
+            throw new TransientCheckException(
+                    "floor token member row is missing locally for " + issuer);
+        }
+        byte[] leafValueHash;
+        try {
+            StateTree.Leaf leaf = StateRows.rowLeaf("tokens", snap.keyColumns,
+                    match.keyValues, snap.includedColumns, match.includedValues);
+            leafValueHash = StateTree.valueHash(leaf.valueBytes());
+        } catch (RuntimeException e) {
+            throw new TransientCheckException(
+                    "local token row is malformed for " + issuer, e);
+        }
+        if (!java.util.Arrays.equals(leafValueHash, expectedValueHash)) {
+            throw new TransientCheckException(
+                    "local token row value hash disagrees with the authenticated floor image for "
+                            + issuer);
+        }
+        return tokenRowIdentity(snap, match, issuer);
+    }
+
+    private static TokenRowIdentity tokenRowIdentity(SnapshotStateRowSource.TableSnapshot snap,
+            SnapshotStateRowSource.Row row, Sha256Hash issuer) {
+        Object tokenId = includedValue(snap, row, "tokenid");
+        Object tokenIndex = includedValue(snap, row, "tokenindex");
+        Object tokenType = includedValue(snap, row, "tokentype");
+        Object tokenName = includedValue(snap, row, "tokenname");
+        Object domainPred = includedValue(snap, row, "domainpredblockhash");
+        if (!(tokenIndex instanceof Number) || !(tokenType instanceof Number)) {
+            throw new TransientCheckException(
+                    "local token row has no usable identity for " + issuer);
+        }
+        boolean domain = ((Number) tokenType).intValue()
+                == net.bigtai.core.TokenType.domainname.ordinal();
+        return new TokenRowIdentity(tokenId == null ? null : tokenId.toString(),
+                ((Number) tokenIndex).longValue(), domain,
+                tokenName == null ? null : tokenName.toString(),
+                domainPred == null ? null : domainPred.toString());
+    }
+
+    private static Object includedValue(SnapshotStateRowSource.TableSnapshot snap,
+            SnapshotStateRowSource.Row row, String name) {
+        for (int i = 0; i < snap.includedColumns.size(); i++) {
+            if (snap.includedColumns.get(i).name().equalsIgnoreCase(name)) {
+                return row.includedValues.get(i);
+            }
+        }
+        throw new TransientCheckException(
+                "tokens state row manifest has no " + name + " column");
+    }
+
+    private static SnapshotStateRowSource rowSource(BlockStoreInterface store) {
+        if (store instanceof SnapshotStateRowSource source) {
+            return source;
+        }
+        if (store instanceof DatabaseFullBlockStoreBase databaseStore) {
+            try {
+                java.sql.Connection connection = databaseStore.getConnection();
+                if (connection != null) {
+                    return new PostgreSQLSnapshotStateRowSource(connection);
+                }
+            } catch (Exception e) {
+                throw new TransientCheckException(
+                        "imported issuance cannot open the token state reader", e);
+            }
+        }
+        throw new TransientCheckException(
+                "imported issuance cannot read the canonical token row state");
     }
 
     private static AncestryCheckpointIndex.FloorBaseline currentFloorBaseline(
@@ -331,16 +461,16 @@ public final class BranchIssuance {
         return floor;
     }
 
-    private static boolean matchesToken(net.bigtai.core.Token token, Identity id) {
-        if (token.getTokenindex() != id.index()) {
+    private static boolean matches(TokenRowIdentity row, Identity id) {
+        if (row.tokenIndex() != id.index()) {
             return false;
         }
         if (id.domain()) {
-            return Boolean.TRUE.equals(token.isTokenDomainname())
-                    && java.util.Objects.equals(token.getTokenname(), id.tokenName())
-                    && java.util.Objects.equals(token.getDomainNameBlockHash(), id.domainPred());
+            return row.domain()
+                    && java.util.Objects.equals(row.tokenName(), id.tokenName())
+                    && java.util.Objects.equals(row.domainPred(), id.domainPred());
         }
-        return java.util.Objects.equals(token.getTokenid(), id.tokenId());
+        return java.util.Objects.equals(row.tokenId(), id.tokenId());
     }
 
     private static boolean matches(BranchFacts.TokenIssuanceFact fact, Identity id) {

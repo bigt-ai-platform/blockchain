@@ -949,10 +949,11 @@ class SnapshotSyncDbTest {
     private void saveFold(PostgreSQLFullBlockStore store, Block beacon, long chainlength,
             long finalizedEpoch, long highestFinalizedEpoch) throws Exception {
         StringBuilder sb = new StringBuilder();
-        sb.append("V|1\n");
+        sb.append("V|2\n");
         sb.append("H|").append(beacon.getHash()).append('|').append(chainlength).append('|')
                 .append(finalizedEpoch).append('|').append(highestFinalizedEpoch)
                 .append("|1\n");
+        sb.append("G|1\n");
         sb.append("B|").append(beacon.getHash()).append('|').append(chainlength).append('|')
                 .append(chainlength / SLOTS).append('|')
                 .append(chainlength % SLOTS == 0L ? '1' : '0').append('\n');
@@ -965,10 +966,11 @@ class SnapshotSyncDbTest {
             long chainlength, long finalizedEpoch, long highestFinalizedEpoch) throws Exception {
         Block beacon = chainBlocks.get((int) chainlength);
         StringBuilder sb = new StringBuilder();
-        sb.append("V|1\n");
+        sb.append("V|2\n");
         sb.append("H|").append(beacon.getHash()).append('|').append(chainlength).append('|')
                 .append(finalizedEpoch).append('|').append(highestFinalizedEpoch)
                 .append("|1\n");
+        sb.append("G|1\n");
         for (int i = 0; i <= (int) chainlength; i++) {
             Block b = chainBlocks.get(i);
             sb.append("B|").append(b.getHash()).append('|').append(i).append('|')

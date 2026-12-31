@@ -63,7 +63,7 @@ class ReorgFinalityChainDerivedTest {
 
         Map<String, byte[]> pos = new HashMap<>();
         pos.put("ancckpt/fold_" + Utils.HEX.encode(head.getHash().getBytes()),
-                ("V|1\nH|" + head.getHash() + "|17|0|1|1\n")
+                ("V|2\nH|" + head.getHash() + "|17|0|1|1\nG|1\n")
                         .getBytes(java.nio.charset.StandardCharsets.UTF_8));
         TXReward tip = new TXReward(head.getHash(), true, false, null, null, 17L);
         BlockStoreInterface store = store(params, blocks, pos, tip);

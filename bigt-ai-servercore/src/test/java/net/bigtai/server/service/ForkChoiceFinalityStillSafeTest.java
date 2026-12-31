@@ -196,7 +196,7 @@ class ForkChoiceFinalityStillSafeTest {
         // branch's own ancestry.
         Map<String, byte[]> pos = new HashMap<>();
         pos.put("ancckpt/fold_" + Utils.HEX.encode(current.getHash().getBytes()),
-                ("V|1\nH|" + current.getHash() + "|17|0|1|1\n").getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                ("V|2\nH|" + current.getHash() + "|17|0|1|1\nG|1\n").getBytes(java.nio.charset.StandardCharsets.UTF_8));
 
         BlockStoreInterface store = fakeChainStore(params, blocks, pos);
         AncestryCheckpointIndex.Fold fold = AncestryCheckpointIndex.load(store, current.getHash());

@@ -67,24 +67,40 @@ public final class AncestryCheckpointIndex {
     /**
      * One durable checkpoint snapshot. {@code historyStart} is 0 for a
      * snapshot of the complete ancestry; a positive value marks a windowed
-     * fold whose reward chain is contiguous only from that chainlength. A
-     * windowed checkpoint must never answer a live consensus read (see
-     * {@link #usableForLiveConsensus}); it is only used by the snapshot-root
-     * floor-window readers.
+     * fold whose reward chain is contiguous only from that chainlength.
+     * {@code completeHistory} is the explicit completeness proof written by
+     * format {@code V|2} only when a live walk proved the fold covers the
+     * complete ancestry from genesis (or a proven cumulative checkpoint). A
+     * {@code V|1} row, or any row without that proof, is a legacy/unproven
+     * snapshot: it must never answer a live consensus read (see
+     * {@link #usableForLiveConsensus}). A windowed checkpoint is only used by
+     * the snapshot-root floor-window readers.
      */
     public record Fold(Sha256Hash beacon, long chainlength, long finalizedEpoch,
             long highestFinalizedEpoch, boolean finalityComplete,
             List<AncestryFold.Beacon> beacons, Map<Sha256Hash, Long> confirmed,
             Map<Sha256Hash, Sha256Hash> confirmingBeacons, List<FoldEvent> events,
-            long historyStart) {
+            long historyStart, boolean completeHistory) {
+        /** Convenience constructor for an unproven (legacy) fold. */
+        public Fold(Sha256Hash beacon, long chainlength, long finalizedEpoch,
+                long highestFinalizedEpoch, boolean finalityComplete,
+                List<AncestryFold.Beacon> beacons, Map<Sha256Hash, Long> confirmed,
+                Map<Sha256Hash, Sha256Hash> confirmingBeacons, List<FoldEvent> events,
+                long historyStart) {
+            this(beacon, chainlength, finalizedEpoch, highestFinalizedEpoch, finalityComplete,
+                    beacons, confirmed, confirmingBeacons, events, historyStart, false);
+        }
+
         /**
-         * True only when this persisted fold is complete from genesis and may
-         * therefore stand in for a live consensus ancestry walk. A windowed
+         * True only when this persisted fold carries an explicit completeness
+         * proof (written by a live walk that reached genesis or a proven
+         * cumulative checkpoint) and is complete from genesis. A windowed
          * ({@code historyStart > 0}) fold, including a pre-fix shortened row,
-         * is never usable.
+         * and any legacy {@code V|1} or otherwise unproven row, is never
+         * usable.
          */
         public boolean usableForLiveConsensus() {
-            return historyStart == 0L;
+            return completeHistory && historyStart == 0L;
         }
     }
 
@@ -221,9 +237,11 @@ public final class AncestryCheckpointIndex {
             if (!fold.isComplete()) {
                 return false;
             }
-            if (fold.historyStart() > 0L) {
+            if (!fold.completeHistory() || fold.historyStart() > 0L) {
                 // A windowed fold is not a cumulative checkpoint: never persist
-                // it as if it covered the complete ancestry.
+                // it as if it covered the complete ancestry. A walk that did
+                // not prove complete history is never marked as a live
+                // checkpoint either.
                 return false;
             }
             CasperService.AncestryFinality finality = null;
@@ -250,7 +268,7 @@ public final class AncestryCheckpointIndex {
             }
             saveFold(store, new Fold(beaconHash, chainlength, finalizedEpoch, highestFinalized,
                     finalityComplete, fold.beacons(), fold.confirmedBlocks(),
-                    fold.confirmingBeacons(), events, fold.historyStart()));
+                    fold.confirmingBeacons(), events, fold.historyStart(), true));
             try {
                 byte[] outcome = store.getPosState(
                         net.bigtai.server.service.base.ReferenceVerdicts.OUTCOME_SERVICE,
@@ -290,10 +308,15 @@ public final class AncestryCheckpointIndex {
     static void saveFold(BlockStoreInterface store, Fold fold)
             throws net.bigtai.exception.BlockStoreException {
         StringBuilder sb = new StringBuilder();
-        sb.append("V|1\n");
+        sb.append("V|2\n");
         sb.append("H|").append(hex(fold.beacon())).append('|').append(fold.chainlength()).append('|')
                 .append(fold.finalizedEpoch()).append('|').append(fold.highestFinalizedEpoch())
                 .append('|').append(fold.finalityComplete() ? '1' : '0').append('\n');
+        if (fold.completeHistory()) {
+            // Explicit completeness proof: only a live walk that reached
+            // genesis/a proven cumulative checkpoint writes this line.
+            sb.append("G|1\n");
+        }
         if (fold.historyStart() > 0L) {
             sb.append("W|").append(fold.historyStart()).append('\n');
         }
@@ -689,9 +712,10 @@ public final class AncestryCheckpointIndex {
         }
         try {
             String[] lines = new String(raw, StandardCharsets.UTF_8).split("\n", -1);
-            if (lines.length == 0 || !"V|1".equals(lines[0])) {
+            if (lines.length == 0 || (!"V|1".equals(lines[0]) && !"V|2".equals(lines[0]))) {
                 throw new IllegalArgumentException("unsupported checkpoint snapshot version");
             }
+            boolean version2 = "V|2".equals(lines[0]);
             String[] h = lines[1].split("\\|", -1);
             if (h.length < 6 || !"H".equals(h[0])) {
                 throw new IllegalArgumentException("malformed checkpoint header");
@@ -706,13 +730,18 @@ public final class AncestryCheckpointIndex {
             Map<Sha256Hash, Sha256Hash> confirming = new HashMap<>();
             List<FoldEvent> events = new ArrayList<>();
             long historyStart = 0L;
+            boolean completeHistory = false;
             for (int i = 2; i < lines.length; i++) {
                 String line = lines[i];
                 if (line.isEmpty()) {
                     continue;
                 }
                 String[] p = line.split("\\|", -1);
-                if ("W".equals(p[0]) && p.length >= 2) {
+                if ("G".equals(p[0]) && p.length >= 2) {
+                    // Completeness proof is only honoured in the V|2 format;
+                    // a legacy V|1 row can never claim it.
+                    completeHistory = version2 && "1".equals(p[1]);
+                } else if ("W".equals(p[0]) && p.length >= 2) {
                     historyStart = Long.parseLong(p[1]);
                     // A legacy third flag field is ignored: every windowed fold
                     // is unusable for live consensus until an approved seeding
@@ -734,9 +763,12 @@ public final class AncestryCheckpointIndex {
                             Long.parseLong(p[11]), "1".equals(p[12])));
                 }
             }
+            if (completeHistory && historyStart > 0L) {
+                completeHistory = false;
+            }
             return new Fold(hb != null ? hb : beacon, cl, finalizedEpoch, highestFinalized,
                     finalityComplete, List.copyOf(beacons), Map.copyOf(confirmed),
-                    Map.copyOf(confirming), List.copyOf(events), historyStart);
+                    Map.copyOf(confirming), List.copyOf(events), historyStart, completeHistory);
         } catch (TransientCheckException e) {
             throw e;
         } catch (Exception e) {

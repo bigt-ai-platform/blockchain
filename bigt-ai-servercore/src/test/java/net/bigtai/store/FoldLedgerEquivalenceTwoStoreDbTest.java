@@ -199,6 +199,21 @@ public class FoldLedgerEquivalenceTwoStoreDbTest {
         assertTrue(found != null,
                 "a shortened checkpoint must not drop a stake confirmed on the anchor ancestry");
         assertEquals(stake.getHash(), found.getBlockHash());
+
+        // Legacy pre-fix shape: V|1 with no W| line and window-only beacons.
+        String legacy = "V|1\nH|" + confirming.getHash() + "|100|-1|-1|0\n"
+                + "B|" + confirming.getHash() + "|100|12|0\n";
+        storeX.savePosState("ancckpt", "fold_" + confirming.getHash(),
+                legacy.getBytes(StandardCharsets.UTF_8));
+        List<StakeRecord> legacyActive = storeX.getActiveStakeDepositsOnAncestry(activeEpoch,
+                confirming.getHash());
+        StakeRecord legacyFound = legacyActive.stream()
+                .filter(r -> r.getPubkey() != null
+                        && Utils.HEX.encode(r.getPubkey()).equals(Utils.HEX.encode(key.getPubKey())))
+                .findFirst().orElse(null);
+        assertTrue(legacyFound != null,
+                "an unproven legacy fold must not drop a stake on the anchor ancestry");
+        assertEquals(stake.getHash(), legacyFound.getBlockHash());
     }
 
     private record Fixture(Block confirming, long activeEpoch) {

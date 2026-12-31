@@ -108,7 +108,7 @@ public class ReorgFinalityGuardIT extends AbstractIntegrationTest {
         long cl = store.getRewardChainLength(head.getHash());
         assertTrue(cl >= epoch * networkParameters.getSlotsPerEpoch(),
                 "precondition: chain must reach the finalized epoch boundary");
-        String fold = "V|1\nH|" + head.getHash() + "|" + cl + "|" + epoch + "|" + epoch + "|1\n";
+        String fold = "V|2\nH|" + head.getHash() + "|" + cl + "|" + epoch + "|" + epoch + "|1\nG|1\n";
         store.savePosState("ancckpt",
                 "fold_" + Utils.HEX.encode(head.getHash().getBytes()),
                 fold.getBytes(StandardCharsets.UTF_8));

@@ -223,6 +223,38 @@ class HistoryWindowPruneUnitTest {
     }
 
     @Test
+    void legacyWindowedFoldWithoutCompletenessProofDoesNotAuthorizeBrfactCleanup()
+            throws Exception {
+        FakeStore fake = new FakeStore(params);
+        new SnapfloorState(fake.proxy()).saveHeaderChainAnchor(new HeaderChainAnchor(
+                checkpointCl, checkpoint.getBytes(),
+                SnapshotConstants.expectedHeaderAnchorChainlength(checkpointCl, slots), rawHash(45)));
+        Sha256Hash old = hash(46);
+        fake.addBlock(old, cutoff - 1);
+        fake.addReward(hash(47), cutoff - 1);
+        fake.save("brfact", "b_" + old, new byte[] { 1 });
+        // Legacy pre-fix shape: V|1 with no W| line and no completeness proof.
+        StringBuilder legacy = new StringBuilder("V|1\nH|" + checkpoint + "|" + checkpointCl
+                + "|0|0|1\n");
+        for (long cl = cutoff; cl <= checkpointCl; cl++) {
+            legacy.append("B|").append(hex(hash(48))).append('|').append(cl).append('|')
+                    .append(cl / slots).append("|1\n");
+        }
+        fake.save("ancckpt", "fold_" + hex(checkpoint),
+                legacy.toString().getBytes(StandardCharsets.UTF_8));
+
+        HistoryWindowPruner.Result deferred = HistoryWindowPruner.pruneFinalizedWindow(
+                fake.proxy(), checkpoint, checkpointCl, slots);
+        assertTrue(deferred.deferred(),
+                "an unproven legacy fold must never cover brfact cleanup");
+        assertEquals(0, deferred.branchFactsPruned());
+        assertEquals(0, deferred.headerRowsPruned());
+        assertNotNull(fake.pos("brfact", "b_" + old));
+        assertNotNull(fake.block(old));
+        assertNotNull(fake.reward(hash(47)));
+    }
+
+    @Test
     void eraNFlooredCoverageRequiresConfiguredEraAndUnknownEraDefers() throws Exception {
         FakeStore fake = new FakeStore(params);
         Sha256Hash old = hash(55);
@@ -400,7 +432,7 @@ class HistoryWindowPruneUnitTest {
         }
 
         void saveFold(Sha256Hash checkpoint, long cl) {
-            String fold = "V|1\nH|" + checkpoint + "|" + cl + "|0|0|1\n";
+            String fold = "V|2\nH|" + checkpoint + "|" + cl + "|0|0|1\nG|1\n";
             save("ancckpt", "fold_" + hex(checkpoint), fold.getBytes(StandardCharsets.UTF_8));
         }
 

@@ -84,8 +84,9 @@ class AncestryFoldFloorHistoryTest {
 
     /** Cumulative checkpoint fold from genesis through {@link #FOLD_CL}. */
     private static byte[] cumulativeFold() {
-        StringBuilder sb = new StringBuilder("V|1\n");
+        StringBuilder sb = new StringBuilder("V|2\n");
         sb.append("H|").append(beacon(FOLD_CL)).append('|').append(FOLD_CL).append("|-1|-1|0\n");
+        sb.append("G|1\n");
         for (long cl = 1; cl <= FOLD_CL; cl++) {
             sb.append("B|").append(beacon(cl)).append('|').append(cl).append('|')
                     .append(cl / SLOTS).append('|').append(cl % SLOTS == 0 ? '1' : '0').append('\n');
@@ -119,6 +120,21 @@ class AncestryFoldFloorHistoryTest {
         sb.append("W|").append(WINDOW_START).append("|1\n");
         sb.append("B|").append(beacon(TIP)).append('|').append(TIP).append('|')
                 .append(TIP / SLOTS).append("|1\n");
+        return sb.toString().getBytes(StandardCharsets.UTF_8);
+    }
+
+    /**
+     * Legacy pre-fix windowed fold shape: a {@code V|1} row with no
+     * {@code W|} line and no completeness proof, so a naive loader sees
+     * {@code historyStart == 0}. Live consensus must reject it.
+     */
+    private static byte[] legacyWindowedFoldWithoutProof() {
+        StringBuilder sb = new StringBuilder("V|1\n");
+        sb.append("H|").append(beacon(TIP)).append('|').append(TIP).append("|-1|-1|0\n");
+        for (long cl = WINDOW_START; cl <= TIP; cl++) {
+            sb.append("B|").append(beacon(cl)).append('|').append(cl).append('|')
+                    .append(cl / SLOTS).append('|').append(cl % SLOTS == 0 ? '1' : '0').append('\n');
+        }
         return sb.toString().getBytes(StandardCharsets.UTF_8);
     }
 
@@ -256,6 +272,77 @@ class AncestryFoldFloorHistoryTest {
                 "live walk must continue to cumulative history, not return the shortened fold");
         assertNotNull(generation(fold, f.store()));
         assertTrue(fold.confirmedBlocks().containsKey(STAKE));
+    }
+
+    @Test
+    void legacyWindowedFoldWithoutCompletenessProofIsIgnoredByLiveWalk() throws Exception {
+        VerifiedFloorFixture f = fixture(SnapshotFloor.FLOOR_SOURCE_LOCAL, true, true);
+        putFold(f, beacon(TIP), legacyWindowedFoldWithoutProof());
+        AncestryCheckpointIndex.Fold legacy = AncestryCheckpointIndex.load(f.store(), beacon(TIP));
+        assertNotNull(legacy);
+        assertFalse(legacy.usableForLiveConsensus(),
+                "a legacy V|1 fold with no completeness proof must never be a live checkpoint");
+
+        AncestryFold fold = AncestryFold.walk(beacon(TIP), TIP, f.store(), params());
+        assertTrue(fold.isComplete());
+        assertEquals(0L, fold.historyStart(),
+                "live walk must continue to cumulative history, not return the legacy row");
+        assertTrue(fold.completeHistory());
+        assertNotNull(generation(fold, f.store()));
+        assertTrue(fold.confirmedBlocks().containsKey(STAKE));
+    }
+
+    @Test
+    void completeCumulativeFoldCarriesCompletenessProof() throws Exception {
+        VerifiedFloorFixture f = fixture(SnapshotFloor.FLOOR_SOURCE_LOCAL, true, true);
+        assertTrue(AncestryCheckpointIndex.ensureSnapshot(beacon(TIP), TIP, -1L, SLOTS,
+                f.store()));
+        AncestryCheckpointIndex.Fold saved = AncestryCheckpointIndex.load(f.store(), beacon(TIP));
+        assertNotNull(saved);
+        assertTrue(saved.completeHistory());
+        assertTrue(saved.usableForLiveConsensus());
+        byte[] raw = f.pos.get(AncestryCheckpointIndex.SERVICE + "/fold_"
+                + Utils.HEX.encode(beacon(TIP).getBytes()));
+        assertNotNull(raw);
+        String text = new String(raw, StandardCharsets.UTF_8);
+        assertTrue(text.startsWith("V|2\n") && text.contains("\nG|1\n"),
+                "a genuinely cumulative fold must carry the V2 completeness proof");
+    }
+
+    @Test
+    void ensureSnapshotDoesNotWriteCompletenessProofForWindowedFold() throws Exception {
+        VerifiedFloorFixture f = fixture(SnapshotFloor.FLOOR_SOURCE_SNAPSHOT, true, true);
+        AncestryFold window = AncestryFold.walkFromVerifiedFloor(beacon(TIP), TIP,
+                f.store(), params(), 0L);
+        assertTrue(window.historyStart() > 0L);
+        assertFalse(window.completeHistory(),
+                "a floor-window fold must not claim complete history");
+        assertFalse(AncestryCheckpointIndex.ensureSnapshot(beacon(TIP), TIP, -1L, SLOTS,
+                f.store()));
+        assertNull(f.pos.get(AncestryCheckpointIndex.SERVICE + "/fold_"
+                + Utils.HEX.encode(beacon(TIP).getBytes())));
+        assertNull(AncestryCheckpointIndex.load(f.store(), beacon(TIP)));
+    }
+
+    @Test
+    void legacyWindowedFoldWithoutCompletenessProofIsIgnoredByFinalityScan()
+            throws Exception {
+        // No verified floor: the walk reaches the cumulative checkpoint at
+        // FOLD_CL, so only the checked-in fold can falsely claim finality.
+        VerifiedFloorFixture f = fixture(SnapshotFloor.FLOOR_SOURCE_LOCAL, false, true);
+        StringBuilder legacy = new StringBuilder("V|1\nH|" + beacon(TIP) + "|" + TIP
+                + "|5|5|1\n");
+        for (long cl = WINDOW_START; cl <= TIP; cl++) {
+            legacy.append("B|").append(beacon(cl)).append('|').append(cl).append('|')
+                    .append(cl / SLOTS).append('|').append(cl % SLOTS == 0 ? '1' : '0')
+                    .append('\n');
+        }
+        putFold(f, beacon(TIP), legacy.toString().getBytes(StandardCharsets.UTF_8));
+        CasperService.AncestryFinality fin = CasperService.finalityOnAncestry(beacon(TIP),
+                TIP, f.store(), SLOTS, TIP / SLOTS);
+        assertFalse(fin.complete,
+                "a legacy unproven fold must not be used as a finality checkpoint");
+        assertEquals(-1L, fin.highestFinalizedEpoch);
     }
 
     @Test

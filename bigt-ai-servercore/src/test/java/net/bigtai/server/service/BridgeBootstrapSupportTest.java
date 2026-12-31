@@ -372,8 +372,8 @@ public class BridgeBootstrapSupportTest {
             tipReward = new TXReward();
             tipReward.setBlockHash(tipHash);
             tipReward.setChainLength(tipChainlength);
-            fold = ("V|1\nH|" + tipHash + "|" + tipChainlength + "|" + finalizedEpoch
-                    + "|" + finalizedEpoch + "|1\n").getBytes(StandardCharsets.UTF_8);
+            fold = ("V|2\nH|" + tipHash + "|" + tipChainlength + "|" + finalizedEpoch
+                    + "|" + finalizedEpoch + "|1\nG|1\n").getBytes(StandardCharsets.UTF_8);
         }
         final Block finalTipBlock = tipBlock;
         final TXReward finalTipReward = tipReward;

@@ -8,6 +8,9 @@ import static org.mockito.Mockito.when;
 
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Base64;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -22,8 +25,10 @@ import net.bigtai.server.core.BlockWrap;
 import net.bigtai.server.data.TransientCheckException;
 import net.bigtai.state.SnapshotRecords.FloorTerminator;
 import net.bigtai.state.SnapshotRecords.SnapshotFloor;
+import net.bigtai.state.StateRows;
 import net.bigtai.state.StateTree;
 import net.bigtai.store.BlockStoreInterface;
+import net.bigtai.store.SnapshotStateRowSource;
 import net.bigtai.store.VerifiedFloorFixture;
 
 /**
@@ -67,9 +72,27 @@ class BranchIssuanceFloorMembershipTest {
         return f;
     }
 
-    private static StateTree.Leaf tokenLeaf(Sha256Hash issuer) {
-        return new StateTree.Leaf(StateTree.keyMaterial("tokens", issuer.getBytes()),
-                new byte[] { 1, 2, 3 });
+    private static List<Object> tokenValues(String tokenid, long tokenindex) {
+        ArrayList<Object> values = new ArrayList<>(
+                Collections.nCopies(VerifiedFloorFixture.TOKEN_INCLUDED_COLUMNS.size(), null));
+        values.set(0, tokenid);
+        values.set(1, tokenindex);
+        values.set(6, 0L);
+        values.set(7, net.bigtai.core.TokenType.token.ordinal());
+        values.set(10, false);
+        values.set(16, "");
+        return values;
+    }
+
+    private static StateTree.Leaf tokenLeaf(Sha256Hash issuer, String tokenid, long tokenindex) {
+        return StateRows.rowLeaf("tokens", VerifiedFloorFixture.TOKEN_KEY_COLUMNS,
+                List.of((Object) issuer.getBytes()), VerifiedFloorFixture.TOKEN_INCLUDED_COLUMNS,
+                tokenValues(tokenid, tokenindex));
+    }
+
+    private static void seedTokenRow(VerifiedFloorFixture f, Sha256Hash issuer, String tokenid,
+            long tokenindex) {
+        f.putTokenRow(issuer, tokenValues(tokenid, tokenindex));
     }
 
     private static BlockStoreInterface storeWithLocalIssuer(VerifiedFloorFixture f,
@@ -113,7 +136,8 @@ class BranchIssuanceFloorMembershipTest {
     @Test
     void authenticatedFloorMemberIssuerIsAcceptedWithOrWithoutLocalBlock() throws Exception {
         Sha256Hash issuer = Sha256Hash.of("floor-member".getBytes(StandardCharsets.UTF_8));
-        VerifiedFloorFixture f = fixture(List.of(tokenLeaf(issuer)));
+        VerifiedFloorFixture f = fixture(List.of(tokenLeaf(issuer, "tok", 0L)));
+        seedTokenRow(f, issuer, "tok", 0L);
         BlockStoreInterface store = storeWithLocalIssuer(f, issuer);
         Block candidate = candidate(Sha256Hash.of("candidate".getBytes(StandardCharsets.UTF_8)),
                 beacon(TIP));
@@ -132,12 +156,9 @@ class BranchIssuanceFloorMembershipTest {
     @Test
     void missingLocalIssuerIndexResolvesFromFloorMembership() throws Exception {
         Sha256Hash issuer = Sha256Hash.of("floor-member-no-index".getBytes(StandardCharsets.UTF_8));
-        VerifiedFloorFixture f = fixture(List.of(tokenLeaf(issuer)));
+        VerifiedFloorFixture f = fixture(List.of(tokenLeaf(issuer, "tok", 0L)));
+        seedTokenRow(f, issuer, "tok", 0L);
         BlockStoreInterface store = f.store();
-        net.bigtai.core.Token token = new net.bigtai.core.Token();
-        token.setTokenid("tok");
-        token.setTokenindex(0L);
-        when(store.getTokenByBlockHash(issuer)).thenReturn(token);
         Block candidate = candidate(Sha256Hash.of("candidate".getBytes(StandardCharsets.UTF_8)),
                 beacon(TIP));
         assertEquals(issuer, resolveOnImportedWindow(candidate,
@@ -148,12 +169,9 @@ class BranchIssuanceFloorMembershipTest {
     @Test
     void missingLocalIndexWithNoMatchingFloorTokenIsAllowed() throws Exception {
         Sha256Hash other = Sha256Hash.of("other-floor-token".getBytes(StandardCharsets.UTF_8));
-        VerifiedFloorFixture f = fixture(List.of(tokenLeaf(other)));
+        VerifiedFloorFixture f = fixture(List.of(tokenLeaf(other, "other", 0L)));
+        seedTokenRow(f, other, "other", 0L);
         BlockStoreInterface store = f.store();
-        net.bigtai.core.Token token = new net.bigtai.core.Token();
-        token.setTokenid("other");
-        token.setTokenindex(0L);
-        when(store.getTokenByBlockHash(other)).thenReturn(token);
         Block candidate = candidate(Sha256Hash.of("candidate".getBytes(StandardCharsets.UTF_8)),
                 beacon(TIP));
         assertNull(resolveOnImportedWindow(candidate,
@@ -164,7 +182,7 @@ class BranchIssuanceFloorMembershipTest {
     @Test
     void unreadableFloorTokenRowDefersInsteadOfAllowingDuplicate() throws Exception {
         Sha256Hash unknown = Sha256Hash.of("unknown-floor-token".getBytes(StandardCharsets.UTF_8));
-        VerifiedFloorFixture f = fixture(List.of(tokenLeaf(unknown)));
+        VerifiedFloorFixture f = fixture(List.of(tokenLeaf(unknown, "tok", 0L)));
         BlockStoreInterface store = f.store();
         Block candidate = candidate(Sha256Hash.of("candidate".getBytes(StandardCharsets.UTF_8)),
                 beacon(TIP));
@@ -176,12 +194,9 @@ class BranchIssuanceFloorMembershipTest {
     @Test
     void mismatchedLocalTokenRowDefers() throws Exception {
         Sha256Hash issuer = Sha256Hash.of("mismatched".getBytes(StandardCharsets.UTF_8));
-        VerifiedFloorFixture f = fixture(List.of(tokenLeaf(issuer)));
+        VerifiedFloorFixture f = fixture(List.of(tokenLeaf(issuer, "tok", 0L)));
+        seedTokenRow(f, issuer, "other-token", 0L);
         BlockStoreInterface store = storeWithLocalIssuer(f, issuer);
-        net.bigtai.core.Token token = new net.bigtai.core.Token();
-        token.setTokenid("other-token");
-        token.setTokenindex(0L);
-        when(store.getTokenByBlockHash(issuer)).thenReturn(token);
         Block candidate = candidate(Sha256Hash.of("candidate".getBytes(StandardCharsets.UTF_8)),
                 beacon(TIP));
         assertThrows(TransientCheckException.class,
@@ -192,7 +207,8 @@ class BranchIssuanceFloorMembershipTest {
     @Test
     void publicImportedIssuanceDefersUntilLiveHistoryIsApproved() throws Exception {
         Sha256Hash issuer = Sha256Hash.of("floor-member".getBytes(StandardCharsets.UTF_8));
-        VerifiedFloorFixture f = fixture(List.of(tokenLeaf(issuer)));
+        VerifiedFloorFixture f = fixture(List.of(tokenLeaf(issuer, "tok", 0L)));
+        seedTokenRow(f, issuer, "tok", 0L);
         BlockStoreInterface store = storeWithLocalIssuer(f, issuer);
         Block candidate = candidate(Sha256Hash.of("candidate".getBytes(StandardCharsets.UTF_8)),
                 beacon(TIP));
@@ -200,5 +216,78 @@ class BranchIssuanceFloorMembershipTest {
                 () -> BranchIssuance.confirmedIssuer(candidate,
                         BranchIssuance.Identity.forToken("tok", 0L), store),
                 "the live walk must defer on an imported floor while C1/I3 is open");
+    }
+
+    @Test
+    void missingLocalIndexWithMismatchedFloorMemberDefers() throws Exception {
+        Sha256Hash issuer = Sha256Hash.of("floor-member-mismatch".getBytes(StandardCharsets.UTF_8));
+        VerifiedFloorFixture f = fixture(List.of(tokenLeaf(issuer, "tok", 0L)));
+        // The local canonical row no longer hashes to the authenticated floor leaf.
+        seedTokenRow(f, issuer, "tampered", 0L);
+        BlockStoreInterface store = f.store();
+        Block candidate = candidate(Sha256Hash.of("candidate".getBytes(StandardCharsets.UTF_8)),
+                beacon(TIP));
+        assertThrows(TransientCheckException.class,
+                () -> resolveOnImportedWindow(candidate,
+                        BranchIssuance.Identity.forToken("tok", 0L), store));
+    }
+
+    @Test
+    void missingLocalIndexWithUnreadableFloorMemberDefers() throws Exception {
+        Sha256Hash issuer = Sha256Hash.of("floor-member-unreadable".getBytes(StandardCharsets.UTF_8));
+        VerifiedFloorFixture f = fixture(List.of(tokenLeaf(issuer, "tok", 0L)));
+        seedTokenRow(f, issuer, "tok", 0L);
+        BlockStoreInterface store = f.store();
+        org.mockito.Mockito.doThrow(new SnapshotStateRowSource.RowSourceException("boom"))
+                .when((SnapshotStateRowSource) store).readTable(org.mockito.ArgumentMatchers.eq("tokens"),
+                        org.mockito.ArgumentMatchers.any(SnapshotStateRowSource.RowFilter.class));
+        Block candidate = candidate(Sha256Hash.of("candidate".getBytes(StandardCharsets.UTF_8)),
+                beacon(TIP));
+        assertThrows(TransientCheckException.class,
+                () -> resolveOnImportedWindow(candidate,
+                        BranchIssuance.Identity.forToken("tok", 0L), store));
+    }
+
+    @Test
+    void floorImageValueHashMismatchDefers() throws Exception {
+        Sha256Hash issuer = Sha256Hash.of("floor-image-mismatch".getBytes(StandardCharsets.UTF_8));
+        VerifiedFloorFixture f = fixture(List.of(tokenLeaf(issuer, "other", 0L)));
+        seedTokenRow(f, issuer, "tok", 0L);
+        BlockStoreInterface store = storeWithLocalIssuer(f, issuer);
+        Block candidate = candidate(Sha256Hash.of("candidate".getBytes(StandardCharsets.UTF_8)),
+                beacon(TIP));
+        assertThrows(TransientCheckException.class,
+                () -> resolveOnImportedWindow(candidate,
+                        BranchIssuance.Identity.forToken("tok", 0L), store),
+                "a local row that matches identity but not the authenticated leaf value must defer");
+    }
+
+    @Test
+    void siblingNotMemberFallsThroughToAuthenticatedFloorScan() throws Exception {
+        Sha256Hash member = Sha256Hash.of("floor-member".getBytes(StandardCharsets.UTF_8));
+        Sha256Hash sibling = Sha256Hash.of("losing-sibling".getBytes(StandardCharsets.UTF_8));
+        VerifiedFloorFixture f = fixture(List.of(tokenLeaf(member, "tok", 0L)));
+        seedTokenRow(f, member, "tok", 0L);
+        String identity = "T|" + Base64.getEncoder().encodeToString(
+                "tok".getBytes(StandardCharsets.UTF_8)) + "|0|"
+                + Base64.getEncoder().encodeToString(new byte[0]) + "|"
+                + Base64.getEncoder().encodeToString(new byte[0]);
+        String indexPrefix = "tx_" + Sha256Hash.of(identity.getBytes(StandardCharsets.UTF_8)) + "_";
+        f.pos.put(BranchFacts.SERVICE + "/" + indexPrefix
+                        + net.bigtai.core.Utils.HEX.encode(sibling.getBytes()),
+                sibling.getBytes());
+        f.pos.put(BranchFacts.SERVICE + "/ti_"
+                        + net.bigtai.core.Utils.HEX.encode(sibling.getBytes()),
+                ("F2|" + Base64.getEncoder().encodeToString(
+                        "tok".getBytes(StandardCharsets.UTF_8)) + "|0|0|"
+                        + Base64.getEncoder().encodeToString(new byte[0]) + "|"
+                        + Base64.getEncoder().encodeToString(new byte[0]))
+                        .getBytes(StandardCharsets.UTF_8));
+        BlockStoreInterface store = f.store();
+        Block candidate = candidate(Sha256Hash.of("candidate".getBytes(StandardCharsets.UTF_8)),
+                beacon(TIP));
+        assertEquals(member, resolveOnImportedWindow(candidate,
+                BranchIssuance.Identity.forToken("tok", 0L), store),
+                "a non-member sibling candidate must fall through to the authenticated floor scan");
     }
 }

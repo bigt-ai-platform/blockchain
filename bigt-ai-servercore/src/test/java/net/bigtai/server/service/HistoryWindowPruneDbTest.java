@@ -339,7 +339,7 @@ public class HistoryWindowPruneDbTest {
     }
 
     private void saveFold(Sha256Hash checkpoint, long checkpointCl) throws Exception {
-        String fold = "V|1\nH|" + checkpoint + "|" + checkpointCl + "|0|0|1\n";
+        String fold = "V|2\nH|" + checkpoint + "|" + checkpointCl + "|0|0|1\nG|1\n";
         store.savePosState("ancckpt", "fold_" + hex(checkpoint),
                 fold.getBytes(StandardCharsets.UTF_8));
     }

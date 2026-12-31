@@ -70,7 +70,7 @@ class BridgeSidecarSlashAnchorParityTest {
         // The confirming beacon's reward parent (b4) proves epoch 1 finalized;
         // the SLASHING block's own parent (b1) is before any finalized epoch.
         store.pos.put("ancckpt/fold_" + Utils.HEX.encode(b4.getHash().getBytes()),
-                ("V|1\nH|" + b4.getHash() + "|4|0|1|1\n").getBytes(StandardCharsets.UTF_8));
+                ("V|2\nH|" + b4.getHash() + "|4|0|1|1\nG|1\n").getBytes(StandardCharsets.UTF_8));
         assertNull(CasperService.finalizedAnchorOnAncestry(b1, storeProxy, slots),
                 "precondition: the SLASHING block's own position has no finalized epoch");
         CasperService.ChainFinalityAnchor confirmingAnchor =

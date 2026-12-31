@@ -177,8 +177,8 @@ final class GhostForkChoiceTestSupport {
             cl = tip.getHeight();
         }
         String key = "ancckpt/fold_" + net.bigtai.core.Utils.HEX.encode(tip.getHash().getBytes());
-        pos.put(key, ("V|1\nH|" + tip.getHash() + "|" + cl + "|" + highestFinalizedEpoch
-                + "|" + highestFinalizedEpoch + "|1\n")
+        pos.put(key, ("V|2\nH|" + tip.getHash() + "|" + cl + "|" + highestFinalizedEpoch
+                + "|" + highestFinalizedEpoch + "|1\nG|1\n")
                 .getBytes(java.nio.charset.StandardCharsets.UTF_8));
     }
 

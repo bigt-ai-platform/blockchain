@@ -256,12 +256,19 @@ public final class AncestryFold {
     private final Long expectedEraId;
     /** First chainlength with a contiguous reward chain; 0 for a complete ancestry. */
     private final long historyStart;
+    /**
+     * True only when this fold was proven to cover the complete ancestry from
+     * genesis (or from a persisted checkpoint that itself carries the proof).
+     * A fold that ends at a floor terminator window is never complete history.
+     */
+    private final boolean completeHistory;
 
     private AncestryFold(List<Beacon> beacons, Map<Sha256Hash, Long> confirmed,
             Map<Sha256Hash, Sha256Hash> confirmingBeacons, List<BranchFacts.LifecycleFact> factEvents,
             boolean complete, NetworkParameters params, Sha256Hash anchorHash,
-            Long expectedEraId, long historyStart) {
+            Long expectedEraId, long historyStart, boolean completeHistory) {
         this.historyStart = historyStart;
+        this.completeHistory = completeHistory;
         this.beacons = List.copyOf(beacons);
         this.confirmed = Map.copyOf(confirmed);
         this.confirmingBeacons = Map.copyOf(confirmingBeacons);
@@ -373,6 +380,7 @@ public final class AncestryFold {
         int steps = 0;
         int segments = 0;
         long historyStart = 0L;
+        boolean completeHistory = false;
         while (cursor != null) {
             if (!visited.add(cursor)) {
                 throw new TransientCheckException("ancestry cycle at " + cursor);
@@ -389,6 +397,7 @@ public final class AncestryFold {
             if (checkpointPrefix != null) {
                 mergePrefix(confirmed, confirmingBeacons, beacons, null, checkpointPrefix);
                 historyStart = checkpointPrefix.historyStart;
+                completeHistory = checkpointPrefix.completeHistory;
                 complete = true;
                 break;
             }
@@ -402,6 +411,7 @@ public final class AncestryFold {
             }
             if (block.getBlockType() == BlockType.BLOCKTYPE_INITIAL) {
                 complete = true;
+                completeHistory = true;
                 break;
             }
             if (block.getBlockType() != BlockType.BLOCKTYPE_BEACON) {
@@ -460,7 +470,7 @@ public final class AncestryFold {
         }
         beacons.sort(Comparator.comparingLong(Beacon::chainlength));
         return new AncestryFold(beacons, confirmed, confirmingBeacons, null, true, params, anchor,
-                expectedEraId, historyStart);
+                expectedEraId, historyStart, completeHistory);
     }
 
     /**
@@ -598,7 +608,8 @@ public final class AncestryFold {
         }
         beacons.sort(Comparator.comparingLong(Beacon::chainlength));
         return new AncestryFold(beacons, confirmed, confirmingBeacons, events, true, params, anchor,
-                expectedEraId, prefix == null ? 0L : prefix.historyStart);
+                expectedEraId, prefix == null ? 0L : prefix.historyStart,
+                prefix == null || prefix.completeHistory);
     }
 
     private static AncestryFold checkpointFold(BlockStoreInterface store, Sha256Hash cursor,
@@ -615,7 +626,7 @@ public final class AncestryFold {
                 // membership; a checkpoint at or above the floor (or any
                 // windowed checkpoint) does not carry the authenticated window.
                 if (floorAtOrBelow(store, checkpoint.chainlength(), slots, expectedEraId)
-                        || checkpoint.historyStart() > 0L) {
+                        || !checkpoint.usableForLiveConsensus()) {
                     checkpoint = null;
                 }
             } else if (!checkpoint.usableForLiveConsensus()) {
@@ -835,7 +846,7 @@ public final class AncestryFold {
                         - net.bigtai.state.SnapshotConstants.wConfirmed(slots))
                 : 0L;
         return new AncestryFold(beacons, confirmed, confirmingBeacons, events, true, params, anchor,
-                expectedEraId, historyStart);
+                expectedEraId, historyStart, false);
     }
 
     private static void mergePrefix(Map<Sha256Hash, Long> confirmed,
@@ -888,6 +899,15 @@ public final class AncestryFold {
     /** See {@link AncestryCheckpointIndex.Fold#historyStart()}; 0 for a complete ancestry. */
     public long historyStart() {
         return historyStart;
+    }
+
+    /**
+     * True only when the live walk proved the complete ancestry from genesis
+     * (or from a persisted checkpoint carrying the same proof). Never true for
+     * a fold ending at a floor terminator window.
+     */
+    public boolean completeHistory() {
+        return completeHistory;
     }
 
     /** Confirming beacon for a confirmed block, if recorded. */
@@ -948,7 +968,7 @@ public final class AncestryFold {
         }
         beacons.sort(Comparator.comparingLong(Beacon::chainlength));
         return new AncestryFold(beacons, confirmed, confirmingBeacons, events, true, params, anchor,
-                expectedEraId, checkpoint.historyStart());
+                expectedEraId, checkpoint.historyStart(), checkpoint.completeHistory());
     }
 
     /** Reward beacons on this ancestry, ascending by chainlength. */
