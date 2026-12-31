@@ -98,6 +98,13 @@ public class BlockStoreService {
 
 	@Autowired
 	protected org.springframework.beans.factory.ObjectProvider<net.bigtai.server.service.CasperService> casperServiceProvider;
+	/**
+	 * Optional configured snapshot runtime settings. Its configured era is
+	 * threaded into the history-window cleanup so an era-N verified floor
+	 * terminator covers the brfact window; absent settings keep era 0.
+	 */
+	@Autowired(required = false)
+	protected net.bigtai.server.service.SnapshotRuntimeSettings snapshotRuntimeSettings;
 	@Autowired
 	protected org.springframework.beans.factory.ObjectProvider<net.bigtai.server.service.SlotService> slotServiceProvider;
 
@@ -4515,9 +4522,12 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 		long slotsPerEpoch = networkParameters != null ? networkParameters.getSlotsPerEpoch() : 0L;
 		if (slotsPerEpoch > 0) {
 			try {
+				long snapshotEraId = snapshotRuntimeSettings != null
+						? snapshotRuntimeSettings.getEraId() : 0L;
 				net.bigtai.server.service.HistoryWindowPruner.Result windowResult =
 						net.bigtai.server.service.HistoryWindowPruner.pruneFinalizedWindow(store,
-								finalized.getBlockHash(), finalizedChainLength, slotsPerEpoch);
+								finalized.getBlockHash(), finalizedChainLength, slotsPerEpoch,
+								snapshotEraId);
 				if (windowResult.deferred()) {
 					log.info("R20 window cleanup deferred: {}", windowResult.reason());
 				}

@@ -3357,7 +3357,7 @@ public final class SnapshotStateCollector {
             try {
                 CasperService.ChainFinalityAnchor anchor = CasperService
                         .finalizedAnchorOnAncestry(ctx.cp.checkpoint(), ctx.cp.chainlength(),
-                                ctx.store, ctx.cp.slotsPerEpoch());
+                                ctx.store, ctx.cp.slotsPerEpoch(), ctx.eraId);
                 byte[] fseed = anchor == null ? new byte[32] : anchor.blockHash().getBytes();
                 byte[] fsep = (anchor == null ? "0" : Long.toString(anchor.epoch()))
                         .getBytes(StandardCharsets.UTF_8);

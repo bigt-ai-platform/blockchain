@@ -578,11 +578,16 @@ public class SnapshotCommitmentService {
             if (maxEpoch < 1) {
                 return null;
             }
+            long eraId = expectedEra.getAsLong();
+            if (eraId < 0L) {
+                throw new TransientCheckException(
+                        "configured snapshot era " + eraId + " is invalid");
+            }
             long slots = params.getSlotsPerEpoch();
             CasperService.ChainFinalityAnchor anchor;
             try {
                 anchor = CasperService.finalizedAnchorOnAncestryBelow(tipHash, tipChainlength,
-                        store, slots, maxEpoch + 1);
+                        store, slots, maxEpoch + 1, eraId);
             } catch (TransientCheckException e) {
                 throw e;
             } catch (RuntimeException e) {
@@ -592,7 +597,7 @@ public class SnapshotCommitmentService {
             if (anchor == null) {
                 return null;
             }
-            Long slot = retainedSlotOrNull(store, anchor.blockHash(), expectedEra.getAsLong());
+            Long slot = retainedSlotOrNull(store, anchor.blockHash(), eraId);
             if (slot == null || slot < 0) {
                 throw new TransientCheckException(
                         "checkpoint slot is not retained for " + anchor.blockHash());

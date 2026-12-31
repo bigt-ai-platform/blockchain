@@ -269,6 +269,16 @@ public final class AncestryCheckpointIndex {
             Map<Sha256Hash, Sha256Hash> confirmingBeacons, List<FoldEvent> events) {
     }
 
+    /**
+     * A verified current floor terminator together with the verified baseline
+     * (excluding any floor identity/evidence that did not verify). Callers that
+     * need the authenticated lookback finality fact use the baseline; callers
+     * that only need the fold rows use the terminator.
+     */
+    public record FloorBaseline(FloorTerminator terminator,
+            net.bigtai.store.VerifiedFloorBaseline baseline) {
+    }
+
     /** State key {@code floor_<checkpointHashHex>}. */
     public static String floorKey(Sha256Hash checkpoint) {
         return FLOOR_PREFIX + Utils.HEX.encode(checkpoint.getBytes());
@@ -323,6 +333,17 @@ public final class AncestryCheckpointIndex {
      */
     public static FloorTerminator loadFloor(BlockStoreInterface store, Sha256Hash checkpoint,
             long slotsPerEpoch, Long expectedEraId) {
+        FloorBaseline loaded = loadFloorBaseline(store, checkpoint, slotsPerEpoch, expectedEraId);
+        return loaded == null ? null : loaded.terminator();
+    }
+
+    /**
+     * Loads the verified current floor terminator and its verified baseline, or
+     * {@code null} under the same rules as {@link #loadFloor}. A corrupt or
+     * mismatched current floor fails closed with {@link TransientCheckException}.
+     */
+    public static FloorBaseline loadFloorBaseline(BlockStoreInterface store,
+            Sha256Hash checkpoint, long slotsPerEpoch, Long expectedEraId) {
         if (store == null || checkpoint == null) {
             return null;
         }
@@ -403,7 +424,7 @@ public final class AncestryCheckpointIndex {
             throw new TransientCheckException("floor terminator at " + checkpoint
                     + " disagrees with the verified floor baseline");
         }
-        return toFloorTerminator(checkpoint, parsed);
+        return new FloorBaseline(toFloorTerminator(checkpoint, parsed), baseline);
     }
 
     /** Slots-aware overload resolving the local chain slotsPerEpoch from params. */

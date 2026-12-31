@@ -17,6 +17,7 @@ import net.bigtai.exception.BlockStoreException;
 import net.bigtai.params.NetworkParameters;
 import net.bigtai.server.data.TransientCheckException;
 import net.bigtai.server.service.CasperService;
+import net.bigtai.state.LookbackCodec;
 import net.bigtai.state.SnapshotConstants;
 import net.bigtai.state.SnapshotFloorVerifier;
 import net.bigtai.state.SnapshotRecords.FloorMembership;
@@ -61,10 +62,14 @@ public final class VerifiedFloorBaseline {
     public final HeaderChainAnchor anchor;
     public final FloorTerminator terminator;
     private final Map<String, Map<String, byte[]>> imageValues;
+    private final long finalizedEpoch;
+    private final Sha256Hash finalizedBoundaryHash;
+    private final long finalizedBoundaryChainlength;
 
     private VerifiedFloorBaseline(SnapshotFloor floor, FloorMembership membership,
             Map<String, FloorMembershipImage> images, HeaderChainAnchor anchor,
-            FloorTerminator terminator) {
+            FloorTerminator terminator, long finalizedEpoch, Sha256Hash finalizedBoundaryHash,
+            long finalizedBoundaryChainlength) {
         this.floor = floor;
         this.membership = membership;
         Map<String, FloorMembershipImage> copy = new LinkedHashMap<>();
@@ -81,6 +86,33 @@ public final class VerifiedFloorBaseline {
         this.anchor = anchor;
         this.terminator = terminator;
         this.imageValues = values;
+        this.finalizedEpoch = finalizedEpoch;
+        this.finalizedBoundaryHash = finalizedBoundaryHash;
+        this.finalizedBoundaryChainlength = finalizedBoundaryChainlength;
+    }
+
+    /**
+     * Highest finalized epoch authenticated by the floor's signed lookback
+     * evidence (the same value the verified floor terminator records), or
+     * {@code -1} when the floor has no finalized epoch yet.
+     */
+    public long finalizedEpoch() {
+        return finalizedEpoch;
+    }
+
+    /**
+     * Authenticated boundary block of {@link #finalizedEpoch()} from the
+     * floor's {@code lookback:finality}/{@code lookback:ckpt} evidence, or
+     * {@code null} when no finalized epoch is recorded. This is the chain fact
+     * a pruned store can use instead of reading pre-floor block bytes.
+     */
+    public Sha256Hash finalizedBoundaryHash() {
+        return finalizedBoundaryHash;
+    }
+
+    /** Authenticated chainlength of {@link #finalizedBoundaryHash()}, or -1. */
+    public long finalizedBoundaryChainlength() {
+        return finalizedBoundaryChainlength;
     }
 
     /**
@@ -236,7 +268,20 @@ public final class VerifiedFloorBaseline {
                     + e.getMessage(), e);
         }
         requireOnAncestry(store, checkpoint, checkpointChainlength, floor);
-        return new VerifiedFloorBaseline(floor, membership, images, anchor, terminator);
+        SnapshotFloorVerifier.LookbackEvidence lookbackEvidence = evidence.lookbackEvidence();
+        LookbackCodec.FinalityEntry finalizedEntry = lookbackEvidence.finality();
+        LookbackCodec.CkptEntry finalizedBoundary = lookbackEvidence.highestFinalizedCheckpoint();
+        long finalizedEpoch = finalizedEntry == null ? -1L : finalizedEntry.highestFinalizedEpoch;
+        Sha256Hash finalizedHash = null;
+        long finalizedChainlength = -1L;
+        if (finalizedEpoch >= 1L && finalizedBoundary != null
+                && finalizedEntry.highestFinalizedCheckpointHash != null
+                && finalizedEntry.highestFinalizedCheckpointHash.length == 32) {
+            finalizedHash = Sha256Hash.wrap(finalizedEntry.highestFinalizedCheckpointHash);
+            finalizedChainlength = finalizedBoundary.boundaryChainlength;
+        }
+        return new VerifiedFloorBaseline(floor, membership, images, anchor, terminator,
+                finalizedEpoch, finalizedHash, finalizedChainlength);
     }
 
     /**

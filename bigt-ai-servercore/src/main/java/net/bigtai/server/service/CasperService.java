@@ -3221,6 +3221,8 @@ public class CasperService {
         boolean truncatedAtCap = false;
         final IncludedVotes included = new IncludedVotes();
         final Map<Long, Sha256Hash> boundaries = new HashMap<>();
+        /** Verified floor baseline when the walk terminated at a floor terminator. */
+        net.bigtai.store.VerifiedFloorBaseline floorBaseline;
     }
 
     /**
@@ -3263,6 +3265,33 @@ public class CasperService {
      */
     public static ChainFinalityAnchor finalizedAnchorOnAncestry(Block tip, BlockStoreInterface store,
             long slotsPerEpoch) {
+        return finalizedAnchorOnAncestry(tip, store, slotsPerEpoch, (Long) null);
+    }
+
+    /**
+     * Era-aware variant: a persisted floor terminator is only accepted through
+     * the verified floor baseline for {@code expectedEraId}; an explicit era
+     * mismatch fails closed with
+     * {@link net.bigtai.server.data.TransientCheckException}.
+     */
+    public static ChainFinalityAnchor finalizedAnchorOnAncestry(Block tip, BlockStoreInterface store,
+            long slotsPerEpoch, long expectedEraId) {
+        if (expectedEraId < 0L) {
+            throw new IllegalArgumentException("expectedEraId must be >= 0");
+        }
+        return finalizedAnchorOnAncestry(tip, store, slotsPerEpoch, Long.valueOf(expectedEraId));
+    }
+
+    /**
+     * Era-aware body overload with an optional locally configured era. A
+     * {@code null} era keeps the deterministic-walk fallback for callers with
+     * no established era instead of trusting a non-default-era floor.
+     */
+    public static ChainFinalityAnchor finalizedAnchorOnAncestry(Block tip, BlockStoreInterface store,
+            long slotsPerEpoch, Long expectedEraId) {
+        if (expectedEraId != null && expectedEraId < 0L) {
+            throw new IllegalArgumentException("expectedEraId must be >= 0");
+        }
         if (tip == null || store == null || slotsPerEpoch <= 0) {
             return null;
         }
@@ -3274,7 +3303,8 @@ public class CasperService {
             throw new net.bigtai.server.data.TransientCheckException(
                     "finality tip chainlength is unavailable for " + tip.getHash());
         }
-        return finalizedAnchorOnAncestry(tip.getHash(), tipChainlength, store, slotsPerEpoch);
+        return finalizedAnchorOnAncestry(tip.getHash(), tipChainlength, store, slotsPerEpoch,
+                expectedEraId);
     }
 
     /**
@@ -3283,6 +3313,35 @@ public class CasperService {
      */
     public static ChainFinalityAnchor finalizedAnchorOnAncestry(Sha256Hash tipHash,
             long tipChainlength, BlockStoreInterface store, long slotsPerEpoch) {
+        return finalizedAnchorOnAncestry(tipHash, tipChainlength, store, slotsPerEpoch,
+                (Long) null);
+    }
+
+    /**
+     * Era-aware body-free variant: an explicit {@code expectedEraId} verifies a
+     * persisted floor terminator against that configured era and fails closed
+     * on mismatch.
+     */
+    public static ChainFinalityAnchor finalizedAnchorOnAncestry(Sha256Hash tipHash,
+            long tipChainlength, BlockStoreInterface store, long slotsPerEpoch,
+            long expectedEraId) {
+        if (expectedEraId < 0L) {
+            throw new IllegalArgumentException("expectedEraId must be >= 0");
+        }
+        return finalizedAnchorOnAncestry(tipHash, tipChainlength, store, slotsPerEpoch,
+                Long.valueOf(expectedEraId));
+    }
+
+    /**
+     * Era-aware body-free variant with an optional configured era. {@code null}
+     * keeps the deterministic-walk fallback for a non-default-era floor.
+     */
+    public static ChainFinalityAnchor finalizedAnchorOnAncestry(Sha256Hash tipHash,
+            long tipChainlength, BlockStoreInterface store, long slotsPerEpoch,
+            Long expectedEraId) {
+        if (expectedEraId != null && expectedEraId < 0L) {
+            throw new IllegalArgumentException("expectedEraId must be >= 0");
+        }
         if (tipHash == null || store == null || slotsPerEpoch <= 0) {
             return null;
         }
@@ -3294,8 +3353,9 @@ public class CasperService {
         if (epoch < 1) {
             return null;
         }
+        AncestryFinalityScan[] scanOut = new AncestryFinalityScan[1];
         AncestryFinality fin = finalityOnAncestry(tipHash, tipChainlength, store, slotsPerEpoch,
-                epoch);
+                epoch, expectedEraId, scanOut);
         if (!fin.complete) {
             throw new net.bigtai.server.data.TransientCheckException(
                     "finality ancestry is incomplete for " + tipHash);
@@ -3304,14 +3364,26 @@ public class CasperService {
         if (finalizedEpoch < 1) {
             return null;
         }
-        Sha256Hash anchor = epochBoundaryHash(finalizedEpoch, tipHash, tipChainlength,
-                slotsPerEpoch, store);
+        // A verified floor's authenticated lookback finality fact is the chain
+        // anchor for its highest finalized epoch, so a pruned store with no
+        // pre-floor bodies need not walk below the floor.
+        net.bigtai.store.VerifiedFloorBaseline floorBaseline =
+                scanOut[0] == null ? null : scanOut[0].floorBaseline;
+        Sha256Hash floorAnchor = floorBaseline != null
+                && floorBaseline.finalizedEpoch() == finalizedEpoch
+                        ? floorBaseline.finalizedBoundaryHash() : null;
+        long floorAnchorChainlength = floorAnchor != null
+                ? floorBaseline.finalizedBoundaryChainlength() : -1L;
+        Sha256Hash anchor = floorAnchor != null ? floorAnchor
+                : epochBoundaryHash(finalizedEpoch, tipHash, tipChainlength,
+                        slotsPerEpoch, store);
         if (anchor == null) {
             throw new net.bigtai.server.data.TransientCheckException(
                     "finalized boundary is unavailable at epoch " + finalizedEpoch
                             + " for " + tipHash);
         }
-        long anchorChainlength = rewardChainlengthOf(anchor, store);
+        long anchorChainlength = floorAnchorChainlength >= 0L ? floorAnchorChainlength
+                : rewardChainlengthOf(anchor, store);
         if (anchorChainlength < 0) {
             try {
                 anchorChainlength = Math.multiplyExact(finalizedEpoch, slotsPerEpoch);
@@ -3338,6 +3410,36 @@ public class CasperService {
     public static ChainFinalityAnchor finalizedAnchorOnAncestryBelow(Sha256Hash tipHash,
             long tipChainlength, BlockStoreInterface store, long slotsPerEpoch,
             long maxExclusiveEpoch) {
+        return finalizedAnchorOnAncestryBelow(tipHash, tipChainlength, store, slotsPerEpoch,
+                maxExclusiveEpoch, (Long) null);
+    }
+
+    /**
+     * Era-aware strict-below-epoch variant: an explicit {@code expectedEraId}
+     * verifies a persisted floor terminator against that configured era and
+     * fails closed on mismatch.
+     */
+    public static ChainFinalityAnchor finalizedAnchorOnAncestryBelow(Sha256Hash tipHash,
+            long tipChainlength, BlockStoreInterface store, long slotsPerEpoch,
+            long maxExclusiveEpoch, long expectedEraId) {
+        if (expectedEraId < 0L) {
+            throw new IllegalArgumentException("expectedEraId must be >= 0");
+        }
+        return finalizedAnchorOnAncestryBelow(tipHash, tipChainlength, store, slotsPerEpoch,
+                maxExclusiveEpoch, Long.valueOf(expectedEraId));
+    }
+
+    /**
+     * Era-aware strict-below-epoch variant with an optional configured era.
+     * {@code null} keeps the deterministic-walk fallback for a non-default-era
+     * floor.
+     */
+    public static ChainFinalityAnchor finalizedAnchorOnAncestryBelow(Sha256Hash tipHash,
+            long tipChainlength, BlockStoreInterface store, long slotsPerEpoch,
+            long maxExclusiveEpoch, Long expectedEraId) {
+        if (expectedEraId != null && expectedEraId < 0L) {
+            throw new IllegalArgumentException("expectedEraId must be >= 0");
+        }
         if (tipHash == null || store == null || slotsPerEpoch <= 0) {
             return null;
         }
@@ -3349,8 +3451,9 @@ public class CasperService {
             return null; // epoch 0 is the shared floor, not a finalized epoch
         }
         long chainEpochLimit = maxExclusiveEpoch - 1;
+        AncestryFinalityScan[] scanOut = new AncestryFinalityScan[1];
         AncestryFinality fin = finalityOnAncestry(tipHash, tipChainlength, store, slotsPerEpoch,
-                chainEpochLimit);
+                chainEpochLimit, expectedEraId, scanOut);
         if (!fin.complete) {
             throw new net.bigtai.server.data.TransientCheckException(
                     "finality ancestry is incomplete for " + tipHash);
@@ -3364,14 +3467,25 @@ public class CasperService {
                     "finalized epoch " + finalizedEpoch + " is not below requested epoch "
                             + maxExclusiveEpoch + " for " + tipHash);
         }
-        Sha256Hash anchor = epochBoundaryHash(finalizedEpoch, tipHash, tipChainlength,
-                slotsPerEpoch, store);
+        // See the body-free variant: an authenticated floor finality fact
+        // supplies the anchor without reading pre-floor bodies.
+        net.bigtai.store.VerifiedFloorBaseline floorBaseline =
+                scanOut[0] == null ? null : scanOut[0].floorBaseline;
+        Sha256Hash floorAnchor = floorBaseline != null
+                && floorBaseline.finalizedEpoch() == finalizedEpoch
+                        ? floorBaseline.finalizedBoundaryHash() : null;
+        long floorAnchorChainlength = floorAnchor != null
+                ? floorBaseline.finalizedBoundaryChainlength() : -1L;
+        Sha256Hash anchor = floorAnchor != null ? floorAnchor
+                : epochBoundaryHash(finalizedEpoch, tipHash, tipChainlength,
+                        slotsPerEpoch, store);
         if (anchor == null) {
             throw new net.bigtai.server.data.TransientCheckException(
                     "finalized boundary is unavailable at epoch " + finalizedEpoch
                             + " for " + tipHash);
         }
-        long anchorChainlength = rewardChainlengthOf(anchor, store);
+        long anchorChainlength = floorAnchorChainlength >= 0L ? floorAnchorChainlength
+                : rewardChainlengthOf(anchor, store);
         if (anchorChainlength < 0) {
             try {
                 anchorChainlength = Math.multiplyExact(finalizedEpoch, slotsPerEpoch);
@@ -3410,6 +3524,13 @@ public class CasperService {
 
     private static AncestryFinality finalityOnAncestry(Sha256Hash beaconHash, long beaconChainlength,
             BlockStoreInterface store, long slotsPerEpoch, long chainEpoch, Long expectedEraId) {
+        return finalityOnAncestry(beaconHash, beaconChainlength, store, slotsPerEpoch, chainEpoch,
+                expectedEraId, null);
+    }
+
+    private static AncestryFinality finalityOnAncestry(Sha256Hash beaconHash, long beaconChainlength,
+            BlockStoreInterface store, long slotsPerEpoch, long chainEpoch, Long expectedEraId,
+            AncestryFinalityScan[] scanOut) {
         if (beaconHash == null || store == null || slotsPerEpoch <= 0 || chainEpoch < 1) {
             return new AncestryFinality(-1L, true);
         }
@@ -3424,6 +3545,9 @@ public class CasperService {
             }
             long highestEpoch = Math.min(chainEpoch, lastBoundaryEpoch);
             AncestryFinalityScan scan = new AncestryFinalityScan();
+            if (scanOut != null) {
+                scanOut[0] = scan;
+            }
             // FIN-N12/FCX-2 (2026-12-17 review): initialise one epoch ABOVE the
             // highest epoch we may finalize. A link into e+1 finalizes e, so the
             // e+1 boundary must be collected too. Starting at highestEpoch left
@@ -3453,10 +3577,12 @@ public class CasperService {
                 }
                 // R17/§5.2: a verified floor terminator seeded by snapshot import
                 // terminates finality scanning at C without pre-floor bodies.
-                AncestryCheckpointIndex.FloorTerminator floor =
-                        AncestryCheckpointIndex.loadFloor(store, cursor, slotsPerEpoch,
+                AncestryCheckpointIndex.FloorBaseline floorLoad =
+                        AncestryCheckpointIndex.loadFloorBaseline(store, cursor, slotsPerEpoch,
                                 expectedEraId);
-                if (floor != null) {
+                if (floorLoad != null) {
+                    scan.floorBaseline = floorLoad.baseline();
+                    AncestryCheckpointIndex.FloorTerminator floor = floorLoad.terminator();
                     scan.highestFinalizedEpoch = Math.max(scan.highestFinalizedEpoch,
                             floor.highestFinalizedEpoch());
                     if (!floor.finalityComplete()) {

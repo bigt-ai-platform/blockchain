@@ -15,6 +15,7 @@ import net.bigtai.exception.BlockStoreException;
 import net.bigtai.params.NetworkParameters;
 import net.bigtai.server.config.ServerConfiguration;
 import net.bigtai.server.service.CasperService;
+import net.bigtai.server.service.SnapshotRuntimeSettings;
 import net.bigtai.server.service.StoreService;
 import net.bigtai.store.BlockStoreInterface;
 
@@ -62,6 +63,14 @@ public class BlockPruneService {
 
     @Autowired
     private ObjectProvider<CasperService> casperServiceProvider;
+
+    /**
+     * Optional configured snapshot runtime settings. Its configured era is
+     * threaded into the window cleanup so an era-N verified floor covers the
+     * brfact window; absent settings keep the era-0 baseline.
+     */
+    @Autowired(required = false)
+    private SnapshotRuntimeSettings snapshotRuntimeSettings;
 
     /**
      * The smallest safe keep window for this chain. R15: the value is a
@@ -116,8 +125,8 @@ public class BlockPruneService {
             long slotsPerEpoch = params != null ? params.getSlotsPerEpoch() : 0L;
             if (slotsPerEpoch > 0) {
                 net.bigtai.server.service.HistoryWindowPruner.Result windowResult =
-                        net.bigtai.server.service.HistoryWindowPruner.pruneFinalizedWindow(store,
-                                finalized.getBlockHash(), finalizedChainLength, slotsPerEpoch);
+                        pruneFinalizedWindow(store, finalized.getBlockHash(), finalizedChainLength,
+                                slotsPerEpoch);
                 if (windowResult.deferred()) {
                     log.info("R20 window cleanup deferred: {}", windowResult.reason());
                 }
@@ -133,6 +142,20 @@ public class BlockPruneService {
                 }
             }
         }
+    }
+
+    /**
+     * Runs one bounded history-window cleanup pass with the locally configured
+     * snapshot era (era 0 when snapshot runtime settings are absent), so an
+     * era-N verified floor terminator covers the brfact window.
+     */
+    net.bigtai.server.service.HistoryWindowPruner.Result pruneFinalizedWindow(
+            BlockStoreInterface store, Sha256Hash checkpoint, long finalizedChainLength,
+            long slotsPerEpoch) throws BlockStoreException {
+        long snapshotEraId = snapshotRuntimeSettings != null
+                ? snapshotRuntimeSettings.getEraId() : 0L;
+        return net.bigtai.server.service.HistoryWindowPruner.pruneFinalizedWindow(store,
+                checkpoint, finalizedChainLength, slotsPerEpoch, snapshotEraId);
     }
 
     /** Prunes at most {@link #STEP} chain lengths; returns the new pruned-below chain length. */

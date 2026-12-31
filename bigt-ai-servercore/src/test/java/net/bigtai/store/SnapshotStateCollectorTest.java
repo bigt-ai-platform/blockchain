@@ -1184,6 +1184,45 @@ class SnapshotStateCollectorTest {
     }
 
     @Test
+    void eraNVerifiedFloorProducesRandaoFinalitySingletonWithoutDeferral() throws Exception {
+        Sha256Hash c = h(200);
+        long floorCl = C_CL; // 625 * 8, an exact epoch boundary
+        long epoch = floorCl / SLOTS;
+        NetworkParameters p = params();
+        VerifiedFloorFixture f = new VerifiedFloorFixture(p, floorCl, epoch, C_SLOT, 7L, c,
+                SnapshotRecords.SnapshotFloor.FLOOR_SOURCE_LOCAL).seed();
+        // The checkpoint's own header position is retained; no pre-floor
+        // blocks or branch facts are seeded, so the verified floor lookback
+        // finality fact is the only finality anchor source.
+        f.seedRewardChain(c, floorCl, null);
+        BlockStoreInterface store = f.store();
+        when(store.getBlockSlot(any(Sha256Hash.class))).thenReturn(C_SLOT);
+
+        SnapshotStateCollector collector = new SnapshotStateCollector(store, new FakeRowSource(),
+                p, SnapshotStateCollector.defaultSelectedModules(), 7L);
+        SnapshotStateCollector.Result result = collector.collect(c);
+
+        assertFalse(result.deferred().stream()
+                        .anyMatch(d -> d.contains("pos_state:randao:fseed-fsep-finality-unavailable")),
+                "era-7 floor must supply the randao finality anchor: " + result.deferred());
+        byte[] finalizedHash = f.evidence.finality().highestFinalizedCheckpointHash;
+        long finalizedEpoch = epoch - 1L;
+        StateTree.Leaf fseed = posLeaf("randao", "fseed", finalizedHash);
+        StateTree.Leaf fsep = posLeaf("randao", "fsep",
+                Long.toString(finalizedEpoch).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        assertTrue(hasLeaf(result.moduleLeaves().get("stake"), fseed),
+                "fseed must carry the verified floor finalized anchor");
+        assertTrue(hasLeaf(result.moduleLeaves().get("stake"), fsep),
+                "fsep must carry the finalized epoch");
+
+        // An era-0 collector cannot verify the era-7 floor: fail closed before
+        // producing an era-0 anchor from another era's floor.
+        SnapshotStateCollector eraZero = new SnapshotStateCollector(store, new FakeRowSource(), p,
+                SnapshotStateCollector.defaultSelectedModules(), 0L);
+        assertThrows(TransientCheckException.class, () -> eraZero.collect(c));
+    }
+
+    @Test
     void floorTxrewardPrevAtOrBelowFloorIsAcceptedWhenPositionKnown() throws Exception {
         Sha256Hash c = h(140);
         Sha256Hash floorHash = h(141);
