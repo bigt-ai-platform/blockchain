@@ -900,6 +900,17 @@ public class DispatcherController extends BaseDispatcherController {
 			if (key != null) {
 				result.put("pubkey", Utils.HEX.encode(key.getPubKey()));
 			}
+			// CR-1/CR-4 (plan §16.30 Option B): observable imported-floor validator
+			// exclusion status. Read-only evaluation of the same gate the duty and
+			// block-builder paths consult, so an operator sees why duty is refused
+			// and from which chain epoch it will resume.
+			net.bigtai.server.service.ImportedFloorValidatorGate.Decision gate =
+					net.bigtai.server.service.ImportedFloorValidatorGate.evaluate(store,
+							networkParameters.getSlotsPerEpoch());
+			result.put("validatorDutyAllowed", gate.allowed());
+			result.put("validatorDutyGateReason", gate.reason());
+			result.put("validatorDutyGateRefusalCount",
+					net.bigtai.server.service.ImportedFloorValidatorGate.refusalCount());
 			this.outPrintJSONString(httpServletResponse,
 					net.bigtai.response.GetStringResponse.create(
 							Json.jsonmapper().writeValueAsString(result)), watch, reqCmdName);

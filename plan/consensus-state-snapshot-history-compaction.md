@@ -3047,6 +3047,91 @@ must validate immediately (validator set too small to wait 256 epochs, timing
 constraints). Both remain unapproved; the interim operational rule stands: do
 not run a snapshot-imported node as a validator.
 
+### 16.31 CR-1/CR-4 Option B implementation (2026-12-31)
+
+The operator selected Option B on 2026-12-31 (imported-floor validator
+exclusion gate with an observable refusal). This section records the
+implementation; the §16.30 brief above is kept as the decision record.
+
+| Finding | Status | Plan location | Resolution / artifact |
+|---|---|---|---|
+| CR-1 (C1/I3): a snapshot-imported floor has no live stake history below its `W_confirmed` window | resolved for validator eligibility (Option B) | §16.30, §16.31 | `ImportedFloorValidatorGate` refuses propose/attest/block-building on a `FLOOR_SOURCE_SNAPSHOT` node until its chain epoch reaches `floor.checkpointEpoch + StakeService.withdrawalDelayEpochs(slotsPerEpoch)`. No block acceptance rule, genesis rule, activation epoch, fold format or storage schema changed; follower reads keep the existing fail-closed deferral |
+| CR-4: no observable runtime status or operator enforcement for the imported-floor validator exclusion | resolved (implementation) | §16.30, §16.31 | Deterministic reason string on every decision, monotonic `refusalCount()`/`allowanceCount()`, `lastDecision()`/`lastRefusalReason()`, one WARN on a refused state change and one INFO when the gate opens, and the L0 `getValidatorKey` diagnostic carries `validatorDutyAllowed`/`validatorDutyGateReason`/`validatorDutyGateRefusalCount` |
+
+**Predicate** (`bigt-ai-servercore`,
+`net.bigtai.server.service.ImportedFloorValidatorGate`). One read-only
+evaluation, computed from local parameters and the current verified floor,
+that never throws (every unreadable/unverified state is a REFUSE):
+
+- ALLOW when the store exposes no snapshot floor capability
+  (`UnsupportedOperationException` on the floor read), has no persisted floor,
+  or holds a `FLOOR_SOURCE_LOCAL` floor. These are the unchanged nodes: full
+  history, local floors and `snapshot.enabled=false`.
+- For a `FLOOR_SOURCE_SNAPSHOT` floor: load the current floor through
+  `AncestryCheckpointIndex.loadCurrentFloorBaseline(store, slotsPerEpoch,
+  eraId)` (the centralized fail-closed `VerifiedFloorBaseline`: chain identity,
+  parameters digest, schema/rule version, era, genesis, membership plus module
+  images, durable header-chain anchor, `floor_<C>` terminator and persisted
+  completion evidence). Any verification failure, missing baseline or
+  unreadable `snapfloor` state REFUSES.
+- Then compare `SlotService.currentChainEpoch(store, slotsPerEpoch)` with
+  `floor.checkpointEpoch + StakeService.withdrawalDelayEpochs(slotsPerEpoch)`.
+  The threshold is the deepest live consensus lookback: `WITHDRAWAL_DELAY_SLOTS
+  = 8192` (`256` epochs at 32 slots/epoch) and `SEAT_LEASE_EPOCHS = 256`
+  against the fold window's `W_EPOCH = 15`. REFUSE while the chain epoch is
+  short (the reason names the floor epoch, the chain epoch, the required epoch
+  and the shortfall); ALLOW at or after it, because the node's own blocks then
+  cover every lookback it needs. An unreadable chain epoch also REFUSES.
+
+**Enforcement** (`ValidatorDutyService`):
+
+- `performDuty`: the gate runs before `SlotService.selectionValidators`,
+  proposer election and any signature (`recordProposed`/`proposeBeaconBlock`/
+  `attest`). A refusal consumes the slot like the warmup skip (one evaluation
+  and one counter increment per slot, no retry storm and no backoff), so
+  `SlotTickService` no longer sees a `TransientCheckException` from
+  `selectionValidators` every tick.
+- `isCurrentBlockBuilder()`: same predicate before slot/proposer election, so
+  both beacon proposals (reachable only through `performDuty`) and non-beacon
+  batch building (`BlockBatchService.builderGateWithWarmup`) are refused.
+- The gate is read-only in every branch; no store write, marker, journal or
+  schema is touched.
+
+**Observability** (CR-4): `refusalCount()`, `allowanceCount()`, `lastDecision()`
+and `lastRefusalReason()` expose the latest deterministic reason; a refused
+state change logs one WARN naming the floor epoch, required epoch and that the
+node must not propose/attest/build (duty resumes automatically, no operator
+action), and opening the gate logs one INFO. `layer0-server`
+`DispatcherController` `getValidatorKey` now also returns
+`validatorDutyAllowed`, `validatorDutyGateReason` and
+`validatorDutyGateRefusalCount` (a read-only diagnostic response addition; no
+consensus, startup, storage or deployment change and the layer guard still
+passes).
+
+**Tests** (`ImportedFloorValidatorGateTest`, 14 tests): no floor capability /
+no persisted floor / local floor are allowed; a young snapshot floor refuses
+(reason, required epoch, counter, `lastRefusalReason`, zero writes), one epoch
+short still refuses, at the withdrawal delay it allows (zero refusal delta,
+zero writes); unreadable floor, missing completion evidence (unverified after
+the tip passed the delay), unreadable chain epoch, non-positive slotsPerEpoch
+and an explicit era mismatch all refuse; `performDuty` refuses a young imported
+floor exactly once per slot without selecting a proposer; `isCurrentBlockBuilder`
+refuses before reading the slot; a local-floor node still reaches the normal
+builder path. Regression set (93 tests) also green: `DutySlashingFailClosedTest`,
+`DutyStateRetryTest`, `ValidatorDutyGuardRegressionTest`,
+`PosConsensusHardeningTest`, `DutyRestoredDatabaseReplayDbTest`,
+`AncestryCheckpointIndexFloorTest`.
+
+**Compatibility / operations.** No-floor and local-floor nodes are unchanged.
+A snapshot-imported node that holds a validator key now stays deterministically
+silent until the gate opens instead of failing inside consensus reads; the
+operator needs no action and the resume epoch is in the WARN log and the
+`getValidatorKey` response. Do not rely on an imported node for finality before
+the gate opens; giving such a node a validator key is permitted but costs the
+missed slots until `requiredEpoch`. Follower reads on an imported floor keep
+the existing fail-closed deferral (`C4`/`I1`); no new block acceptance
+behaviour was added.
+
 ## Appendix A. Complete state coverage manifest
 
 Generated from every `CREATE TABLE`/`ALTER TABLE ADD COLUMN` in the store

@@ -726,6 +726,14 @@ public class ValidatorDutyService {
         BlockStoreInterface store = null;
         try {
             store = storeService.getStore();
+            // CR-1/CR-4 (plan §16.30 Option B): a snapshot-imported floor has no live
+            // stake history below its W_confirmed window, so this node must not build
+            // blocks until the floor is at least one withdrawal delay old. The gate
+            // records the deterministic reason and logs the state change.
+            if (ImportedFloorValidatorGate.evaluate(store,
+                    networkParameters.getSlotsPerEpoch()).refused()) {
+                return false;
+            }
             final BlockStoreInterface snapshotStore = store;
             long slot = slotService.getCurrentSlot();
             List<StakeRecord> validators = SlotService.selectionValidators(slot,
@@ -811,6 +819,17 @@ public class ValidatorDutyService {
         boolean isProposer = false;
         BlockStoreInterface store = storeService.getStore();
         try {
+            // CR-1/CR-4 (plan §16.30 Option B): a snapshot-imported floor has no live
+            // stake history below its W_confirmed window, while the withdrawal/lease
+            // lookback is longer. Refuse propose/attest until the floor is at least one
+            // withdrawal delay old; the gate records a deterministic reason, increments
+            // its refusal counter and logs the state change. One evaluation per slot,
+            // like the warmup skip below.
+            if (ImportedFloorValidatorGate.evaluate(store,
+                    networkParameters.getSlotsPerEpoch()).refused()) {
+                lastDutySlot = slot;
+                return;
+            }
             // The proposer index refers to the SELECTION SNAPSHOT list (two epochs
             // back), the same list beacon validation recomputes it from — looking
             // it up in the live set would misidentify the proposer whenever the
