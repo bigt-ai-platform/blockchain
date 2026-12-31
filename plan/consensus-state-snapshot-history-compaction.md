@@ -2926,6 +2926,31 @@ script, image, chain reset or new activation epoch was added.
 | K5 (C6 tests): no test proved `StoreService` copies the configured snapshot era onto created stores, and no era-7/era-0 test covered the `DatabaseFullBlockStore` live path | resolved (implementation/tests) | R17, R24, §16.28 | `StoreServiceFactoryTest` verifies the configured era is copied onto a created `DatabaseFullBlockStoreBase` and absent settings leave it null. `DatabaseFullBlockStoreFloorEraDbTest` (real PostgreSQL) accepts an era-7 verified floor with no pre-floor bodies on `getActiveStakeDepositsOnAncestryForValidation`, fails closed on an era mismatch, and keeps era-0/no-era behavior unchanged |
 | K6 (verification evidence): full-reactor `mvn -B verify` was missing, no commit or commit-bound hashes existed, and the targeted test count was inconsistent | resolved (evidence) | §16.28, `plan/verification/2026-12-31-consensus-reset-review/README.md` | Full `mvn -B verify` with PostgreSQL, all-module package, layer guard and `git diff --check` run on commit `6deeb536f`; results, shared commit and SHA-256 hashes are recorded in the README with corrected per-class test counts |
 
+### 16.29 Consensus-reset review findings CR-1 to CR-4 (2026-12-31)
+
+A read-only review of the consensus-reset tree after `5663f48ec` found four
+critic classes. CR-2 and CR-3 are validation/fail-closed fixes implemented in
+commit `701bef813` (`fix(consensus): require fold completeness proof and verify
+imported token rows`), with bridge fold fixtures updated in follow-up
+`c4ccbc706` (`test(bridge): update fold fixtures to proven V2 format`);
+evidence, commands, per-class counts and commit-bound
+hashes are in
+`plan/verification/2026-12-31-consensus-reset-review/README.md`, and the review
+record is `plan/consensus-review-2026-12-31.md`. CR-1 and CR-4 change block
+acceptance / validator eligibility and require an explicit user choice between
+design Option A (authenticated pre-window seeding) and Option B (imported
+validator exclusion gate with an observable reason); no code for either was
+added in this pass. No L0 deployment/consensus rule, genesis rule, activation
+epoch, production script, image, chain reset or unrelated working-tree change
+was introduced.
+
+| Finding | Status | Plan location | Resolution / artifact |
+|---|---|---|---|
+| CR-1 (C1/I3): a snapshot-imported floor has no live stake history below its `W_confirmed` window, while other consensus paths can still proceed from local tables | **OPEN: design decision required** | R15, R18, §16.27, §16.29 | Both candidate designs change block acceptance and need explicit user approval: (A) seed pre-window generations/exits/slashes/release state from `VerifiedFloorBaseline` plus canonical above-floor transitions with row-level ancestry proofs, or (B) gate imported-floor nodes out of validation/attestation/proposal until the approved threshold with a deterministic observable refusal. No approval was received, so no CR-1 code, activation epoch or legacy fallback was added. Existing deferral of live consensus reads on an imported floor remains |
+| CR-4: no observable runtime status or operator enforcement for imported-floor validator exclusion | **OPEN: design decision required** | §16.27, §16.29 | Delivered with CR-1 Option B; held with CR-1 pending the same user design approval |
+| CR-2: legacy windowed `ancckpt/fold_*` rows written before the `W|` marker (or any pre-fix cumulative-shaped row with no proof) were trusted as complete live checkpoints | resolved (implementation) | R15, R17, A.7, §16.29 | `AncestryCheckpointIndex.Fold` now carries an explicit `completeHistory` proof; `saveFold` writes format `V|2` with a `G|1` completeness line only for a fold proven complete from genesis/a proven cumulative checkpoint; `load` parses `V|1` as unproven and ignores `G|` outside `V|2`; `usableForLiveConsensus()` requires `completeHistory && historyStart == 0`. `AncestryFold` tracks proof through walks (`fromFloor` never sets it) and `ensureSnapshot` refuses any fold without proof. Live `checkpointFold` (including snapshot-root reads), `DatabaseFullBlockStore` active-set ancestry, `HistoryWindowPruner` coverage and `CasperService.finalityOnAncestry` all consume the same predicate. Compatibility: every pre-fix `V|1` `fold_*` row is ignored for live consensus; rebuild from full history if a node holds one. Tests: `legacyWindowedFoldWithoutCompletenessProofIsIgnoredByLiveWalk`, `completeCumulativeFoldCarriesCompletenessProof`, `ensureSnapshotDoesNotWriteCompletenessProofForWindowedFold`, `legacyWindowedFoldWithoutCompletenessProofIsIgnoredByFinalityScan`, `legacyWindowedFoldWithoutCompletenessProofDoesNotAuthorizeBrfactCleanup`, plus the active-set legacy check in `FoldLedgerEquivalenceTwoStoreDbTest`; existing shortened-fold tests still pass |
+| CR-3: `BranchIssuance` downgraded every floor-membership/read/mismatch failure into "not a member" and never compared the local token row canonical value hash with the authenticated floor image | resolved (implementation) | R10, R21, §16.29 | `authenticatedFloorMember` returns an explicit `MEMBER`/`NOT_MEMBER` result; only proven key absence is `NOT_MEMBER`, while unreadable baseline/module/row, local index/row disagreement, identity mismatch and value-hash mismatch propagate as `TransientCheckException`. Local canonical `tokens` rows are read through the `SnapshotStateRowSource` capability (PostgreSQL production path uses the store connection) and accepted only when their A.1 leaf value hash equals the authenticated image value; the identity is decoded from that proven row. The indexed candidate loop continues past a genuine non-member sibling into the authenticated floor scan, never swallowing other errors. Tests: `BranchIssuanceFloorMembershipTest` (11 tests, including `missingLocalIndexWithMismatchedFloorMemberDefers`, `missingLocalIndexWithUnreadableFloorMemberDefers`, `floorImageValueHashMismatchDefers`, `siblingNotMemberFallsThroughToAuthenticatedFloorScan`) |
+
 ## Appendix A. Complete state coverage manifest
 
 Generated from every `CREATE TABLE`/`ALTER TABLE ADD COLUMN` in the store

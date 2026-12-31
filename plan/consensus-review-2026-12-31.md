@@ -166,3 +166,31 @@ was changed.
 C1 remains the only open block-acceptance-affecting item. The removed seeded
 checkpoint path is gone from the tree; a node holding any pre-fix shortened or
 seeded `ancckpt/fold_*` row must be rebuilt from full history before validating.
+
+## Review CR-1 to CR-4 (2026-12-31)
+
+A read-only review after `5663f48ec` found four critic classes. Disposition is
+in plan §16.29; evidence and commit-bound hashes are in
+`plan/verification/2026-12-31-consensus-reset-review/README.md`. CR-2 and CR-3
+are resolved in commit `701bef813`
+(`fix(consensus): require fold completeness proof and verify imported token rows`).
+The bridge fold fixtures were updated to the proven `V|2` shape in follow-up
+commit `c4ccbc706` (`test(bridge): update fold fixtures to proven V2 format`).
+CR-1 and CR-4 are not implemented: both change block acceptance / validator
+eligibility and need the user to select design Option A or Option B first. No
+production reset/upgrade, image push, chain re-cut, L0 consensus rule, genesis
+rule or activation gate was changed.
+
+| # | Severity | Finding | Status | Resolution |
+|---|---|---|---|---|
+| CR-2 | High | Legacy windowed `fold_*` rows written before the `W|` marker were read with `historyStart == 0` and trusted as cumulative live checkpoints by `checkpointFold`, `DatabaseFullBlockStore`, `HistoryWindowPruner` and `CasperService.finalityOnAncestry`. | resolved | Added explicit `completeHistory` proof and format `V|2` with a `G|1` line written only by a proven complete walk; `V|1` and unproven rows are never live-usable. `ensureSnapshot` refuses any fold without the proof. All four live consumers share `Fold.usableForLiveConsensus()`. Compatibility: every pre-fix `V|1` `fold_*` row is now ignored; rebuild from full history if needed. Tests: `legacyWindowedFoldWithoutCompletenessProofIsIgnoredByLiveWalk`, `completeCumulativeFoldCarriesCompletenessProof`, `ensureSnapshotDoesNotWriteCompletenessProofForWindowedFold`, `legacyWindowedFoldWithoutCompletenessProofIsIgnoredByFinalityScan`, `legacyWindowedFoldWithoutCompletenessProofDoesNotAuthorizeBrfactCleanup` and the active-set legacy check. |
+| CR-3 | High | `BranchIssuance.importedIssuer` caught every `TransientCheckException` from `authenticatedFloorIssuer` as "not a member", and `authenticatedFloorIssuer` checked only the floor image value hash's presence rather than comparing the local token row canonical value hash. | resolved | Explicit `FloorMembership` result (`MEMBER`/`NOT_MEMBER`) where only proven key absence is `NOT_MEMBER`; unreadable baseline/module/row, index/row disagreement, identity mismatch and hash mismatch propagate as deferral. Local canonical `tokens` rows are read through `SnapshotStateRowSource` and accepted only when their A.1 leaf value hash matches the authenticated floor image value; identity is decoded from that proven row. Sibling non-members still fall through to the authenticated floor scan. Tests: `missingLocalIndexWithMismatchedFloorMemberDefers`, `missingLocalIndexWithUnreadableFloorMemberDefers`, `floorImageValueHashMismatchDefers`, `siblingNotMemberFallsThroughToAuthenticatedFloorScan` and the existing membership tests (11 total). |
+| CR-1 (I3) | Critical | A snapshot-imported floor has no live stake history below its `W_confirmed` window; other consensus paths can still proceed from local tables. | **open: design decision required** | Not implemented. Option A (authenticated pre-window seeding with row-level ancestry proofs) and Option B (imported-floor validator exclusion gate with an observable refusal) are both block-acceptance-affecting and need explicit user approval. Existing deferral of live consensus reads on an imported floor remains; do not run an imported node as a validator. |
+| CR-4 | Medium | No observable runtime status or operator enforcement for the imported-floor validator exclusion. | **open: design decision required** | Delivered with CR-1 Option B; held with CR-1 pending the same user decision. |
+
+## Compatibility note (CR-2)
+
+Every `ancckpt/fold_*` row written before this pass is a legacy `V|1` row
+without the completeness proof. Live consensus now ignores it (deferring or
+walking past it to genesis/a proven checkpoint). Operators holding such rows
+must rebuild the node from full history; no automatic migration trusts them.

@@ -645,3 +645,138 @@ validators are unsupported until the user approves authenticated-membership
 seeding or the validator exclusion window (both need a fresh-genesis note).
 Nodes holding any pre-fix shortened or seeded `ancckpt/fold_*` row must be
 rebuilt from full history before validating.
+
+## Consensus-reset review CR-1 to CR-4 verification (commit `701bef813`)
+
+Baseline commit: `5663f48ec` (`docs(verification): record K1-K6 consensus-reset
+review evidence`) on branch `consensus-reset`.
+Implementation commit: `701bef813` (`fix(consensus): require fold completeness
+proof and verify imported token rows`).
+Follow-up fixture commit: `c4ccbc706` (`test(bridge): update fold fixtures to
+proven V2 format`).
+Review record: `plan/consensus-review-2026-12-31.md`.
+Plan disposition: `plan/consensus-state-snapshot-history-compaction.md` §16.29.
+
+Scope: validation/fail-closed, chain-agnostic fixes for CR-2 and CR-3. No L0
+deployment/consensus rule, genesis rule, activation epoch, production script,
+image, chain reset or unrelated working-tree change was made. CR-1 and CR-4 are
+block-acceptance-affecting and were not implemented pending explicit user
+selection of design Option A (authenticated pre-window seeding) or Option B
+(imported-floor validator exclusion gate with observable refusal).
+
+### Findings fixed
+
+#### CR-2. Legacy/unproven `fold_*` rows are never live checkpoints
+
+- `AncestryCheckpointIndex.Fold` gained an explicit `completeHistory` proof.
+  `saveFold` writes format `V|2` and the `G|1` completeness line only for a fold
+  proven complete from genesis (or a proven cumulative checkpoint);
+  `load` parses `V|1` rows as unproven and ignores `G|` outside `V|2`.
+  `usableForLiveConsensus()` requires `completeHistory && historyStart == 0`.
+- `AncestryFold` tracks the proof through the live block/fact walks
+  (`fromFloor` never sets it; `fromCheckpoint` inherits it);
+  `ensureSnapshot` refuses any fold lacking the proof. Snapshot-root checkpoint
+  reads also use the shared eligibility predicate.
+- `AncestryFold.checkpointFold`, `DatabaseFullBlockStore` active-set ancestry,
+  `HistoryWindowPruner` brfact coverage and
+  `CasperService.finalityOnAncestry` all consume the same predicate.
+- Compatibility: every pre-fix `V|1` `ancckpt/fold_*` row is ignored by live
+  consensus; operators holding one must rebuild from full history.
+
+#### CR-3. Explicit floor membership and canonical token-row hash proof
+
+- `BranchIssuance.authenticatedFloorMember` returns an explicit
+  `MEMBER`/`NOT_MEMBER` result. Only proven key absence is `NOT_MEMBER`;
+  unreadable baseline/module/row, local index/row disagreement, identity
+  mismatch and value-hash mismatch propagate as `TransientCheckException`.
+- Local canonical `tokens` rows are read through the `SnapshotStateRowSource`
+  capability (the PostgreSQL production path uses the store connection) and are
+  accepted only when their A.1 leaf value hash equals the authenticated floor
+  membership image value. The issuance identity is decoded from that proven
+  row. `floorTokenIssuer` applies the same proof to every candidate member.
+- The indexed candidate loop continues past a genuine non-member sibling into
+  the authenticated floor scan without swallowing other errors.
+
+### Tests added / updated
+
+- `AncestryFoldFloorHistoryTest` (14 tests): added
+  `legacyWindowedFoldWithoutCompletenessProofIsIgnoredByLiveWalk`,
+  `completeCumulativeFoldCarriesCompletenessProof`,
+  `ensureSnapshotDoesNotWriteCompletenessProofForWindowedFold` and
+  `legacyWindowedFoldWithoutCompletenessProofIsIgnoredByFinalityScan`.
+- `HistoryWindowPruneUnitTest` (10 tests): added
+  `legacyWindowedFoldWithoutCompletenessProofDoesNotAuthorizeBrfactCleanup`.
+- `FoldLedgerEquivalenceTwoStoreDbTest` (4 tests): extended
+  `shortenedFoldDoesNotChangeActiveSetMembership` with a legacy `V|1` no-marker
+  fold check.
+- `BranchIssuanceFloorMembershipTest` (11 tests): added
+  `missingLocalIndexWithMismatchedFloorMemberDefers`,
+  `missingLocalIndexWithUnreadableFloorMemberDefers`,
+  `floorImageValueHashMismatchDefers` and
+  `siblingNotMemberFallsThroughToAuthenticatedFloorScan`; existing membership
+  tests now use canonical token row fixtures.
+- `VerifiedFloorFixture` exposes a canonical `tokens` manifest row source for
+  the existing mock-backed tests.
+- Cumulative fold test fixtures across affected tests were updated to the
+  proven `V|2` + `G|1` shape; shortened/windowed `V|1` fixtures were kept as
+  legacy negative cases.
+- The bridge `AnchorLightClientRebuildTest` / `AnchorL0StateFailoverTest` fold
+  fixtures were updated to the proven `V|2` + `G|1` shape in follow-up commit
+  `c4ccbc706` after the first full verify exposed the last legacy fixtures.
+
+### Commands and results
+
+| Command | Tree | Exit | Result |
+|---|---|---|---|
+| `mvn -q -DskipTests package` | `701bef813` | 0 | package succeeded |
+| `mvn -B -pl bigt-ai-servercore -am -Dtest='AncestryFoldFloorHistoryTest,BranchIssuanceFloorMembershipTest,HistoryWindowPruneUnitTest,AncestryCheckpointIndexFloorTest,ForkChoiceFinalityStillSafeTest,ReorgFinalityChainDerivedTest,BridgeBootstrapSupportTest,BridgeSidecarSlashAnchorParityTest,ForkChoiceTest,GhostForkChoiceTest,FloorTerminatorReadTest,AncestryFoldTest' -Dsurefire.failIfNoSpecifiedTests=false test` | `701bef813` | 0 | `BUILD SUCCESS`: 79 tests, 0 failures, 0 errors, 0 skipped (AncestryCheckpointIndexFloor 15, AncestryFoldFloorHistory 14, BranchIssuanceFloorMembership 11, AncestryFold 11, HistoryWindowPruneUnit 10, BridgeBootstrapSupport 7, FloorTerminatorRead 5, ForkChoiceFinalityStillSafe 4, BridgeSidecarSlashAnchorParity 1, ReorgFinalityChainDerived 1) |
+| `mvn -B -pl bigt-ai-servercore -am -Dtest='FoldLedgerEquivalenceTwoStoreDbTest,DatabaseFullBlockStoreFloorEraDbTest,HistoryWindowPruneDbTest,SnapshotSyncDbTest' -Dsurefire.failIfNoSpecifiedTests=false test` | `701bef813` | 0 | `BUILD SUCCESS`: 15 tests, 0 failures, 0 errors, 0 skipped (HistoryWindowPruneDb 5, FoldLedgerEquivalenceTwoStoreDb 4, SnapshotSyncDb 3, DatabaseFullBlockStoreFloorEraDb 3) |
+| `mvn -B -pl bigt-ai-bridge -am -Dtest='AnchorLightClientRebuildTest,AnchorL0StateFailoverTest' -Dsurefire.failIfNoSpecifiedTests=false test` | `c4ccbc706` | 0 | `BUILD SUCCESS`: 11 tests, 0 failures, 0 errors, 0 skipped (AnchorLightClientRebuild 4, AnchorL0StateFailover 7) |
+| `mvn -B verify` | `c4ccbc706` | 0 | `BUILD SUCCESS` (46:07): core 681 (8 skipped); servercore 1927 unit + 16 IT; bridge 294; layer0-server 292 unit (10 skipped) + 98 IT (1 skipped); l1-order-server 274 unit (8 skipped) + 3 IT; l1-payment-server 8; l1-social-server 66; 0 failures, 0 errors |
+| `helper/check-layer-deps.sh` | `701bef813` | 0 | `layer-dependency guard: OK` |
+| `git diff --check` | `701bef813` + docs | 0 | no whitespace errors |
+
+Logs: `verify_701bef813.log` (first full run failed only on bridge legacy fold
+fixtures) and `verify_c4ccbc706.log` (successful full run) under the local
+scratch path.
+
+### Artifact SHA-256 hashes (commit `701bef813`)
+
+Hashes were computed with `git show 701bef813:<file> | sha256sum`.
+
+| File | SHA-256 |
+|---|---|
+| `bigt-ai-servercore/src/main/java/net/bigtai/server/service/AncestryCheckpointIndex.java` | `26d219fecc9c847a2fe16c012888bddff1542f317ff24a50f22040ef9ef94055` |
+| `bigt-ai-servercore/src/main/java/net/bigtai/server/service/AncestryFold.java` | `43423f4988a5d17ffe5eeb159e837e0ed4c4621d2080ce531354cc4f0d0f1da4` |
+| `bigt-ai-servercore/src/main/java/net/bigtai/server/service/BranchIssuance.java` | `06bb4af134342273fd6d5b658fefe1a2278d8dc8d1fe232ef0baebb0730ce903` |
+| `bigt-ai-servercore/src/test/java/net/bigtai/server/service/AncestryFoldFloorHistoryTest.java` | `6555bf652b11d14b08d5699e4fb71b44f98d4558d9c8107a8d49ed4ece18c79c` |
+| `bigt-ai-servercore/src/test/java/net/bigtai/server/service/BranchIssuanceFloorMembershipTest.java` | `4044f2743cfac32befa8eb06352411e90c9a8e6ffb854642ac4081258a9adbe0` |
+| `bigt-ai-servercore/src/test/java/net/bigtai/server/service/BridgeBootstrapSupportTest.java` | `10a4e2c93481571d6e1b09084927f6fc8befbb363bd499456c144c37a2ceae50` |
+| `bigt-ai-servercore/src/test/java/net/bigtai/server/service/BridgeSidecarSlashAnchorParityTest.java` | `11d5a52cc4057325f0bbacdee777980521306817567c6df9be928c7f7d1f8f90` |
+| `bigt-ai-servercore/src/test/java/net/bigtai/server/service/ForkChoiceFinalityStillSafeTest.java` | `934001b9c23f930ebec671808e0a4500c0c1dca5b3f6f9f081351d04c2859bed` |
+| `bigt-ai-servercore/src/test/java/net/bigtai/server/service/GhostForkChoiceTestSupport.java` | `9466cd15da62f37237cd04f7b45221e78fe5635c23ace86ebbf608b516ed7909` |
+| `bigt-ai-servercore/src/test/java/net/bigtai/server/service/HistoryWindowPruneDbTest.java` | `19a02e70439f398dac4a64346e92f49e4b364ef038aa4e8fa5a492a11013bffd` |
+| `bigt-ai-servercore/src/test/java/net/bigtai/server/service/HistoryWindowPruneUnitTest.java` | `e39a9851c5be1d9fd5646ae20b47d2088a7cf98db16656e7114cd7bd44587ab5` |
+| `bigt-ai-servercore/src/test/java/net/bigtai/server/service/SnapshotCommitmentDbTest.java` | `d312ab23bc26cd56d6516249e40844a8aadc3d5994a3ba08c27ca4b54ac668c8` |
+| `bigt-ai-servercore/src/test/java/net/bigtai/server/service/SnapshotSyncDbTest.java` | `b3485c2f4396a45f54ae677a4cf8e3dabcf8f72aec10719a4c03959337fad838` |
+| `bigt-ai-servercore/src/test/java/net/bigtai/server/service/base/ReorgFinalityChainDerivedTest.java` | `fce0da544ca2761ce90bfb24dfe7f72f72b59c2a8bdfd8c1a503ed05983c2a20` |
+| `bigt-ai-servercore/src/test/java/net/bigtai/store/DatabaseFullBlockStoreFloorEraDbTest.java` | `58385d62e0b7bdc5ace0004d33ab3ed0b5a005ae2bb78071690bb3e54d7e676b` |
+| `bigt-ai-servercore/src/test/java/net/bigtai/store/FoldLedgerEquivalenceTwoStoreDbTest.java` | `888b94831a477a7d2007c842528b509722bb27b06dad23fda246a8be4e33e49b` |
+| `bigt-ai-servercore/src/test/java/net/bigtai/store/VerifiedFloorFixture.java` | `917e46c2fbbf2d454afcffc58ba48f5c01e7dec226c05e73ad58c5403ec32e55` |
+| `layer0-server/src/test/java/net/bigtai/server/test/FinalitySurvivesRestartIT.java` | `a6106a870216a23f2d3495ef8a0c04e2b77a8a3164c1805a8e3f8b02eb23f77a` |
+| `layer0-server/src/test/java/net/bigtai/server/test/ReorgFinalityGuardIT.java` | `cbed0f75698d3e6d87ae130966e4fb4c3c5b92b94116b3133cb183f321c55349` |
+
+### Follow-up bridge fixture SHA-256 hashes (commit `c4ccbc706`)
+
+| File | SHA-256 |
+|---|---|
+| `bigt-ai-bridge/src/test/java/net/bigtai/bridge/AnchorL0StateFailoverTest.java` | `7629142706e23a48c58db54f5e7a7be4582a7adf4ce90cd2ea1e3ba6d3010740` |
+| `bigt-ai-bridge/src/test/java/net/bigtai/bridge/AnchorLightClientRebuildTest.java` | `c2bb0f81ec78d8cb3a5a1dd47e84de630cb926443a4492d6399922c0d5bc6efa` |
+
+### Remaining open item
+
+CR-1 (I3) and CR-4 remain open: a snapshot-imported floor has no live stake
+history below its `W_confirmed` window and no observable imported-floor
+validator exclusion gate exists. Both candidate designs change block
+acceptance/validator eligibility and need explicit user selection before
+implementation. Do not run a snapshot-imported node as a validator.
