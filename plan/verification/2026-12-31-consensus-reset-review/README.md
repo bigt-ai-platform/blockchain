@@ -775,11 +775,13 @@ Hashes were computed with `git show 701bef813:<file> | sha256sum`.
 
 ### Remaining open item
 
-CR-1 (I3) and CR-4 remain open: a snapshot-imported floor has no live stake
-history below its `W_confirmed` window and no observable imported-floor
-validator exclusion gate exists. Both candidate designs change block
-acceptance/validator eligibility and need explicit user selection before
-implementation. Do not run a snapshot-imported node as a validator.
+At the time of the CR-1 to CR-4 pass, CR-1 (I3) and CR-4 remained open: a
+snapshot-imported floor had no live stake history below its `W_confirmed`
+window and no observable imported-floor validator exclusion gate existed. Both
+candidate designs change block acceptance/validator eligibility and needed
+explicit user selection before implementation. The operator selected Option B
+on 2026-12-31; the implemented gate and its verification are recorded in
+"CR-1/CR-4 Option B verification" at the end of this file and plan §16.31.
 
 ### Independent re-verification at `683f0a4f4` (docs-only pass, 2026-12-31)
 
@@ -797,3 +799,80 @@ reproducible from the committed tree. No source file changed in this pass.
 `grep '"V|1'` over main sources finds only the legacy-reject branch in
 `AncestryCheckpointIndex.load`; `V|1` fixtures remain only in tests. The
 CR-1/CR-4 decision brief is plan §16.30.
+
+## CR-1/CR-4 Option B verification (2026-12-31)
+
+Operator decision: Option B, the imported-floor validator exclusion gate with
+an observable refusal (plan §16.30 brief, §16.31 implementation record).
+Implementation commit: `b4ac673ca`
+(`fix(consensus): gate imported-floor validator duty until one withdrawal
+delay`). Baseline for this pass: `ec3a730c8`.
+
+Scope: validator eligibility only. No block acceptance rule, consensus rule,
+genesis rule, activation epoch, fold format, storage schema, production script,
+image, chain reset or deployment was changed. A read-only diagnostic field
+addition was made to the L0 `getValidatorKey` HTTP response.
+
+### Files changed (commit `b4ac673ca`)
+
+| File | SHA-256 |
+|---|---|
+| `bigt-ai-servercore/src/main/java/net/bigtai/server/service/ImportedFloorValidatorGate.java` | `353abd4b40dafea3bd92a15f83ab8ecf9785d040b6389e738b3c7601ff973822` |
+| `bigt-ai-servercore/src/main/java/net/bigtai/server/service/ValidatorDutyService.java` | `ee044b226e037c7ac79c8c1a4d7e5006bd7e0fa58733967fc864fa1cd1e4e258` |
+| `bigt-ai-servercore/src/test/java/net/bigtai/server/service/ImportedFloorValidatorGateTest.java` | `b4e0d06ad0edcc173f2be0a57590b267916c79d4bc1397f87b7c79aba5860ca2` |
+| `layer0-server/src/main/java/net/bigtai/server/DispatcherController.java` | `7199b1ca4d93f6c7d5b7c378836902885420808011cb2795022e3b503dc517c2` |
+
+Hashes computed with `git show b4ac673ca:<file> | sha256sum`.
+
+### Behaviour changed
+
+- `ValidatorDutyService.performDuty`: the gate runs before
+  `SlotService.selectionValidators`, proposer election and every signature. A
+  refusal consumes the slot (one evaluation/counter increment per slot) and
+  returns without proposing or attesting.
+- `ValidatorDutyService.isCurrentBlockBuilder`: the same predicate runs before
+  slot/proposer election, so non-beacon batch building
+  (`BlockBatchService.builderGateWithWarmup`) and beacon proposals are both
+  refused.
+- `ImportedFloorValidatorGate`: ALLOW for no snapshot-floor capability, no
+  persisted floor, or `FLOOR_SOURCE_LOCAL`. A `FLOOR_SOURCE_SNAPSHOT` floor is
+  verified through `AncestryCheckpointIndex.loadCurrentFloorBaseline`
+  (`VerifiedFloorBaseline`) and then compared by chain epoch
+  (`SlotService.currentChainEpoch`) against
+  `floor.checkpointEpoch + StakeService.withdrawalDelayEpochs(slotsPerEpoch)`.
+  Unreadable/unverified floor, unreadable chain epoch, non-positive
+  slotsPerEpoch and an era mismatch all REFUSE. Read-only in every branch.
+- Observable status: `refusalCount()`, `allowanceCount()`, `lastDecision()`,
+  `lastRefusalReason()`, one WARN per refused state change and one INFO when
+  the gate opens; `DispatcherController.getValidatorKey` now returns
+  `validatorDutyAllowed`, `validatorDutyGateReason` and
+  `validatorDutyGateRefusalCount`.
+
+### Commands and results
+
+| Command | Tree | Exit | Result |
+|---|---|---|---|
+| `mvn -q -DskipTests package` | `b4ac673ca` | 0 | package succeeded (all modules) |
+| `mvn -B -pl bigt-ai-servercore -am -Dtest=ImportedFloorValidatorGateTest -Dsurefire.failIfNoSpecifiedTests=false test` | `b4ac673ca` | 0 | `BUILD SUCCESS`: 14 tests, 0 failures, 0 errors, 0 skipped |
+| `DB_HOSTNAME=localhost DB_PORT=55432 DB_USERNAME=root DB_PASSWORD=test1234 mvn -B -pl bigt-ai-servercore -am -Dtest='ImportedFloorValidatorGateTest,DutySlashingFailClosedTest,DutyStateRetryTest,ValidatorDutyGuardRegressionTest,PosConsensusHardeningTest,DutyRestoredDatabaseReplayDbTest,AncestryCheckpointIndexFloorTest' -Dsurefire.failIfNoSpecifiedTests=false test` | `b4ac673ca` | 0 | `BUILD SUCCESS`: 93 tests, 0 failures, 0 errors, 0 skipped (ImportedFloorValidatorGate 14, PosConsensusHardening 49, AncestryCheckpointIndexFloor 15, DutyRestoredDatabaseReplayDb 7, ValidatorDutyGuardRegression 4, DutySlashingFailClosed 2, DutyStateRetry 2) |
+| `helper/check-layer-deps.sh` | `b4ac673ca` | 0 | `layer-dependency guard: OK` |
+| `git diff --check` | `b4ac673ca` + docs | 0 | no whitespace errors |
+| `DB_HOSTNAME=localhost DB_PORT=55432 DB_USERNAME=root DB_PASSWORD=test1234 mvn -B verify` | `b4ac673ca` | 0 | `BUILD SUCCESS` (32:04): core 681 (8 skipped); servercore 1941 unit + 16 IT; bridge 294; layer0-server 292 unit (10 skipped) + 98 IT (1 skipped); l1-order-server 274 unit (8 skipped) + 3 IT; l1-payment-server 8; l1-social-server 66; 0 failures, 0 errors |
+
+The servercore unit total rose from 1927 to 1941 by exactly the 14 new
+`ImportedFloorValidatorGateTest` tests.
+
+### Test-environment notes
+
+- The first clean-DB attempt failed `l1-order-server` Spring ITs at context
+  start with `ConsensusHistoryPreflight` "stored block(s) are rejected by the
+  current parser/size rule": the test databases `layer0`, `ordermatch` and
+  `payment` on the port-55432 PostgreSQL container held blocks left by the
+  earlier verification run. Dropping and recreating those three databases
+  cleared it; no code change was made.
+- One clean run failed `UnconfirmedParentConflictTwoNodeDbTest`
+  (`precondition: found a same-chainlength sibling Q with higher hash`), a
+  hash-order precondition unrelated to the gate; it passed when re-run in
+  isolation (1 test, 0 failures) and in the final full verify.
+- A server reload orphaned one verify process mid-`layer0-server`; the final
+  run above was launched detached and completed with exit 0.
