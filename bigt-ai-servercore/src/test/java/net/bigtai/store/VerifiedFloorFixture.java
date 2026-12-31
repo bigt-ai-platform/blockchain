@@ -70,7 +70,7 @@ public final class VerifiedFloorFixture {
     public VerifiedFloorFixture(NetworkParameters params, long cl, long epoch, long slot,
             long eraId, Sha256Hash checkpoint, int floorSource) {
         this(params, cl, epoch, slot, eraId, checkpoint, floorSource, List.of(), List.of(),
-                List.of());
+                List.of(), Map.of());
     }
 
     public VerifiedFloorFixture(NetworkParameters params, long cl, long epoch, long slot,
@@ -78,6 +78,16 @@ public final class VerifiedFloorFixture {
             List<FloorTerminator.BeaconRow> beacons,
             List<FloorTerminator.ConfirmedRow> confirmed,
             List<FloorTerminator.EventRow> events) {
+        this(params, cl, epoch, slot, eraId, checkpoint, floorSource, beacons, confirmed,
+                events, Map.of());
+    }
+
+    public VerifiedFloorFixture(NetworkParameters params, long cl, long epoch, long slot,
+            long eraId, Sha256Hash checkpoint, int floorSource,
+            List<FloorTerminator.BeaconRow> beacons,
+            List<FloorTerminator.ConfirmedRow> confirmed,
+            List<FloorTerminator.EventRow> events,
+            Map<String, List<StateTree.Leaf>> extraModules) {
         if (params == null) {
             params = new TestParams();
         }
@@ -92,7 +102,7 @@ public final class VerifiedFloorFixture {
         this.eraId = eraId;
         this.checkpoint = checkpoint;
         this.floorSource = floorSource;
-        build(beacons, confirmed, events);
+        build(beacons, confirmed, events, extraModules);
     }
 
     public static VerifiedFloorFixture local(NetworkParameters params, Sha256Hash checkpoint,
@@ -107,9 +117,19 @@ public final class VerifiedFloorFixture {
                 SnapshotFloor.FLOOR_SOURCE_SNAPSHOT);
     }
 
+    /** Locally sourced floor fixture that also authenticates extra module leaves. */
+    public static VerifiedFloorFixture localWithModules(NetworkParameters params,
+            Sha256Hash checkpoint, long cl, long epoch, long slot,
+            Map<String, List<StateTree.Leaf>> extraModules) {
+        return new VerifiedFloorFixture(params, cl, epoch, slot, 0L, checkpoint,
+                SnapshotFloor.FLOOR_SOURCE_LOCAL, List.of(), List.of(), List.of(),
+                extraModules);
+    }
+
     private void build(List<FloorTerminator.BeaconRow> beacons,
             List<FloorTerminator.ConfirmedRow> confirmed,
-            List<FloorTerminator.EventRow> events) {
+            List<FloorTerminator.EventRow> events,
+            Map<String, List<StateTree.Leaf>> extraModules) {
         boolean snapshotSource = floorSource == SnapshotFloor.FLOOR_SOURCE_SNAPSHOT;
         byte[] snapshotId = snapshotSource ? hash(70) : new byte[32];
         byte[] snapshotCommitment = snapshotSource ? hash(71) : new byte[32];
@@ -163,6 +183,15 @@ public final class VerifiedFloorFixture {
                 confirmed, events);
         lookbackLeaves.add(floorTerm.toLeaf());
         moduleLeaves.put("lookback", lookbackLeaves);
+        if (extraModules != null) {
+            for (Map.Entry<String, List<StateTree.Leaf>> e : extraModules.entrySet()) {
+                if (moduleLeaves.containsKey(e.getKey())) {
+                    throw new IllegalArgumentException(
+                            "duplicate verified floor fixture module " + e.getKey());
+                }
+                moduleLeaves.put(e.getKey(), e.getValue() == null ? List.of() : e.getValue());
+            }
+        }
 
         List<SnapshotFloor.ModuleEntry> floorModules = new ArrayList<>();
         List<FloorMembership.MembershipModule> membershipModules = new ArrayList<>();
