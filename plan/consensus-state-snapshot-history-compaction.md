@@ -2808,6 +2808,29 @@ intended; applying the build to an existing chain requires explicit operator
 confirmation (re-seeding or re-importing a verified floor) and was not
 performed in this pass.
 
+### 16.24 Consensus-reset follow-up review findings F1-F2 (2026-12-31)
+
+Findings from the post-U1-U6 review of the consensus-reset tree are
+dispositioned here. Evidence and artifact hashes are in
+`plan/verification/2026-12-31-consensus-reset-review/README.md`; review record
+is `plan/consensus-review-2026-12-31.md`. Implementation commit: `ab8560c5e`
+(`fix(snapshot): thread configured era into floor terminator reads`). This
+pass is validation/refusal-only and chain-agnostic; it changes no consensus
+rule, genesis rule, production script or deployment.
+
+| Finding | Status | Plan location | Resolution / artifact |
+|---|---|---|---|
+| F1: `AncestryCheckpointIndex.loadFloor` hardcoded era `0L`, so an era-N chain threw in finality/fold/lookback/window-pruner reads | resolved (implementation) | R17, R21, R24, §16.23 | `loadFloor` gained explicit `expectedEraId` (and nullable no-era) overloads: explicit mismatch fails closed, no established era ignores a non-default-era terminator and returns `null` so the deterministic walk remains the fallback, era-0 behavior unchanged. Configured era is threaded through `CasperService.finalityOnAncestry`, `AncestryFold.walk`/derive, `LookbackStateBuilder.build`, `HistoryWindowPruner.pruneFinalizedWindow`, `SnapshotComputation`, `SnapshotStateCollector`, `SnapshotCanonicalPosRules` and `SnapshotFeeAccounting`. Tests cover era-7 loader/finality/fold acceptance, mismatch refusal, unknown-era fallback and era-0 regression, plus era-7 pruner coverage/deferral |
+| F2: A refused `SnapshotRuntimeBootstrap.rebuildServingFromFloor` left a previously installed serving source/advertisement and cached rebuild artifacts in place | resolved (implementation) | R24, R26, §16.23 | Every rebuild refusal path and the public hook's absence/error paths now call `clearServingOnRefusal`, dropping `cachedServingSource`/`cachedFloorEncoding` and invoking `runtimeService.onFloorCleared()` with zero store writes. `SnapshotRuntimeBootstrapTest.explicitRebuildRefusalClearsPreviouslyInstalledServingWithoutWrites` installs serving, tampers the floor, and asserts `false`, no advertisement, one clear hook call and zero writes |
+
+Cross-cutting rule addition after F1-F2: every floor-terminator consumer
+passes the locally configured snapshot era through the verified floor
+baseline; an explicit mismatch fails closed, and a caller with no established
+era leaves a non-default-era terminator unused (deterministic walk fallback,
+never a transient throw into finality reads). A serving rebuild refusal
+always clears the installed serving source/advertisement and cached rebuild
+artifacts with no writes.
+
 ## Appendix A. Complete state coverage manifest
 
 Generated from every `CREATE TABLE`/`ALTER TABLE ADD COLUMN` in the store

@@ -180,6 +180,80 @@ Hashes were computed with `git show <commit>:<file> | sha256sum`; the
 history-window fixture tests were recomputed at `63f0e39e8`, the floor fixture
 at `9e7767729`, and the L1 security fixtures at `1acf2d3c6`.
 
+## Follow-up review F1-F2 verification (commit `ab8560c5e`)
+
+Post-U1-U6 review findings F1 (configured snapshot era was hardcoded to `0L` in
+the floor-terminator loader) and F2 (a refused serving rebuild left the
+installed source/advertisement and cache in place) were fixed in commit
+`ab8560c5e` (`fix(snapshot): thread configured era into floor terminator
+reads`). Scope remains validation/refusal-only and chain-agnostic; no
+consensus rule, genesis rule, production script, image, chain reset or
+deployment was changed. Review record and plan disposition:
+`plan/consensus-review-2026-12-31.md`, plan §16.24.
+
+### Findings fixed
+
+- **F1:** `AncestryCheckpointIndex.loadFloor` gained explicit
+  `expectedEraId` and nullable no-era overloads. Explicit mismatch fails
+  closed; with no established era a non-default-era terminator is not used
+  and `null` is returned so the deterministic walk remains the fallback;
+  era-0 legacy behavior is unchanged. The configured era is threaded through
+  `CasperService.finalityOnAncestry`, `AncestryFold.walk`/derive,
+  `LookbackStateBuilder.build`, `HistoryWindowPruner.pruneFinalizedWindow`,
+  `SnapshotComputation`, `SnapshotStateCollector`, `SnapshotCanonicalPosRules`
+  and `SnapshotFeeAccounting`.
+- **F2:** Every refusal path in `SnapshotRuntimeBootstrap.rebuildServingFromFloor`
+  and the public hook's absence/error paths now call
+  `clearServingOnRefusal`, which drops `cachedServingSource`/
+  `cachedFloorEncoding` and asks `runtimeService.onFloorCleared()` to clear
+  the installed source/advertisement, with zero store writes.
+
+### Tests added
+
+- `AncestryCheckpointIndexFloorTest`:
+  `eraNVerifiedFloorTerminatorAcceptedWithConfiguredEra` (era-7 loader,
+  finality shortcut and fold), `eraMismatchRefusedWithoutPoisoningDeterministicWalk`
+  (explicit era mismatch refusal, unknown-era `null` fallback without throwing,
+  era-0 legacy acceptance).
+- `HistoryWindowPruneUnitTest`:
+  `eraNFlooredCoverageRequiresConfiguredEraAndUnknownEraDefers` (era-7
+  coverage accepted with explicit era; unknown-era defers without writes).
+- `SnapshotRuntimeBootstrapTest`:
+  `explicitRebuildRefusalClearsPreviouslyInstalledServingWithoutWrites`
+  (installed source cleared, no advertisement, zero writes).
+
+### Commands and results
+
+| Command | Tree | Exit | Result |
+|---|---|---|---|
+| `mvn -B -pl bigt-ai-servercore -am -Dtest='HistoryWindowPruneUnitTest,AncestryCheckpointIndexFloorTest,SnapshotRuntimeBootstrapTest' -Dsurefire.failIfNoSpecifiedTests=false test` | `ab8560c5e` | 0 | `BUILD SUCCESS`: 37 tests, 0 failures, 0 errors, 0 skipped |
+| `mvn -B -pl bigt-ai-servercore -am -Dtest='AncestryCheckpointIndexFloorTest,FloorTerminatorReadTest,SnapshotRuntimeBootstrapTest,LookbackStateBuilderTest,SnapshotComputationTest,HistoryWindowPruneUnitTest,SnapshotStateCollectorCanonicalTest,VerifiedFloorBaselineTest,SnapshotFloorAssemblerTest,SnapshotFloorVerifierTest,SnapshotImportCoordinatorTest,SnapshotCommitmentServiceTest,SnapshotRootCacheTest,LocalFloorServiceTest,LocalFloorAdvanceHookTest,SnapshotRuntimeCoordinatorTest,SnapshotServingSourceRebuilderTest' -Dsurefire.failIfNoSpecifiedTests=false test` | `ab8560c5e` (pre-extra HistoryWindow test) | 0 | `BUILD SUCCESS`: 224 tests, 0 failures, 0 errors, 0 skipped |
+| `mvn -B verify` | `ab8560c5e` | 0 | `BUILD SUCCESS` (35:46): core 681 (8 skipped); servercore 1882 unit + 16 IT; bridge 294; layer0-server 292 unit (9 skipped) + 98 IT (1 skipped); l1-order-server 274 unit (8 skipped) + 3 IT; l1-payment-server 8; l1-social-server 66; 0 failures, 0 errors |
+| `mvn -q -DskipTests package` | `ab8560c5e` + docs | 0 | package succeeded |
+| `helper/check-layer-deps.sh` | `ab8560c5e` + docs | 0 | `layer-dependency guard: OK` |
+| `git diff --check` | `ab8560c5e` + docs | 0 | no whitespace errors |
+
+Logs: `verify6.log` (full reactor), `targeted.log`, `targeted2.log` and
+`package_final.log` under the local scratch path.
+
+### Artifact SHA-256 hashes (commit `ab8560c5e`)
+
+| File | SHA-256 |
+|---|---|
+| `bigt-ai-servercore/src/main/java/net/bigtai/server/service/AncestryCheckpointIndex.java` | `6829f05b99dd049b71850becf7196c2edcafcdd57b16d69e484464099903407c` |
+| `bigt-ai-servercore/src/main/java/net/bigtai/server/service/AncestryFold.java` | `69c8c2a887be660f02de7014c012d0a09e96bc431fc6552770afb31f0adc5092` |
+| `bigt-ai-servercore/src/main/java/net/bigtai/server/service/CasperService.java` | `a09cb1108ca4c21384ac791b00ac95cfa8c011e88750876d8dff7a46244506d0` |
+| `bigt-ai-servercore/src/main/java/net/bigtai/server/service/HistoryWindowPruner.java` | `21f2430bd842957c163ec5ab76316c61b2358f4f179dbf77a7a7f9a01ec6be9e` |
+| `bigt-ai-servercore/src/main/java/net/bigtai/server/service/LookbackStateBuilder.java` | `65e1a8e893533e16de29fa16f84a2f4a35ecb37c05ead14add80abb10c53e99d` |
+| `bigt-ai-servercore/src/main/java/net/bigtai/server/service/SnapshotRuntimeBootstrap.java` | `ec1e7f20425b623934ee1aaa53eb73b019bae19e4fdc7fe3127a46a63f20b93b` |
+| `bigt-ai-servercore/src/main/java/net/bigtai/store/SnapshotCanonicalPosRules.java` | `562ee940bbd2e45e21f53cb7b5678524afa0a087c928ddcbe47664c29f0f5cba` |
+| `bigt-ai-servercore/src/main/java/net/bigtai/store/SnapshotComputation.java` | `3624d9f89609bfc550330f9ca492509237cff5373d67647226542852c51cbb67` |
+| `bigt-ai-servercore/src/main/java/net/bigtai/store/SnapshotFeeAccounting.java` | `19e67b8dd0771d6e3e233af55db45b9c58d75ca8608e80fa87af9399fd70f1b4` |
+| `bigt-ai-servercore/src/main/java/net/bigtai/store/SnapshotStateCollector.java` | `0b1f2b00d067f308b7ab3002db03bb79146805f35e111735924ffb6f70d3f9fc` |
+| `bigt-ai-servercore/src/test/java/net/bigtai/server/service/AncestryCheckpointIndexFloorTest.java` | `dbe94ae55110aeeb1c7aebea4c96e95fd54f96d72094d2cd3bea9c32ab9d0bc1` |
+| `bigt-ai-servercore/src/test/java/net/bigtai/server/service/HistoryWindowPruneUnitTest.java` | `0e6f46757e8298f9fa313c7150c88d94c64cedfb3e8807507ecc3066ff526564` |
+| `bigt-ai-servercore/src/test/java/net/bigtai/server/service/SnapshotRuntimeBootstrapTest.java` | `e1bab229598e42b201a4bded9023705ef0ed58b67c84ee86a812c9b8688d8532` |
+
 ## Deliberate deferrals / gaps
 
 - Earlier R1-R5, S1-S5 and T1-T6 tracked deferrals remain as recorded in plan

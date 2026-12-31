@@ -33,11 +33,31 @@ completion evidence), never by `FLAG_VERIFIED` alone. Every consumer that
 compares a floor with snapshot state (serving source rebuilder, runtime
 bootstrap/coordinator, commitment retained-slot resolution and terminator
 index) validates through that baseline with the locally configured identity
-and era, and every refusal writes nothing. Snapshot commitment production
-threads the configured era through provider, cache, persisted lookup and
-computation. Local missed-slot floors require a non-pinned, non-self crossing
-witness whose canonical store walk lands on the floor checkpoint. Import
-expectations are adopted only once an import is durably accepted.
+and era, and every refusal writes nothing. The floor-terminator loader takes
+the configured era explicitly (threaded through finality, fold, lookback,
+window-pruner, computation, collector and fee-accounting reads); an explicit
+era mismatch fails closed, while a caller with no established era leaves a
+non-default-era terminator unused so the deterministic walk remains the
+fallback instead of throwing. A serving rebuild refusal clears the installed
+source/advertisement and cached rebuild artifacts. Snapshot commitment
+production threads the configured era through provider, cache, persisted
+lookup and computation. Local missed-slot floors require a non-pinned,
+non-self crossing witness whose canonical store walk lands on the floor
+checkpoint. Import expectations are adopted only once an import is durably
+accepted.
+
+## Follow-up review after d64fe3335 (2026-12-31)
+
+A post-implementation read-only review of the U1-U6 tree identified two
+remaining defects. Both are resolved in commit `ab8560c5e`
+(`fix(snapshot): thread configured era into floor terminator reads`); evidence
+is in `plan/verification/2026-12-31-consensus-reset-review/README.md`, plan
+§16.24.
+
+| # | Severity | Finding | Status | Resolution |
+|---|---|---|---|---|
+| F1 | High | `AncestryCheckpointIndex.loadFloor` hardcoded era `0L` while validating the current floor through `VerifiedFloorBaseline`, so an era-N chain threw on every finality/fold/lookback/window-pruner read instead of using or safely declining the terminator. | resolved | Added `loadFloor` overloads taking an explicit `expectedEraId` (and a nullable "no configured era" form): explicit mismatch fails closed, unknown era leaves non-default-era floors unused and returns `null` so the deterministic walk runs, and era-0 legacy behavior is unchanged. Threaded the configured era through `CasperService.finalityOnAncestry`, `AncestryFold.walk`/derive, `LookbackStateBuilder.build`, `HistoryWindowPruner.pruneFinalizedWindow`, `SnapshotComputation`, `SnapshotStateCollector`, `SnapshotCanonicalPosRules` and `SnapshotFeeAccounting`. Tests in `AncestryCheckpointIndexFloorTest` cover era-7 acceptance (loader, finality, fold), explicit era mismatch refusal, non-default-era unknown-era fallback without throwing, and era-0 unchanged; `HistoryWindowPruneUnitTest` covers era-7 coverage and unknown-era deferral. |
+| F2 | High | `SnapshotRuntimeBootstrap.rebuildServingFromFloor` refusal paths returned `false` without clearing a previously installed serving source/advertisement or cached rebuild artifacts, so a tampered persisted floor after a successful rebuild left serving advertised. | resolved | Every refusal path in `rebuildServingFromFloor` and the public `rebuildServingFromPersistedFloor` error/absence paths now call `clearServingOnRefusal`: cache fields are dropped and `runtimeService.onFloorCleared()` clears the installed source/advertisement; zero store writes. New test `SnapshotRuntimeBootstrapTest.explicitRebuildRefusalClearsPreviouslyInstalledServingWithoutWrites` installs serving, tampers the floor, asserts `false`, no advertisement, one clear hook call and zero writes. |
 
 ## Compatibility note
 
