@@ -1,0 +1,48 @@
+# Consensus reset snapshot review U1-U6, 2026-12-31
+
+Scope: follow-up review of the consensus-reset snapshot/floor/import work on
+branch `consensus-reset` after commit `43539dfd3`
+(`docs(snapshot): record second-pass review verification commit`). The review
+was read-only and identified U1-U6. Implementation and verification evidence:
+`plan/verification/2026-12-31-consensus-reset-review/README.md`.
+Plan disposition: `plan/consensus-state-snapshot-history-compaction.md` §16.23.
+Implementation commit (code and tests): `d64fe3335`
+(`fix(snapshot): close U1-U6 consensus-reset review findings`).
+Follow-up test fixture commits: `63f0e39e8`, `9e7767729`, `1acf2d3c6`.
+
+Result: U1-U6 are resolved in code and tests. No consensus rule, consensus
+gate, genesis rule, production script, image, chain reset or deployment was
+changed, and no L0 deployment behaviour was altered. All fixes are
+validation-only and chain-agnostic.
+
+| # | Severity | Finding | Status | Resolution |
+|---|---|---|---|---|
+| U1 | High | Serving/source validation paths (`SnapshotServingSourceRebuilder`, `SnapshotRuntimeBootstrap`, `SnapshotRuntimeCoordinator`, and `SnapshotCommitmentService.retainedSlotOrNull`) trusted a persisted floor by its `FLAG_VERIFIED` bit or partial fields instead of the centralized `VerifiedFloorBaseline` (chain identity, parameters, genesis, schema/rule, epoch/era, membership images, anchor, terminator, authenticated lookback and completion evidence). | resolved | All four paths now load through `VerifiedFloorBaseline` using locally expected parameters/genesis/era and clear serving without writes on refusal. `SnapshotRuntimeService`/`SnapshotRuntimeCoordinator` accept the configured snapshot era and `SnapshotRuntimeBootstrap` propagates it. `SnapshotCommitmentService.retainedSlotOrNull` has an era-aware overload used by the service. Tests cover coherent acceptance, era-0 vs era-7 floors, tampered chain identity, missing evidence and zero store writes in `SnapshotRuntimeCoordinatorTest`, `SnapshotRuntimeBootstrapTest`, `SnapshotServingSourceRebuilderTest`, `SnapshotCommitmentServiceTest` and `VerifiedFloorBaselineTest`. |
+| U2 | High | Snapshot commitment production assumed era 0: `SnapshotCommitmentService` provider/computation, cache key, default selector retained-slot lookup and `SnapshotRootCache.snapshotCommitment` ignored the configured snapshot era. | resolved | `CommitmentProvider` gained an era-aware overload (legacy providers fail closed for non-default eras), the service threads the configured era from `SnapshotRuntimeSettings`/explicit configuration into cache keys, retained-slot baseline lookups and PostgreSQL computation, and `SnapshotRootCache.snapshotCommitment` includes era in its key, persisted lookup and computation. Tests cover provider era propagation, era-isolated cache entries, fail-closed legacy providers, negative-era validation and root-cache key separation in `SnapshotCommitmentServiceTest` and `SnapshotRootCacheTest`. |
+| U3 | High | Live floor verification did not bind the durable header-chain anchor to the authenticated `lookback:hdrchain` singleton, did not reject non-empty keys on `lookback:finality`/`hdrchain`/`floorterm` singletons, and persisted floors lacked durable evidence to re-verify finality/terminator binding after restart. | resolved | `SnapshotFloorVerifier.LookbackEvidence` gained the `hdrchain` component; live verification requires it, binds anchor chainlength/digest, and checks the authenticated `lookback:hdrchain` leaf. `verifyLookbackEpochLeaves` now rejects non-empty keys for all three singleton domains alongside duplicate/non-canonical `ckpt`/`just` epochs. `SnapshotCompletionRecord` is version 2 (legacy v1 decodes without hdrchain and fails closed at live verification), `SnapfloorState` persists `floorevidence` atomically with completion in `SnapfloorCoreJournal`, and `VerifiedFloorBaseline` requires evidence matching the stored floor/membership/images/anchor/terminator. Tests cover missing/mismatched hdrchain, non-empty singleton keys on the live path, persisted evidence round-trip, legacy v1 decode, missing/corrupt/mismatched evidence and duplicate/non-canonical leaves in `SnapshotFloorVerifierTest`, `SnapfloorStateTest` and `VerifiedFloorBaselineTest`. |
+| U4 | Medium | `SnapshotImportCoordinator.importSnapshot` assigned `slotsPerEpoch` and `expectation` before preconditions and before the durable COMMITTED journal, so a refused import poisoned the coordinator's trust expectation for later recovery. | resolved | The assignment now happens only after all preconditions and the durable PREPARED/COMMITTED journal write. Tests in `SnapshotImportCoordinatorTest` refuse a lower floor and a mismatched expectation, assert no staging/journal/floor mutation and unchanged `chainExpectation()`/`slotsPerEpoch()`, then verify a fresh coordinator refuses `COMMITTED` recovery without an explicit expectation while an accepted import adopts its expectation. |
+| U5 | Medium | Local (`floorSource=0`) missed-slot floors claiming `derivedEpoch + 1` relied on the verifier proof without re-checking the witness against the store before writes; a pinned/self/forged/non-crossing/wrong-ancestry witness could not be distinguished locally. | resolved | `LocalFloorService.verifyLocalBoundaryProof` rejects missing or pinned-anchor proofs and self-witnesses, resolves the witness's actual reward-chain chainlength, rebuilds the canonical witness and requires `CasperService.witnessedEpochBoundaryHash` to land on the floor checkpoint before any marker/journal/floor write. Tests cover canonical acceptance and missing/pinned/self/forged/non-crossing/wrong-ancestry refusal with zero writes in `LocalFloorServiceTest`. |
+| U6 | Medium | `AncestryCheckpointIndex.loadFloor` could use a `floor_<C>` terminator that belonged to an orphan/stale checkpoint or a floor no longer current, and resolved slots without local parameters. | resolved | `loadFloor` now resolves only the terminator belonging to the current verified floor baseline, validates canonical terminator rules including the authenticated lookback binding, returns `null` for stale/orphan terminators, fails closed on mismatches/corrupt records and resolves slots from local `NetworkParameters`. Tests cover orphan/stale shortcut refusal, missing current floor, tampered finality/digest/rows and canonical terminator loading in `AncestryCheckpointIndexFloorTest` and `FloorTerminatorReadTest`. |
+
+## Cross-cutting rule after U1-U6
+
+A locally persisted floor is trusted only through the centralized fail-closed
+`VerifiedFloorBaseline` (chain/genesis/parameters/schema/rule/era, bundle,
+durable anchor/terminator, authenticated lookback evidence and persisted
+completion evidence), never by `FLAG_VERIFIED` alone. Every consumer that
+compares a floor with snapshot state (serving source rebuilder, runtime
+bootstrap/coordinator, commitment retained-slot resolution and terminator
+index) validates through that baseline with the locally configured identity
+and era, and every refusal writes nothing. Snapshot commitment production
+threads the configured era through provider, cache, persisted lookup and
+computation. Local missed-slot floors require a non-pinned, non-self crossing
+witness whose canonical store walk lands on the floor checkpoint. Import
+expectations are adopted only once an import is durably accepted.
+
+## Compatibility note
+
+Existing nodes with a persisted floor written before this pass lack the
+`snapfloor/floorevidence` record and now fail closed at baseline load. That is
+the intended fail-closed behaviour for U3; applying this build to an existing
+chain's node-local `snapfloor` state requires explicit operator confirmation
+(re-seeding or re-importing a verified floor) and was not performed here.
