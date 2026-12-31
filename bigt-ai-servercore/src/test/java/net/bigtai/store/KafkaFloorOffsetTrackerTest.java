@@ -7,6 +7,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 import java.util.HashMap;
 import java.util.List;
@@ -23,6 +24,7 @@ import net.bigtai.state.SnapshotRecords.FloorTerminator;
 import net.bigtai.state.SnapshotRecords.HeaderChainAnchor;
 import net.bigtai.state.SnapshotRecords.SnapshotFloor;
 import net.bigtai.state.SnapshotRecords.SnapshotFloor.ModuleEntry;
+import net.bigtai.params.TestParams;
 
 /** Resolver/recorder binding tests for the R9 Kafka floor offset tracker. */
 class KafkaFloorOffsetTrackerTest {
@@ -65,6 +67,9 @@ class KafkaFloorOffsetTrackerTest {
         doAnswer(inv -> Set.of()).when(store).getPosStateKeysByServicePrefix(anyString(), anyString());
         doAnswer(inv -> pos.remove(inv.getArgument(0) + "\0" + inv.getArgument(1)))
                 .when(store).deletePosState(anyString(), anyString());
+        TestParams params = new TestParams();
+        params.setSlotsPerEpoch(SLOTS);
+        when(store.getParams()).thenReturn(params);
     }
 
     private static byte[] hash(int seed) {

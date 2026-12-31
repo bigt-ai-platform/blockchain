@@ -28,6 +28,7 @@ import net.bigtai.state.SnapshotRecords.FloorTerminator;
 import net.bigtai.state.SnapshotRecords.HeaderChainAnchor;
 import net.bigtai.state.SnapshotRecords.SnapshotFloor;
 import net.bigtai.state.SnapshotRecords.SnapshotFloor.ModuleEntry;
+import net.bigtai.params.TestParams;
 
 /** Node-local Kafka floor offset bootstrap marker tests (R9, §5.3). */
 class KafkaFloorOffsetMarkerTest {
@@ -63,6 +64,9 @@ class KafkaFloorOffsetMarkerTest {
         doAnswer(inv -> Set.of()).when(store).getPosStateKeysByServicePrefix(anyString(), anyString());
         doAnswer(inv -> pos.remove(inv.getArgument(0) + "\0" + inv.getArgument(1)))
                 .when(store).deletePosState(anyString(), anyString());
+        TestParams params = new TestParams();
+        params.setSlotsPerEpoch(SLOTS);
+        when(store.getParams()).thenReturn(params);
     }
 
     private static byte[] hash(int seed) {

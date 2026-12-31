@@ -82,6 +82,9 @@ public abstract class DatabaseFullBlockStoreBase implements BlockStoreInterface 
 	/** The layer domain this store is provisioned for. Defaults to all domains. */
 	private BlockStoreInterface.StoreDomain storeDomain = BlockStoreInterface.StoreDomain.ALL;
 
+	/** Node-local configured snapshot era for verified-floor reads; null = none. */
+	private Long snapshotExpectedEraId;
+
 	/** The layer domain this store is provisioned for. */
 	@Override
 	public BlockStoreInterface.StoreDomain getStoreDomain() {
@@ -91,6 +94,20 @@ public abstract class DatabaseFullBlockStoreBase implements BlockStoreInterface 
 	/** Set the layer domain; controls which tables are created and which reads run. */
 	public void setStoreDomain(BlockStoreInterface.StoreDomain storeDomain) {
 		this.storeDomain = storeDomain == null ? BlockStoreInterface.StoreDomain.ALL : storeDomain;
+	}
+
+	/** The locally configured snapshot era for this store connection, or null. */
+	@Override
+	public Long snapshotExpectedEraId() {
+		return snapshotExpectedEraId;
+	}
+
+	/** Set the locally configured snapshot era (null = no era established). */
+	public void setSnapshotExpectedEraId(Long snapshotExpectedEraId) {
+		if (snapshotExpectedEraId != null && snapshotExpectedEraId < 0L) {
+			throw new IllegalArgumentException("snapshotExpectedEraId must be >= 0");
+		}
+		this.snapshotExpectedEraId = snapshotExpectedEraId;
 	}
 
 	// Drop table SQL.

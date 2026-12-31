@@ -61,8 +61,11 @@ class FloorTerminatorReadTest {
         BlockStoreInterface store = f.store();
 
         // A read at/above the floor window uses the terminator and never reads
-        // a pre-floor body.
-        AncestryFold fold = AncestryFold.walk(c, -1L, store, params);
+        // a pre-floor body. A locally produced floor with no lower history must
+        // defer for live consensus; snapshot-root reads keep the window.
+        assertThrows(TransientCheckException.class,
+                () -> AncestryFold.walk(c, -1L, store, params));
+        AncestryFold fold = AncestryFold.walkFromVerifiedFloor(c, -1L, store, params, 0L);
         assertTrue(fold.isComplete());
         assertEquals(cl, fold.positionOf(hash(9)));
         assertEquals(1, fold.beacons().size());
@@ -82,9 +85,9 @@ class FloorTerminatorReadTest {
         BlockStoreInterface store = f.store();
         long below = cl - SnapshotConstants.wConfirmed(slots) - 1;
         assertThrows(AncestryFold.PrunedAncestryException.class,
-                () -> AncestryFold.walk(c, below, store, params));
-        AncestryFold inWindow = AncestryFold.walk(c, cl - SnapshotConstants.wConfirmed(slots),
-                store, params);
+                () -> AncestryFold.walkFromVerifiedFloor(c, below, store, params, 0L));
+        AncestryFold inWindow = AncestryFold.walkFromVerifiedFloor(c,
+                cl - SnapshotConstants.wConfirmed(slots), store, params, 0L);
         assertTrue(inWindow.isComplete());
     }
 

@@ -425,6 +425,20 @@ class LocalFloorServiceTest {
     }
 
     @Test
+    void snapshotImportCompletionDoesNotSeedAStakeHistoryFold() throws Exception {
+        FakeStore core = new FakeStore("core");
+        Sha256Hash snapCp = checkpoint(43);
+        SnapshotFloorAssembler.Bundle snapshot = snapshotBundle(43, 5000L);
+        new SnapfloorCoreJournal(core.proxy()).writeCompletion(snapshot.completion());
+
+        assertNotNull(core.pos(SnapfloorCoreJournal.ANCCKPT_SERVICE,
+                FloorTerminator.floorKey(snapCp.getBytes())),
+                "the verified floor terminator is still written atomically");
+        assertNull(core.pos(SnapfloorCoreJournal.ANCCKPT_SERVICE, "fold_" + snapCp.toString()),
+                "C1/I3 is unapproved: import must not seed a live stake-history fold");
+    }
+
+    @Test
     void inFlightOrMismatchedJournalRefusesAndMatchingActiveJournalIsCleared()
             throws Exception {
         FakeStore core = new FakeStore("core");
@@ -986,6 +1000,8 @@ class LocalFloorServiceTest {
                 }
                 case "getRewardPrevBlockHash":
                     return null;
+                case "getParams":
+                    return testParams();
                 case "pruneHeaderRowsBelow": {
                     long below = (Long) args[0];
                     int limit = (Integer) args[1];

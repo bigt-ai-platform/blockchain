@@ -276,7 +276,7 @@ public final class SnapshotFeeAccounting {
             SnapshotStateCollector.CheckpointContext cp, long expectedEraId) {
         AncestryFold fold;
         try {
-            fold = AncestryFold.walk(checkpoint, cp.chainlength(), store, params, expectedEraId);
+            fold = AncestryFold.walkFromVerifiedFloor(checkpoint, cp.chainlength(), store, params, expectedEraId);
         } catch (TransientCheckException e) {
             return new PositionsAndFold(List.of(), "ancestry-unavailable:" + e.getMessage());
         } catch (BlockStoreException e) {

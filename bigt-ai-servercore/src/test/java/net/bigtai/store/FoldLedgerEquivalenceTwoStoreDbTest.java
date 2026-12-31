@@ -152,6 +152,55 @@ public class FoldLedgerEquivalenceTwoStoreDbTest {
         assertEquals(3L, found.getActivatedEpoch(), "the applied activation fact is used");
     }
 
+    /**
+     * C3 (latest review): a shortened/windowed {@code ancckpt/fold_*} row must
+     * not answer the live active-set ancestry read. With the shortened fold
+     * trusted, the reader stopped at the anchor with an empty confirmed set and
+     * dropped the branch stake; with the shared live-checkpoint predicate it
+     * walks the reward ancestry and keeps the confirmed stake.
+     */
+    @Test
+    public void shortenedFoldDoesNotChangeActiveSetMembership() throws Exception {
+        Block genesis = UtilGeneseBlock.createGenesis(params);
+        putBoth(genesis, 0);
+        Block parent = beacon(genesis, genesis.getHash(), 64L, Set.of());
+        putBoth(parent, 64);
+        PQKey key = PQKey.createNew();
+        Block stake = stakeBlock(parent, key, 65L);
+        putBoth(stake, 65);
+        Block confirming = beacon(parent, parent.getHash(), 100L, Set.of(stake.getHash()));
+        putBoth(confirming, 100);
+        // A side beacon not on the confirming beacon's reward ancestry makes a
+        // branch-keyed confirmation row for stake resolve to "not on ancestry"
+        // in the O(1) ledger probe, so the read falls through to the walk.
+        Block side = beacon(parent, Sha256Hash.of("side-parent".getBytes()), 90L, Set.of());
+        putBoth(side, 90);
+        storeX.savePosState(StakeService.STAKE_CONFIRMATION_SERVICE,
+                stake.getHash().toString() + ":" + side.getHash().toString(),
+                "65".getBytes(StandardCharsets.UTF_8));
+
+        stakeService.applyStakeBlock(stake, storeX);
+        long activeEpoch = StakeService.stakeRecordFromBlock(stake, storeX, params)
+                .getActivatedEpoch();
+        storeX.savePosState(StakeService.STAKE_ACTIVATION_SERVICE, stake.getHash().toString(),
+                Long.toString(activeEpoch).getBytes(StandardCharsets.UTF_8));
+
+        // Pre-seed the shortened fold that the old reader trusted.
+        String shortened = "V|1\nH|" + confirming.getHash() + "|100|-1|-1|0\nW|1|1\n";
+        storeX.savePosState("ancckpt", "fold_" + confirming.getHash(),
+                shortened.getBytes(StandardCharsets.UTF_8));
+
+        List<StakeRecord> active = storeX.getActiveStakeDepositsOnAncestry(activeEpoch,
+                confirming.getHash());
+        StakeRecord found = active.stream()
+                .filter(r -> r.getPubkey() != null
+                        && Utils.HEX.encode(r.getPubkey()).equals(Utils.HEX.encode(key.getPubKey())))
+                .findFirst().orElse(null);
+        assertTrue(found != null,
+                "a shortened checkpoint must not drop a stake confirmed on the anchor ancestry");
+        assertEquals(stake.getHash(), found.getBlockHash());
+    }
+
     private record Fixture(Block confirming, long activeEpoch) {
     }
 

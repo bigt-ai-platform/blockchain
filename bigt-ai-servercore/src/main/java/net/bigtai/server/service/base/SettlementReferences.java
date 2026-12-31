@@ -715,6 +715,13 @@ public final class SettlementReferences {
         }
         Block candidate = store.get(blockHash);
         if (candidate == null) {
+            // Rows below the retained window are deleted on pruned nodes and
+            // never existed on imported ones. The anchor's checkpointed fold
+            // still names the beacons and blocks confirmed there.
+            if (net.bigtai.server.service.AncestryFold.recordsConfirmation(blockHash, anchorHash,
+                    store)) {
+                return true;
+            }
             throw new VerificationException.MissingDependencyException(
                     "ancestry candidate block unavailable " + blockHash);
         }

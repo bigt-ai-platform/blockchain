@@ -4322,7 +4322,7 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase
 				net.bigtai.server.service.AncestryCheckpointIndex.Fold checkpoint =
 						net.bigtai.server.service.AncestryCheckpointIndex.load(contextStore,
 								cursorHash);
-				if (checkpoint != null) {
+				if (checkpoint != null && checkpoint.usableForLiveConsensus()) {
 					onBranch.addAll(checkpoint.confirmed().keySet());
 					for (net.bigtai.server.service.AncestryFold.Beacon b : checkpoint.beacons()) {
 						if (b != null && b.hash() != null) {

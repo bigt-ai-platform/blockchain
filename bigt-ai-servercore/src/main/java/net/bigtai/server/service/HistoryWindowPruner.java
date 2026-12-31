@@ -309,7 +309,8 @@ public final class HistoryWindowPruner {
             if (latestCheckpoint != null) {
                 AncestryCheckpointIndex.Fold fold =
                         AncestryCheckpointIndex.load(store, latestCheckpoint);
-                if (fold != null && fold.chainlength() >= minCovered) {
+                if (fold != null && fold.usableForLiveConsensus()
+                        && fold.chainlength() >= minCovered) {
                     return new Coverage(true, null);
                 }
             }
@@ -328,7 +329,8 @@ public final class HistoryWindowPruner {
                 }
                 AncestryCheckpointIndex.Fold fold =
                         AncestryCheckpointIndex.load(store, cursor);
-                if (fold != null && fold.chainlength() >= minCovered) {
+                if (fold != null && fold.usableForLiveConsensus()
+                        && fold.chainlength() >= minCovered) {
                     return new Coverage(true, null);
                 }
                 AncestryCheckpointIndex.FloorTerminator floor =

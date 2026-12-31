@@ -100,6 +100,18 @@ public interface BlockStoreInterface {
 	 */
 	NetworkParameters getParams();
 
+	/**
+	 * Locally configured snapshot era for this store connection, or {@code null}
+	 * when no era has been established (for example a bare test fixture store).
+	 * This is node-local configuration, never consensus state: snapshot floor
+	 * readers use it only when the caller did not pass an explicit era, and an
+	 * explicit era always takes precedence so a mismatch fails closed. Stores
+	 * wired through the snapshot runtime carry {@code snapshot.eraId}.
+	 */
+	default Long snapshotExpectedEraId() {
+		return null;
+	}
+
 	boolean existBlock(Sha256Hash hash) throws BlockStoreException;
 
 	List<UTXO> getOpenTransactionOutputs(String address) throws UTXOProviderException;

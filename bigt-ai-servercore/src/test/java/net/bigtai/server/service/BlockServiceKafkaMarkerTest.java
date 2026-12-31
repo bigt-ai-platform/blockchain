@@ -17,6 +17,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import net.bigtai.core.Block;
+import net.bigtai.core.BlockType;
 import net.bigtai.state.SnapshotConstants;
 import net.bigtai.state.SnapshotRecords.SnapshotFloor;
 import net.bigtai.state.SnapshotRecords.SnapshotFloor.ModuleEntry;
@@ -69,6 +70,12 @@ class BlockServiceKafkaMarkerTest {
         return b;
     }
 
+    private static Block beacon(long chainlength) {
+        Block b = block(chainlength);
+        when(b.getBlockType()).thenReturn(BlockType.BLOCKTYPE_BEACON);
+        return b;
+    }
+
     private SnapshotFloor storeFloor() throws Exception {
         SnapshotFloor floor = new SnapshotFloor(SnapshotConstants.SCHEMA_VERSION_BASELINE, 2L,
                 hash(1), 7L, "bigt-test", hash(2), hash(3), CL, 40_000L, CL / 8L, hash(4),
@@ -89,13 +96,26 @@ class BlockServiceKafkaMarkerTest {
         SnapshotFloor floor = storeFloor();
         KafkaFloorOffsetMarker.recordFloor(store, floor, 0, 100L);
 
-        // Offset <= recorded skips even a high chainlength block.
-        assertTrue(BlockService.isPreFloorKafkaRecord(store, block(CL + 50), 0, 100L));
-        assertTrue(BlockService.isPreFloorKafkaRecord(store, block(CL + 50), 0, 99L));
+        // Strictly below-floor records on a bound partition are suppressed,
+        // including a late replay above the recorded offset.
+        assertTrue(BlockService.isPreFloorKafkaRecord(store, beacon(CL - 1), 0, 99L));
+        assertTrue(BlockService.isPreFloorKafkaRecord(store, beacon(CL - 1), 0, 101L));
+        // A non-beacon container built on the floor has lastMiningRewardBlock
+        // == the parent's floor chainlength and must still be stored: never
+        // ack-and-drop a not-yet-stored block at the floor height.
+        assertFalse(BlockService.isPreFloorKafkaRecord(store, block(CL), 0, 100L));
+        assertFalse(BlockService.isPreFloorKafkaRecord(store, block(CL), 0, 99L));
+        // A beacon at floor+1 is post-floor.
+        assertFalse(BlockService.isPreFloorKafkaRecord(store, beacon(CL + 1), 0, 100L));
+        // A block beyond the floor, or of unknown position, is never dropped by
+        // its offset alone: a republished old block can raise the binding above it.
+        assertFalse(BlockService.isPreFloorKafkaRecord(store, beacon(CL + 50), 0, 99L));
+        assertFalse(BlockService.isPreFloorKafkaRecord(store, block(-1L), 0, 99L));
+        // An unbound partition has no marker binding and must not be dropped
+        // from the floor chainlength alone.
+        assertFalse(BlockService.isPreFloorKafkaRecord(store, beacon(CL - 1), 1, 99L));
         // Offset > recorded is processed (post-floor).
-        assertFalse(BlockService.isPreFloorKafkaRecord(store, block(CL + 1), 0, 101L));
-        // A record whose chainlength is still below the marker floor stays suppressed.
-        assertTrue(BlockService.isPreFloorKafkaRecord(store, block(CL - 1), 0, 101L));
+        assertFalse(BlockService.isPreFloorKafkaRecord(store, beacon(CL + 1), 0, 101L));
         // Unknown chainlength follows the normal path when the offset is post-floor.
         assertFalse(BlockService.isPreFloorKafkaRecord(store, block(-1L), 0, 101L));
     }
@@ -117,9 +137,12 @@ class BlockServiceKafkaMarkerTest {
         SnapshotFloor floor = storeFloor();
         KafkaFloorOffsetMarker.recordFloor(store, floor, 0, 100L);
         setPruneFloor(10L);
-        // Other partition: the offset gate is ignored (partition does not match),
-        // and the floor chainlength check still suppresses pre-floor blocks.
-        assertTrue(BlockService.isPreFloorKafkaRecord(store, block(CL - 1L), 1, 50L));
+        // Other partition: the marker has no binding there, so neither the
+        // offset gate nor the marker floor chainlength may suppress a record.
+        assertFalse(BlockService.isPreFloorKafkaRecord(store, block(CL - 1L), 1, 50L));
         assertFalse(BlockService.isPreFloorKafkaRecord(store, block(CL + 1L), 1, 50L));
+        // Only the independent persisted prune floor still applies.
+        assertTrue(BlockService.isPreFloorKafkaRecord(store, block(9L), 1, 50L));
+        assertFalse(BlockService.isPreFloorKafkaRecord(store, block(10L), 1, 50L));
     }
 }

@@ -4037,7 +4037,7 @@ public final class SnapshotStateCollector {
             boolean bodiesIncomplete = false;
             long walkedMin = 0;
             try {
-                AncestryFold fold = AncestryFold.walk(cp.checkpoint(), cp.chainlength(), store,
+                AncestryFold fold = AncestryFold.walkFromVerifiedFloor(cp.checkpoint(), cp.chainlength(), store,
                         params, expectedEraId);
                 for (AncestryFold.Beacon b : fold.beacons()) {
                     if (b.chainlength() <= cp.chainlength()) {

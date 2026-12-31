@@ -47,6 +47,15 @@ public class StoreService {
     @Autowired
     protected NetworkParameters networkParameters;
 
+    /**
+     * Optional configured snapshot runtime settings. Its era is copied onto
+     * every created store connection so live fold/branch-fold readers on an
+     * era-N node accept that node's verified floor; absent settings leave the
+     * store era unset (era-0/legacy deterministic fallback).
+     */
+    @Autowired(required = false)
+    private SnapshotRuntimeSettings snapshotRuntimeSettings;
+
     /** Optional module-provided store implementation (order/contract/core). */
     @Autowired(required = false)
     private StoreFactory storeFactory;
@@ -77,6 +86,10 @@ public class StoreService {
                     : new PostgreSQLFullBlockStore(networkParameters, c);
             if (domain != StoreDomain.ALL && store instanceof DatabaseFullBlockStoreBase base) {
                 base.setStoreDomain(domain);
+            }
+            if (store instanceof DatabaseFullBlockStoreBase base) {
+                base.setSnapshotExpectedEraId(snapshotRuntimeSettings != null
+                        ? snapshotRuntimeSettings.getEraId() : null);
             }
             return store;
         } catch (SQLException e) {

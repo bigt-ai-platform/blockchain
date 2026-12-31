@@ -250,7 +250,7 @@ class AncestryCheckpointIndexFloorTest {
                 SLOTS, EPOCH, 7L);
         assertTrue(fin.complete, "configured-era finality read must use the shortcut");
         assertEquals(EPOCH - 1L, fin.highestFinalizedEpoch);
-        AncestryFold fold = AncestryFold.walk(c, -1L, f.store(), params(), 7L);
+        AncestryFold fold = AncestryFold.walkFromVerifiedFloor(c, -1L, f.store(), params(), 7L);
         assertTrue(fold.isComplete(), "configured-era fold must use the floor terminator");
         assertEquals(1, fold.beacons().size());
     }
@@ -285,6 +285,25 @@ class AncestryCheckpointIndexFloorTest {
                 .chainlength());
         assertEquals(CL, AncestryCheckpointIndex.loadFloor(zero.store(), e0, SLOTS)
                 .chainlength());
+    }
+
+    @Test
+    void storeConfiguredEraIsUsedByNoEraLiveFinalityAndMismatchFailsClosed() throws Exception {
+        Sha256Hash c = hash(63);
+        VerifiedFloorFixture f = fixture(c, EPOCH,
+                List.of(new FloorTerminator.BeaconRow(c.getBytes(), CL, EPOCH, true)),
+                List.of(), 7L);
+        // The store carries the node's configured era: no-era readers resolve it.
+        f.snapshotExpectedEraId = 7L;
+        CasperService.AncestryFinality fin = CasperService.finalityOnAncestry(c, CL, f.store(),
+                SLOTS, EPOCH);
+        assertTrue(fin.complete, "configured store era must accept the era-N floor");
+        assertEquals(EPOCH - 1L, fin.highestFinalizedEpoch);
+
+        // A configured era that disagrees with the floor fails closed.
+        f.snapshotExpectedEraId = 0L;
+        assertThrows(TransientCheckException.class,
+                () -> CasperService.finalityOnAncestry(c, CL, f.store(), SLOTS, EPOCH));
     }
 
     // ------------------------------------------------------------------

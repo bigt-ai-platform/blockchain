@@ -468,19 +468,25 @@ public class BlockService {
 		long floor = net.bigtai.kafka.KafkaFloorReplayGuard.persistedFloor(store);
 		net.bigtai.store.KafkaFloorOffsetMarker.Decision decision =
 				net.bigtai.store.KafkaFloorOffsetMarker.decide(store, partition, offset);
-		if (decision.direction()
-				== net.bigtai.store.KafkaFloorOffsetMarker.Direction.SKIP_PRE_FLOOR) {
-			return true;
+		// Kafka offsets are arrival order, not chain order: a late or republished
+		// old block can bind the floor to an offset ABOVE records of newer
+		// blocks. Offset alone therefore never drops a record: suppression
+		// requires the marker's partition binding (never an unbound partition)
+		// and a strictly-below-floor block position. For a non-beacon container
+		// lastMiningRewardBlock is its reward parent's chainlength, so equality
+		// means it was built on the floor and must still be stored; a beacon at
+		// the floor is the floor checkpoint itself. Unknown positions fall through.
+		net.bigtai.store.KafkaFloorOffsetMarker.Marker marker = decision.marker();
+		if (decision.direction() != net.bigtai.store.KafkaFloorOffsetMarker.Direction.FALLBACK_REPLAY_GUARD
+				&& marker != null && marker.floorChainlength() > 0L
+				&& partition >= 0 && marker.offsetFor(partition) != null) {
+			long position = block.getLastMiningRewardBlock();
+			if (position >= 0L && position < marker.floorChainlength()) {
+				return true;
+			}
 		}
 		if (net.bigtai.kafka.KafkaFloorReplayGuard.shouldSkip(block, floor)) {
 			return true;
-		}
-		net.bigtai.store.KafkaFloorOffsetMarker.Marker marker = decision.marker();
-		if (marker != null && marker.floorChainlength() > 0L) {
-			long chainlength = block.getLastMiningRewardBlock();
-			if (chainlength >= 0L && chainlength < marker.floorChainlength()) {
-				return true;
-			}
 		}
 		return false;
 	}

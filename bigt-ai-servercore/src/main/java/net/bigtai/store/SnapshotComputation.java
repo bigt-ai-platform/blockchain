@@ -213,7 +213,7 @@ public final class SnapshotComputation {
             throw new SnapshotDeferredException("finality is not a complete chain fact at "
                     + checkpoint);
         }
-        AncestryFold fold = AncestryFold.walk(checkpoint, -1L, store, params, eraId);
+        AncestryFold fold = AncestryFold.walkFromVerifiedFloor(checkpoint, -1L, store, params, eraId);
         if (!fold.isComplete()) {
             throw new SnapshotDeferredException("ancestry fold is incomplete at " + checkpoint);
         }

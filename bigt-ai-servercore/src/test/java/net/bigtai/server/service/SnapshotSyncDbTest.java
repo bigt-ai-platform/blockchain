@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.math.BigInteger;
@@ -52,6 +53,7 @@ import net.bigtai.crypto.pq.PQConstants;
 import net.bigtai.crypto.pq.PQSignatureProvider;
 import net.bigtai.params.NetworkParameters;
 import net.bigtai.params.TestParams;
+import net.bigtai.server.data.TransientCheckException;
 import net.bigtai.state.CoverageEntries;
 import net.bigtai.state.CoverageEntry;
 import net.bigtai.state.CoverageManifest;
@@ -514,11 +516,17 @@ class SnapshotSyncDbTest {
         assertNotNull(persistedTerminator, "persisted floor terminator must load");
         assertEquals(outcome.terminator().beacons.size(),
                 persistedTerminator.beacons().size());
-        AncestryFold importedFold =
-                AncestryFold.walk(checkpoint.getHash(), -1L, targetStore, params);
-        assertTrue(importedFold.isComplete(),
-                "post-import ancestry fold must terminate at the persisted terminator");
-        assertTrue(importedFold.beacons().stream().anyMatch(b ->
+        // C1/I3 is unapproved: a snapshot-imported floor has no live stake
+        // history, so a live consensus fold must defer rather than decide with
+        // the W_confirmed window.
+        assertThrows(TransientCheckException.class,
+                () -> AncestryFold.walk(checkpoint.getHash(), -1L, targetStore, params),
+                "imported live fold must defer while C1/I3 awaits approval");
+        AncestryFold importedWindow = AncestryFold.walkFromVerifiedFloor(checkpoint.getHash(),
+                outcome.floor().checkpointChainlength, targetStore, params, 0L);
+        assertTrue(importedWindow.isComplete(),
+                "snapshot-root fold must terminate at the persisted terminator window");
+        assertTrue(importedWindow.beacons().stream().anyMatch(b ->
                         b.hash().equals(checkpoint.getHash())
                                 && b.chainlength() == outcome.floor().checkpointChainlength),
                 "post-import fold beacons must include the checkpoint position");
@@ -670,19 +678,17 @@ class SnapshotSyncDbTest {
         Sha256Hash later = beads.get((long) CHAIN_BEACONS).getHash();
         AncestryFold fullNodeFold =
                 AncestryFold.walk(later, CHAIN_BEACONS, sourceStore, params);
-        AncestryFold importedNodeFold =
-                AncestryFold.walk(later, CHAIN_BEACONS, targetStore, params);
         assertTrue(fullNodeFold.isComplete(), "full-node fold at later checkpoint incomplete");
-        assertTrue(importedNodeFold.isComplete(),
-                "post-import fold at later checkpoint must terminate at the floor");
-        assertEquals(fullNodeFold.beacons(), importedNodeFold.beacons(),
-                "post-import later fold beacons must equal the full-node fold");
-        assertEquals(fullNodeFold.confirmedBlocks(), importedNodeFold.confirmedBlocks(),
-                "post-import later fold confirmed rows must equal the full-node fold");
-        assertEquals(fullNodeFold.confirmingBeacons(), importedNodeFold.confirmingBeacons(),
-                "post-import later fold confirming beacons must equal the full-node fold");
-        assertEquals(fullNodeFold.factEventsOrEmpty(), importedNodeFold.factEventsOrEmpty(),
-                "post-import later fold events must equal the full-node fold");
+        assertThrows(TransientCheckException.class,
+                () -> AncestryFold.walk(later, CHAIN_BEACONS, targetStore, params),
+                "post-import live fold must defer while C1/I3 is unapproved");
+        AncestryFold importedLaterWindow = AncestryFold.walkFromVerifiedFloor(later,
+                CHAIN_BEACONS, targetStore, params, 0L);
+        assertTrue(importedLaterWindow.isComplete(),
+                "post-import snapshot-root fold at later checkpoint must end at the floor window");
+        assertTrue(importedLaterWindow.beacons().stream()
+                .anyMatch(b -> b.chainlength() == floorCl),
+                "post-import windowed fold must include the floor checkpoint");
     }
 
     private void persistLaterBlocksOnTarget(long fromCl, long toCl) throws Exception {

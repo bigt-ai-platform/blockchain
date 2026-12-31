@@ -5453,7 +5453,7 @@ public class StakeService {
     }
 
     /** Per-confirming-block terminal outcome: applied effect or deterministic no-op. */
-    private static final String SLASH_OUTCOME_SERVICE = "slashout";
+    static final String SLASH_OUTCOME_SERVICE = "slashout";
 
     private static String slashOutcomeKey(Sha256Hash confirmingAnchor, Block block) {
         return slashOutcomeKey(confirmingAnchor, block == null ? null : block.getHash());

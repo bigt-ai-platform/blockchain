@@ -196,6 +196,33 @@ class HistoryWindowPruneUnitTest {
     }
 
     @Test
+    void shortenedFoldDoesNotAuthorizeBrfactCleanup() throws Exception {
+        FakeStore fake = new FakeStore(params);
+        new SnapfloorState(fake.proxy()).saveHeaderChainAnchor(new HeaderChainAnchor(
+                checkpointCl, checkpoint.getBytes(),
+                SnapshotConstants.expectedHeaderAnchorChainlength(checkpointCl, slots), rawHash(45)));
+        Sha256Hash old = hash(46);
+        fake.addBlock(old, cutoff - 1);
+        fake.addReward(hash(47), cutoff - 1);
+        fake.save("brfact", "b_" + old, new byte[] { 1 });
+        // A shortened/windowed checkpoint (even with the legacy seeded flag)
+        // is not a live-consensus checkpoint and must not prove coverage.
+        String shortened = "V|1\nH|" + checkpoint + "|" + checkpointCl
+                + "|0|0|1\nW|" + cutoff + "|1\n";
+        fake.save("ancckpt", "fold_" + hex(checkpoint),
+                shortened.getBytes(StandardCharsets.UTF_8));
+
+        HistoryWindowPruner.Result deferred = HistoryWindowPruner.pruneFinalizedWindow(
+                fake.proxy(), checkpoint, checkpointCl, slots);
+        assertTrue(deferred.deferred(), "a windowed fold must never cover brfact cleanup");
+        assertEquals(0, deferred.branchFactsPruned());
+        assertEquals(0, deferred.headerRowsPruned());
+        assertNotNull(fake.pos("brfact", "b_" + old));
+        assertNotNull(fake.block(old));
+        assertNotNull(fake.reward(hash(47)));
+    }
+
+    @Test
     void eraNFlooredCoverageRequiresConfiguredEraAndUnknownEraDefers() throws Exception {
         FakeStore fake = new FakeStore(params);
         Sha256Hash old = hash(55);

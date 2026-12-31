@@ -63,6 +63,8 @@ public final class VerifiedFloorFixture {
     public SnapshotFloorVerifier.LookbackEvidence evidence;
     public SnapshotImportCoordinator.Completion completion;
     public byte[] headerChainDigest;
+    /** Store-scoped configured snapshot era exposed by {@link #store()}; null = none. */
+    public Long snapshotExpectedEraId;
 
     public int writes;
     private BlockStoreInterface store;
@@ -342,6 +344,7 @@ public final class VerifiedFloorFixture {
                 rewardPrev.get((Sha256Hash) inv.getArgument(0)));
         when(mock.getRewardChainLength(any(Sha256Hash.class))).thenAnswer(inv ->
                 rewardChainlength.getOrDefault((Sha256Hash) inv.getArgument(0), -1L));
+        when(mock.snapshotExpectedEraId()).thenAnswer(inv -> snapshotExpectedEraId);
         org.mockito.Mockito.doAnswer(inv -> {
             writes++;
             return null;

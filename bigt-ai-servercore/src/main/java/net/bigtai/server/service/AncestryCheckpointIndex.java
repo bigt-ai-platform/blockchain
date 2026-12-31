@@ -64,11 +64,28 @@ public final class AncestryCheckpointIndex {
         }
     }
 
-    /** One durable checkpoint snapshot. */
+    /**
+     * One durable checkpoint snapshot. {@code historyStart} is 0 for a
+     * snapshot of the complete ancestry; a positive value marks a windowed
+     * fold whose reward chain is contiguous only from that chainlength. A
+     * windowed checkpoint must never answer a live consensus read (see
+     * {@link #usableForLiveConsensus}); it is only used by the snapshot-root
+     * floor-window readers.
+     */
     public record Fold(Sha256Hash beacon, long chainlength, long finalizedEpoch,
             long highestFinalizedEpoch, boolean finalityComplete,
             List<AncestryFold.Beacon> beacons, Map<Sha256Hash, Long> confirmed,
-            Map<Sha256Hash, Sha256Hash> confirmingBeacons, List<FoldEvent> events) {
+            Map<Sha256Hash, Sha256Hash> confirmingBeacons, List<FoldEvent> events,
+            long historyStart) {
+        /**
+         * True only when this persisted fold is complete from genesis and may
+         * therefore stand in for a live consensus ancestry walk. A windowed
+         * ({@code historyStart > 0}) fold, including a pre-fix shortened row,
+         * is never usable.
+         */
+        public boolean usableForLiveConsensus() {
+            return historyStart == 0L;
+        }
     }
 
     /** Result of a checkpoint index row for one confirmed beacon. */
@@ -135,12 +152,20 @@ public final class AncestryCheckpointIndex {
             Sha256Hash prevReward = rewardParent(beacon);
             Sha256Hash checkpoint = null;
             if (chainlength > 0 && chainlength % CHECKPOINT_STRIDE == 0) {
-                ensureSnapshot(beacon.getHash(), chainlength, finalizedEpoch, slotsPerEpoch, store);
-                checkpoint = beacon.getHash();
+                if (ensureSnapshot(beacon.getHash(), chainlength, finalizedEpoch, slotsPerEpoch,
+                        store)) {
+                    checkpoint = beacon.getHash();
+                }
             } else if (prevReward != null) {
                 Index parentIndex = loadIndex(store, prevReward);
-                if (parentIndex != null) {
-                    checkpoint = parentIndex.checkpoint();
+                if (parentIndex != null && parentIndex.checkpoint() != null) {
+                    try {
+                        if (isUsableLiveCheckpoint(store, parentIndex.checkpoint())) {
+                            checkpoint = parentIndex.checkpoint();
+                        }
+                    } catch (TransientCheckException unusable) {
+                        checkpoint = null;
+                    }
                 }
             }
             // The checkpoint pointer is propagated from the parent's own
@@ -179,14 +204,14 @@ public final class AncestryCheckpointIndex {
         }
     }
 
-    private static void ensureSnapshot(Sha256Hash beaconHash, long chainlength, long finalizedEpoch,
+    static boolean ensureSnapshot(Sha256Hash beaconHash, long chainlength, long finalizedEpoch,
             long slotsPerEpoch, BlockStoreInterface store) {
         if (beaconHash == null || chainlength <= 0 || store == null) {
-            return;
+            return false;
         }
         try {
             if (store.getPosState(SERVICE, foldKey(beaconHash)) != null) {
-                return;
+                return isUsableLiveCheckpoint(store, beaconHash);
             }
             net.bigtai.params.NetworkParameters params = store.getParams();
             if (params == null) {
@@ -194,7 +219,12 @@ public final class AncestryCheckpointIndex {
             }
             AncestryFold fold = AncestryFold.walk(beaconHash, -1L, store, params);
             if (!fold.isComplete()) {
-                return;
+                return false;
+            }
+            if (fold.historyStart() > 0L) {
+                // A windowed fold is not a cumulative checkpoint: never persist
+                // it as if it covered the complete ancestry.
+                return false;
             }
             CasperService.AncestryFinality finality = null;
             if (slotsPerEpoch > 0) {
@@ -209,35 +239,18 @@ public final class AncestryCheckpointIndex {
             }
             long highestFinalized = finality == null ? -1L : finality.highestFinalizedEpoch;
             boolean finalityComplete = finality != null && finality.complete;
-            StringBuilder sb = new StringBuilder();
-            sb.append("V|1\n");
-            sb.append("H|").append(hex(beaconHash)).append('|').append(chainlength).append('|')
-                    .append(finalizedEpoch).append('|').append(highestFinalized).append('|')
-                    .append(finalityComplete ? '1' : '0').append('\n');
-            for (AncestryFold.Beacon b : fold.beacons()) {
-                sb.append("B|").append(hex(b.hash())).append('|').append(b.chainlength()).append('|')
-                        .append(b.epoch()).append('|').append(b.epochStart() ? '1' : '0').append('\n');
-            }
-            for (Map.Entry<Sha256Hash, Long> e : fold.confirmedBlocks().entrySet()) {
-                sb.append("C|").append(hex(e.getKey())).append('|').append(e.getValue()).append('|')
-                        .append(hex(fold.confirmingBeaconOf(e.getKey()))).append('\n');
-            }
             // The ancestry fold only keeps the raw event list for the fact
             // walk; rebuild the immutable lifecycle events from the same facts
             // when present. For body-only fixtures the fold's derived events
             // are not stored, so an empty list is a valid checkpoint: readers
             // still get the confirmed-reference and beacon index.
+            List<FoldEvent> events = new ArrayList<>();
             for (BranchFacts.LifecycleFact f : fold.factEventsOrEmpty()) {
-                sb.append("E|").append(f.position()).append('|').append(hex(f.blockHash())).append('|')
-                        .append(f.kind()).append('|').append(hex(f.pubkey())).append('|')
-                        .append(f.amount() == null ? "0" : f.amount().toString()).append('|')
-                        .append(hex(f.withdrawalCredentials())).append('|').append(hex(f.txHash()))
-                        .append('|').append(f.activation()).append('|').append(f.evaluationEpoch())
-                        .append('|').append(hex(f.confirmingBeacon())).append('|')
-                        .append(f.bondOutputIndex()).append('|').append(f.applied() ? '1' : '0').append('\n');
+                events.add(FoldEvent.from(f));
             }
-            store.savePosState(SERVICE, foldKey(beaconHash),
-                    sb.toString().getBytes(StandardCharsets.UTF_8));
+            saveFold(store, new Fold(beaconHash, chainlength, finalizedEpoch, highestFinalized,
+                    finalityComplete, fold.beacons(), fold.confirmedBlocks(),
+                    fold.confirmingBeacons(), events, fold.historyStart()));
             try {
                 byte[] outcome = store.getPosState(
                         net.bigtai.server.service.base.ReferenceVerdicts.OUTCOME_SERVICE,
@@ -248,12 +261,61 @@ public final class AncestryCheckpointIndex {
             } catch (Exception ignored) {
                 // A fixture may not have a reference summary.
             }
+            return true;
         } catch (UnsupportedOperationException ignored) {
             // Minimal fixture store.
         } catch (Exception e) {
             org.slf4j.LoggerFactory.getLogger(AncestryCheckpointIndex.class)
                     .debug("checkpoint snapshot not recorded for {}: {}", beaconHash, e.getMessage());
         }
+        return false;
+    }
+
+    /** True when a cumulative live-usable fold is stored at {@code beaconHash}. */
+    static boolean isUsableLiveCheckpoint(BlockStoreInterface store, Sha256Hash beaconHash) {
+        if (store == null || beaconHash == null) {
+            return false;
+        }
+        try {
+            Fold fold = load(store, beaconHash);
+            return fold != null && fold.usableForLiveConsensus();
+        } catch (TransientCheckException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new TransientCheckException(
+                    "checkpoint snapshot is not readable at " + beaconHash, e);
+        }
+    }
+
+    static void saveFold(BlockStoreInterface store, Fold fold)
+            throws net.bigtai.exception.BlockStoreException {
+        StringBuilder sb = new StringBuilder();
+        sb.append("V|1\n");
+        sb.append("H|").append(hex(fold.beacon())).append('|').append(fold.chainlength()).append('|')
+                .append(fold.finalizedEpoch()).append('|').append(fold.highestFinalizedEpoch())
+                .append('|').append(fold.finalityComplete() ? '1' : '0').append('\n');
+        if (fold.historyStart() > 0L) {
+            sb.append("W|").append(fold.historyStart()).append('\n');
+        }
+        for (AncestryFold.Beacon b : fold.beacons()) {
+            sb.append("B|").append(hex(b.hash())).append('|').append(b.chainlength()).append('|')
+                    .append(b.epoch()).append('|').append(b.epochStart() ? '1' : '0').append('\n');
+        }
+        for (Map.Entry<Sha256Hash, Long> e : fold.confirmed().entrySet()) {
+            sb.append("C|").append(hex(e.getKey())).append('|').append(e.getValue()).append('|')
+                    .append(hex(fold.confirmingBeacons().get(e.getKey()))).append('\n');
+        }
+        for (FoldEvent f : fold.events()) {
+            sb.append("E|").append(f.position()).append('|').append(hex(f.blockHash())).append('|')
+                    .append(f.kind()).append('|').append(hex(f.pubkey())).append('|')
+                    .append(f.amount() == null ? "0" : f.amount().toString()).append('|')
+                    .append(hex(f.withdrawalCredentials())).append('|').append(hex(f.txHash()))
+                    .append('|').append(f.activation()).append('|').append(f.evaluationEpoch())
+                    .append('|').append(hex(f.confirmingBeacon())).append('|')
+                    .append(f.bondOutputIndex()).append('|').append(f.applied() ? '1' : '0').append('\n');
+        }
+        store.savePosState(SERVICE, foldKey(fold.beacon()),
+                sb.toString().getBytes(StandardCharsets.UTF_8));
     }
 
     private static final String FLOOR_PREFIX = "floor_";
@@ -388,8 +450,9 @@ public final class AncestryCheckpointIndex {
             throw new TransientCheckException("floor terminator slotsPerEpoch " + slotsPerEpoch
                     + " disagrees with the local chain parameters at " + checkpoint);
         }
+        Long resolvedEraId = resolveExpectedEraId(store, expectedEraId);
         long eraId;
-        if (expectedEraId == null) {
+        if (resolvedEraId == null) {
             if (current.eraId != 0L) {
                 // No locally configured era can be established: never trust a
                 // persisted non-default era as a shortcut. Fall back to the
@@ -398,10 +461,7 @@ public final class AncestryCheckpointIndex {
             }
             eraId = 0L;
         } else {
-            if (expectedEraId < 0L) {
-                throw new IllegalArgumentException("expectedEraId must be >= 0");
-            }
-            eraId = expectedEraId;
+            eraId = resolvedEraId;
         }
         net.bigtai.store.VerifiedFloorBaseline baseline;
         try {
@@ -467,14 +527,15 @@ public final class AncestryCheckpointIndex {
             throw new TransientCheckException("current floor slotsPerEpoch " + slotsPerEpoch
                     + " disagrees with the local chain parameters");
         }
+        Long resolvedEraId = resolveExpectedEraId(store, expectedEraId);
         long eraId;
-        if (expectedEraId == null) {
+        if (resolvedEraId == null) {
             if (current.eraId != 0L) {
                 return null;
             }
             eraId = 0L;
         } else {
-            eraId = expectedEraId;
+            eraId = resolvedEraId;
         }
         Sha256Hash currentCheckpoint = Sha256Hash.wrap(current.checkpointHash);
         net.bigtai.store.VerifiedFloorBaseline baseline;
@@ -507,6 +568,37 @@ public final class AncestryCheckpointIndex {
     }
 
     /** Slots-aware overload resolving the local chain slotsPerEpoch from params. */
+    /**
+     * Explicit era always wins (a mismatch against the floor fails closed).
+     * When the caller passes none, the node's configured snapshot era on this
+     * store connection is used; a store with no configured era keeps the
+     * legacy null/era-0 deterministic fallback.
+     */
+    static Long resolveExpectedEraId(BlockStoreInterface store, Long expectedEraId) {
+        if (expectedEraId != null) {
+            if (expectedEraId < 0L) {
+                throw new IllegalArgumentException("expectedEraId must be >= 0");
+            }
+            return expectedEraId;
+        }
+        if (store == null) {
+            return null;
+        }
+        Long configured;
+        try {
+            configured = store.snapshotExpectedEraId();
+        } catch (UnsupportedOperationException noEraCapability) {
+            return null;
+        } catch (RuntimeException e) {
+            throw new TransientCheckException("configured snapshot era is unreadable", e);
+        }
+        if (configured != null && configured < 0L) {
+            throw new TransientCheckException(
+                    "configured snapshot era must be >= 0: " + configured);
+        }
+        return configured;
+    }
+
     public static FloorTerminator loadFloor(BlockStoreInterface store, Sha256Hash checkpoint) {
         long slots = 0L;
         if (store != null) {
@@ -522,7 +614,7 @@ public final class AncestryCheckpointIndex {
         return loadFloor(store, checkpoint, slots);
     }
 
-    private static FloorTerminator toFloorTerminator(Sha256Hash checkpoint,
+    static FloorTerminator toFloorTerminator(Sha256Hash checkpoint,
             net.bigtai.state.SnapshotRecords.FloorTerminator parsed) {
         List<AncestryFold.Beacon> beacons = new ArrayList<>();
         for (net.bigtai.state.SnapshotRecords.FloorTerminator.BeaconRow row : parsed.beacons) {
@@ -613,13 +705,19 @@ public final class AncestryCheckpointIndex {
             Map<Sha256Hash, Long> confirmed = new LinkedHashMap<>();
             Map<Sha256Hash, Sha256Hash> confirming = new HashMap<>();
             List<FoldEvent> events = new ArrayList<>();
+            long historyStart = 0L;
             for (int i = 2; i < lines.length; i++) {
                 String line = lines[i];
                 if (line.isEmpty()) {
                     continue;
                 }
                 String[] p = line.split("\\|", -1);
-                if ("B".equals(p[0]) && p.length >= 5) {
+                if ("W".equals(p[0]) && p.length >= 2) {
+                    historyStart = Long.parseLong(p[1]);
+                    // A legacy third flag field is ignored: every windowed fold
+                    // is unusable for live consensus until an approved seeding
+                    // design exists.
+                } else if ("B".equals(p[0]) && p.length >= 5) {
                     beacons.add(new AncestryFold.Beacon(parseHash(p[1]), Long.parseLong(p[2]),
                             Long.parseLong(p[3]), "1".equals(p[4])));
                 } else if ("C".equals(p[0]) && p.length >= 4) {
@@ -638,7 +736,7 @@ public final class AncestryCheckpointIndex {
             }
             return new Fold(hb != null ? hb : beacon, cl, finalizedEpoch, highestFinalized,
                     finalityComplete, List.copyOf(beacons), Map.copyOf(confirmed),
-                    Map.copyOf(confirming), List.copyOf(events));
+                    Map.copyOf(confirming), List.copyOf(events), historyStart);
         } catch (TransientCheckException e) {
             throw e;
         } catch (Exception e) {

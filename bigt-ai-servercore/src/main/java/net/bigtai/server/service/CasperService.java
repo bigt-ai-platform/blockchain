@@ -3612,7 +3612,7 @@ public class CasperService {
                 // own ancestry, so a mature chain stops at a checkpoint
                 // interval instead of hitting the block-step cap.
                 AncestryCheckpointIndex.Fold checkpoint = AncestryCheckpointIndex.load(store, cursor);
-                if (checkpoint != null) {
+                if (checkpoint != null && checkpoint.usableForLiveConsensus()) {
                     scan.highestFinalizedEpoch = Math.max(scan.highestFinalizedEpoch,
                             checkpoint.highestFinalizedEpoch());
                     if (!checkpoint.finalityComplete()) {

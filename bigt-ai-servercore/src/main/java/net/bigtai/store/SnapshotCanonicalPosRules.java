@@ -245,7 +245,7 @@ final class SnapshotCanonicalPosRules {
         if (!foldResolved) {
             foldResolved = true;
             try {
-                foldC = AncestryFold.walk(checkpoint, chainlength, store, params, expectedEraId);
+                foldC = AncestryFold.walkFromVerifiedFloor(checkpoint, chainlength, store, params, expectedEraId);
             } catch (TransientCheckException e) {
                 foldDeferReason = "ancestry-unavailable:" + e.getMessage();
             } catch (BlockStoreException e) {
@@ -683,7 +683,7 @@ final class SnapshotCanonicalPosRules {
             }
             AncestryFold branchFold;
             try {
-                branchFold = AncestryFold.walk(beacon, beaconCl, store, params, expectedEraId);
+                branchFold = AncestryFold.walkFromVerifiedFloor(beacon, beaconCl, store, params, expectedEraId);
             } catch (TransientCheckException e) {
                 return Result.deferred(service + "-branch-fold:" + e.getMessage());
             } catch (BlockStoreException e) {
@@ -2084,7 +2084,7 @@ final class SnapshotCanonicalPosRules {
         AncestryFold fold;
         AncestryFold.Derived derived;
         try {
-            fold = AncestryFold.walk(boundaryHash, boundaryPos, store, params, expectedEraId);
+            fold = AncestryFold.walkFromVerifiedFloor(boundaryHash, boundaryPos, store, params, expectedEraId);
             derived = fold.derive(store);
         } catch (TransientCheckException e) {
             return null;

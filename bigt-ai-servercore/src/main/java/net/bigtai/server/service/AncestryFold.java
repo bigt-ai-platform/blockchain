@@ -254,11 +254,14 @@ public final class AncestryFold {
     private final NetworkParameters params;
     private final Sha256Hash anchorHash;
     private final Long expectedEraId;
+    /** First chainlength with a contiguous reward chain; 0 for a complete ancestry. */
+    private final long historyStart;
 
     private AncestryFold(List<Beacon> beacons, Map<Sha256Hash, Long> confirmed,
             Map<Sha256Hash, Sha256Hash> confirmingBeacons, List<BranchFacts.LifecycleFact> factEvents,
             boolean complete, NetworkParameters params, Sha256Hash anchorHash,
-            Long expectedEraId) {
+            Long expectedEraId, long historyStart) {
+        this.historyStart = historyStart;
         this.beacons = List.copyOf(beacons);
         this.confirmed = Map.copyOf(confirmed);
         this.confirmingBeacons = Map.copyOf(confirmingBeacons);
@@ -309,33 +312,55 @@ public final class AncestryFold {
 
     public static AncestryFold walk(Sha256Hash anchor, long positionBound, BlockStoreInterface store,
             NetworkParameters params) throws BlockStoreException {
-        return walk(anchor, positionBound, store, params, (Long) null);
+        return walk(anchor, positionBound, store, params, null, false);
     }
 
     /**
-     * Era-aware walk: floor terminators are verified against the locally
-     * configured snapshot era. Without an established era a non-default-era
-     * floor is ignored and the deterministic ancestry walk runs.
+     * Era-aware live walk: an explicit era is verified against the floor
+     * (mismatch fails closed); a null era uses the store's configured snapshot
+     * era when present, otherwise the legacy no-era fallback.
      */
+    public static AncestryFold walk(Sha256Hash anchor, long positionBound, BlockStoreInterface store,
+            NetworkParameters params, Long expectedEraId) throws BlockStoreException {
+        return walk(anchor, positionBound, store, params, expectedEraId, false);
+    }
+
+    /** Explicit-era overload; {@code expectedEraId} must be >= 0. */
     public static AncestryFold walk(Sha256Hash anchor, long positionBound, BlockStoreInterface store,
             NetworkParameters params, long expectedEraId) throws BlockStoreException {
         if (expectedEraId < 0L) {
             throw new IllegalArgumentException("expectedEraId must be >= 0");
         }
-        return walk(anchor, positionBound, store, params, Long.valueOf(expectedEraId));
+        return walk(anchor, positionBound, store, params, Long.valueOf(expectedEraId), false);
+    }
+
+    /**
+     * Snapshot-root walk: ends at the verified floor (checked against the
+     * configured snapshot era) and yields only its W_confirmed window. Callers
+     * must resolve older rows through the authenticated floor membership; live
+     * consensus reads must use {@link #walk} instead, which keeps the complete
+     * history below a locally produced floor.
+     */
+    public static AncestryFold walkFromVerifiedFloor(Sha256Hash anchor, long positionBound, BlockStoreInterface store,
+            NetworkParameters params, long expectedEraId) throws BlockStoreException {
+        if (expectedEraId < 0L) {
+            throw new IllegalArgumentException("expectedEraId must be >= 0");
+        }
+        return walk(anchor, positionBound, store, params, Long.valueOf(expectedEraId), true);
     }
 
     private static AncestryFold walk(Sha256Hash anchor, long positionBound, BlockStoreInterface store,
-            NetworkParameters params, Long expectedEraId) throws BlockStoreException {
+            NetworkParameters params, Long expectedEraId, boolean endAtFloor) throws BlockStoreException {
         if (anchor == null) {
             throw new TransientCheckException("ancestry anchor is missing");
         }
         if (store == null) {
             throw new TransientCheckException("ancestry store is missing");
         }
+        expectedEraId = AncestryCheckpointIndex.resolveExpectedEraId(store, expectedEraId);
         long slots = params != null ? params.getSlotsPerEpoch() : 0L;
         AncestryFold fromFacts = walkFacts(anchor, positionBound, store, params, slots,
-                expectedEraId);
+                expectedEraId, endAtFloor);
         if (fromFacts != null) {
             return fromFacts;
         }
@@ -347,6 +372,7 @@ public final class AncestryFold {
         boolean complete = false;
         int steps = 0;
         int segments = 0;
+        long historyStart = 0L;
         while (cursor != null) {
             if (!visited.add(cursor)) {
                 throw new TransientCheckException("ancestry cycle at " + cursor);
@@ -359,9 +385,10 @@ public final class AncestryFold {
                 }
             }
             AncestryFold checkpointPrefix = checkpointFold(store, cursor, positionBound, params, anchor,
-                    false, expectedEraId);
+                    false, expectedEraId, endAtFloor);
             if (checkpointPrefix != null) {
                 mergePrefix(confirmed, confirmingBeacons, beacons, null, checkpointPrefix);
+                historyStart = checkpointPrefix.historyStart;
                 complete = true;
                 break;
             }
@@ -433,7 +460,7 @@ public final class AncestryFold {
         }
         beacons.sort(Comparator.comparingLong(Beacon::chainlength));
         return new AncestryFold(beacons, confirmed, confirmingBeacons, null, true, params, anchor,
-                expectedEraId);
+                expectedEraId, historyStart);
     }
 
     /**
@@ -445,7 +472,8 @@ public final class AncestryFold {
      *         the caller falls back to the block-body walk
      */
     private static AncestryFold walkFacts(Sha256Hash anchor, long positionBound,
-            BlockStoreInterface store, NetworkParameters params, long slots, Long expectedEraId) {
+            BlockStoreInterface store, NetworkParameters params, long slots, Long expectedEraId,
+            boolean endAtFloor) {
         BranchFacts.BeaconFact anchorFact = BranchFacts.read(anchor, store);
         if (anchorFact == null) {
             return null;
@@ -464,7 +492,7 @@ public final class AncestryFold {
                         "branch fact ancestry exceeds the segmented walk budget at " + anchor);
             }
             AncestryFold checkpointPrefix = checkpointFold(store, cursor, positionBound, params, anchor,
-                    true, expectedEraId);
+                    true, expectedEraId, endAtFloor);
             if (checkpointPrefix != null) {
                 prefix = checkpointPrefix;
                 complete = true;
@@ -570,21 +598,41 @@ public final class AncestryFold {
         }
         beacons.sort(Comparator.comparingLong(Beacon::chainlength));
         return new AncestryFold(beacons, confirmed, confirmingBeacons, events, true, params, anchor,
-                expectedEraId);
+                expectedEraId, prefix == null ? 0L : prefix.historyStart);
     }
 
     private static AncestryFold checkpointFold(BlockStoreInterface store, Sha256Hash cursor,
             long positionBound, NetworkParameters params, Sha256Hash anchor, boolean includeFactEvents,
-            Long expectedEraId) {
+            Long expectedEraId, boolean endAtFloor) {
         if (cursor == null || store == null) {
             return null;
         }
+        long slots = params != null ? params.getSlotsPerEpoch() : 0L;
         AncestryCheckpointIndex.Fold checkpoint = AncestryCheckpointIndex.load(store, cursor);
         if (checkpoint != null) {
+            if (endAtFloor) {
+                // Snapshot-root reads pair the floor window with floor
+                // membership; a checkpoint at or above the floor (or any
+                // windowed checkpoint) does not carry the authenticated window.
+                if (floorAtOrBelow(store, checkpoint.chainlength(), slots, expectedEraId)
+                        || checkpoint.historyStart() > 0L) {
+                    checkpoint = null;
+                }
+            } else if (!checkpoint.usableForLiveConsensus()) {
+                // A shortened/windowed checkpoint must never answer a live
+                // consensus read: continue to a cumulative checkpoint/genesis,
+                // or defer at the floor below.
+                checkpoint = null;
+            }
+        }
+        if (checkpoint != null) {
+            if (positionBound >= 0 && positionBound < checkpoint.historyStart()) {
+                throw new PrunedAncestryException("position " + positionBound
+                        + " is below the imported history window at " + cursor);
+            }
             return fromCheckpoint(checkpoint, positionBound, params, anchor, includeFactEvents,
                     expectedEraId);
         }
-        long slots = params != null ? params.getSlotsPerEpoch() : 0L;
         if (slots <= 0) {
             // The canonical floor terminator window bounds and B| epoch
             // derivation need the chain slotsPerEpoch: fail closed rather than
@@ -595,11 +643,38 @@ public final class AncestryFold {
             throw new TransientCheckException(
                     "snapshot floor terminator requires slotsPerEpoch at " + cursor);
         }
-        AncestryCheckpointIndex.FloorTerminator floor =
-                AncestryCheckpointIndex.loadFloor(store, cursor, slots, expectedEraId);
-        if (floor == null) {
+        AncestryCheckpointIndex.FloorBaseline baseline =
+                AncestryCheckpointIndex.loadFloorBaseline(store, cursor, slots, expectedEraId);
+        if (baseline == null) {
             return null;
         }
+        if (!endAtFloor) {
+            // A floor terminator carries only the W_confirmed window. Stakes
+            // older than it, and exits/slashes whose withdrawal delay outlasts
+            // it, are still inputs of live transitions.
+            if (baseline.baseline().floor.floorSource
+                    == net.bigtai.state.SnapshotRecords.SnapshotFloor.FLOOR_SOURCE_LOCAL) {
+                // A locally produced floor keeps the complete history below it
+                // (the nearest cumulative checkpoint is at most one stride
+                // away): continue below rather than end at the window. Missing
+                // or unreadable lower history defers (never falls back to the
+                // windowed terminator).
+                if (completeHistoryBelow(store, cursor)) {
+                    return null;
+                }
+                throw new TransientCheckException(
+                        "ancestry below the local floor is not a cumulative history at "
+                                + cursor);
+            }
+            // A snapshot-imported floor has no pre-floor bodies and no
+            // approved way to reconstruct the pre-window stake lifecycle
+            // (C1/I3, design decision required). The windowed terminator would
+            // silently decide with a short history from a full node, so defer
+            // instead.
+            throw new TransientCheckException(
+                    "snapshot-imported floor has no live stake history at " + cursor);
+        }
+        AncestryCheckpointIndex.FloorTerminator floor = baseline.terminator();
         // R17/§5.2: a position bound below the floor's window boundary is a
         // deterministic pruned/deferred result, never a silent partial fold.
         long windowStart = floor.chainlength()
@@ -609,6 +684,107 @@ public final class AncestryFold {
                     + " is below the snapshot floor window at " + cursor);
         }
         return fromFloor(floor, positionBound, params, anchor, includeFactEvents, expectedEraId);
+    }
+
+    /** True when {@code anchor}'s fold names {@code hash} as a beacon or confirmed block. */
+    public static boolean recordsConfirmation(Sha256Hash hash, Sha256Hash anchor,
+            BlockStoreInterface store) throws BlockStoreException {
+        AncestryFold fold;
+        try {
+            fold = walk(anchor, -1L, store, store.getParams());
+        } catch (TransientCheckException e) {
+            return false; // the caller reports the missing dependency
+        }
+        if (fold.confirmed.containsKey(hash)) {
+            return true;
+        }
+        for (Beacon b : fold.beacons) {
+            if (hash.equals(b.hash())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * True when the current <em>verified</em> floor (era-aware and fail-closed
+     * through {@link AncestryCheckpointIndex#loadCurrentFloorBaseline}) lies at
+     * or below {@code chainlength}. A raw, unverified floor record is never
+     * trusted to shorten a snapshot-root walk.
+     */
+    private static boolean floorAtOrBelow(BlockStoreInterface store, long chainlength, long slots,
+            Long expectedEraId) {
+        AncestryCheckpointIndex.FloorBaseline current =
+                AncestryCheckpointIndex.loadCurrentFloorBaseline(store, slots, expectedEraId);
+        return current != null && current.terminator().chainlength() <= chainlength;
+    }
+
+    /**
+     * True when the reward ancestry below a locally produced floor still links
+     * to a durable <em>cumulative</em> checkpoint ({@code historyStart == 0})
+     * or to the confirmed genesis. A missing, unreadable or non-cumulative
+     * link defers, so neither a database error nor a windowed checkpoint can
+     * silently shorten the fold.
+     */
+    private static boolean completeHistoryBelow(BlockStoreInterface store, Sha256Hash floorCheckpoint) {
+        Set<Sha256Hash> seen = new HashSet<>();
+        Sha256Hash cursor = floorCheckpoint;
+        try {
+            while (cursor != null && !Sha256Hash.ZERO_HASH.equals(cursor)) {
+                if (!seen.add(cursor)) {
+                    throw new TransientCheckException("ancestry cycle at " + cursor);
+                }
+                if (seen.size() > MAX_ANCESTRY_SEGMENTS * MAX_ANCESTRY_WALK) {
+                    throw new TransientCheckException(
+                            "ancestry below the floor exceeds the segmented walk budget at "
+                                    + floorCheckpoint);
+                }
+                AncestryCheckpointIndex.Fold lower = AncestryCheckpointIndex.load(store, cursor);
+                if (lower != null && lower.usableForLiveConsensus()) {
+                    return true;
+                }
+                BranchFacts.BeaconFact fact = BranchFacts.read(cursor, store);
+                if (fact != null) {
+                    cursor = fact.prevReward();
+                    continue;
+                }
+                Block block = store.get(cursor);
+                if (block == null) {
+                    if (store.isBlockPruned(cursor)) {
+                        throw new PrunedAncestryException(
+                                "ancestry below the floor is pruned at " + cursor);
+                    }
+                    throw new TransientCheckException(
+                            "ancestry below the floor is missing at " + cursor);
+                }
+                if (block.getBlockType() == BlockType.BLOCKTYPE_INITIAL) {
+                    return true;
+                }
+                // Same confirmed-genesis criterion as walkFacts: an unconfirmed
+                // chainlength-0 row is not genesis.
+                try {
+                    if (store.getRewardChainLength(cursor) == 0L
+                            && CanonicalConfirmation.isConfirmed(cursor, store, 0L)) {
+                        return true;
+                    }
+                } catch (TransientCheckException e) {
+                    throw e;
+                } catch (Exception e) {
+                    throw new TransientCheckException(
+                            "ancestry below the floor is unreadable at " + cursor, e);
+                }
+                cursor = block.getBlockType() == BlockType.BLOCKTYPE_BEACON
+                        ? rewardInfo(block, cursor).getPrevRewardHash()
+                        : block.getPrevBlockHash();
+            }
+            throw new TransientCheckException(
+                    "ancestry below the floor ends without genesis at " + floorCheckpoint);
+        } catch (TransientCheckException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new TransientCheckException(
+                    "ancestry below the floor is unreadable at " + cursor, e);
+        }
     }
 
     /**
@@ -653,8 +829,13 @@ public final class AncestryFold {
             }
         }
         beacons.sort(Comparator.comparingLong(Beacon::chainlength));
+        long slots = params != null ? params.getSlotsPerEpoch() : 0L;
+        long historyStart = slots > 0L
+                ? Math.max(0L, floor.chainlength()
+                        - net.bigtai.state.SnapshotConstants.wConfirmed(slots))
+                : 0L;
         return new AncestryFold(beacons, confirmed, confirmingBeacons, events, true, params, anchor,
-                expectedEraId);
+                expectedEraId, historyStart);
     }
 
     private static void mergePrefix(Map<Sha256Hash, Long> confirmed,
@@ -702,6 +883,11 @@ public final class AncestryFold {
         } catch (Exception e) {
             throw new TransientCheckException("reward header is unreadable at " + hash, e);
         }
+    }
+
+    /** See {@link AncestryCheckpointIndex.Fold#historyStart()}; 0 for a complete ancestry. */
+    public long historyStart() {
+        return historyStart;
     }
 
     /** Confirming beacon for a confirmed block, if recorded. */
@@ -762,7 +948,7 @@ public final class AncestryFold {
         }
         beacons.sort(Comparator.comparingLong(Beacon::chainlength));
         return new AncestryFold(beacons, confirmed, confirmingBeacons, events, true, params, anchor,
-                expectedEraId);
+                expectedEraId, checkpoint.historyStart());
     }
 
     /** Reward beacons on this ancestry, ascending by chainlength. */
