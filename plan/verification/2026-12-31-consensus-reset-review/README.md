@@ -331,6 +331,74 @@ path.
 | `bigt-ai-servercore/src/test/java/net/bigtai/server/service/HistoryWindowPrunerProductionEraTest.java` | `7e5a3fb550a857f56671468ebdfec6dcce6e0c3c7049c38a25c9212f5955d0b2` |
 | `bigt-ai-servercore/src/test/java/net/bigtai/store/SnapshotStateCollectorTest.java` | `c1ff8aab4e5d5ab7307ec4ee283d982bdbb47169f5eefef093c883952e3910b0` |
 
+## Follow-up review H1 verification (commit `bde091125`)
+
+A third post-G1-G2 review found that both production `HistoryWindowPruner`
+callers still resolved the finalized checkpoint through the no-era
+`CasperService.getLastFinalizedCheckpoint(BlockStoreInterface)`, so the
+era-aware pruner fix did not reach an era-N pruned/snapshot-imported store.
+Resolved in commit `bde091125` (`fix(snapshot): resolve pruner finalized
+checkpoint with configured era`). Scope remains validation/refusal-only and
+chain-agnostic; no consensus rule, genesis rule, production script, image,
+chain reset, deployment or new consensus activation epoch was added. Review
+record and plan disposition: `plan/consensus-review-2026-12-31.md`, plan
+§16.26.
+
+### Finding fixed
+
+- **H1:** Added era-aware `CasperService.getLastFinalizedCheckpoint` overloads
+  (`(store, expectedEraId)` and `(store, params, slotsPerEpoch, expectedEraId)`)
+  that delegate to the era-aware `finalizedAnchorOnAncestry`.
+  `BlockPruneService.prune` and `BlockStoreService.cleanUpDo` now pass the
+  configured snapshot era (default 0), and `BlockStoreService.cleanUpDo` defers
+  on `TransientCheckException` instead of aborting. A finalized anchor resolved
+  from a verified floor's authenticated `lookback:finality` boundary lies
+  strictly below the floor checkpoint, so `AncestryCheckpointIndex` gained
+  `loadCurrentFloorBaseline` (verifies the current floor at its own checkpoint
+  through `VerifiedFloorBaseline`) and `HistoryWindowPruner` accepts a
+  below-floor finalized anchor as brfact coverage only when its hash and
+  chainlength exactly match that verified finality boundary. `BlockStoreService`
+  retains its previous era-0/absent-settings deferral on era-N floors.
+
+### Tests added / updated
+
+- Replaced the mocked-`CasperService` production test with a real
+  `CasperService` over an era-7 `VerifiedFloorFixture` store with no pre-floor
+  bodies (`HistoryWindowPrunerProductionEraTest`, 5 tests):
+  `blockPruneServiceRealCasperEraNDeletesPreWindowBifact`,
+  `blockStoreServiceRealCasperEraNDeletesPreWindowBifact`,
+  `blockPruneServiceEraZeroAndAbsentSettingsDeferOnEraNFloor`,
+  `blockStoreServiceEraZeroAndAbsentSettingsDeferOnEraNFloor`,
+  `eraZeroFloorKeepsDefaultBehaviorForBothCallers`.
+- Updated `CleanUpFinalityBoundTest` (4 tests) to stub the era-aware
+  `getLastFinalizedCheckpoint` overload used by `BlockStoreService.cleanUpDo`;
+  the first full verify run exposed the stale one-argument Mockito stub.
+
+### Commands and results
+
+| Command | Tree | Exit | Result |
+|---|---|---|---|
+| `mvn -B -pl bigt-ai-servercore -am -Dtest='CleanUpFinalityBoundTest,HistoryWindowPrunerProductionEraTest,CasperServiceFinalizedAnchorEraTest,HistoryWindowPruneUnitTest,SnapshotFloorVerifierTest,LookbackCodecTest,SnapshotImportCoordinatorTest,VerifiedFloorBaselineTest,SnapshotFloorAssemblerTest,SnapshotServingSourceRebuilderTest,SnapshotRuntimeCoordinatorTest,SnapshotRuntimeBootstrapTest,SnapshotCommitmentServiceTest,SnapshotRootCacheTest,LocalFloorServiceTest,LocalFloorAdvanceHookTest,AncestryCheckpointIndexFloorTest,SnapshotComputationTest,LookbackStateBuilderTest,AncestryFoldTest,FloorTerminatorReadTest' -Dsurefire.failIfNoSpecifiedTests=false test` | `bde091125` tree | 0 | `BUILD SUCCESS`: 230 tests, 0 failures, 0 errors, 0 skipped (core 31, servercore 199) |
+| `mvn -q -DskipTests package` | `bde091125` tree | 0 | package succeeded |
+| `mvn -B verify` | `bde091125` tree | 0 | `BUILD SUCCESS` (35:54): core 681 (8 skipped); servercore 1892 unit + 16 IT; bridge 294; layer0-server 292 unit (9 skipped) + 98 IT (1 skipped); l1-order-server 274 unit (8 skipped) + 3 IT; l1-payment-server 8; l1-social-server 66; 0 failures, 0 errors |
+| `helper/check-layer-deps.sh` | `bde091125` tree | 0 | `layer-dependency guard: OK` |
+| `git diff --check` | `bde091125` tree | 0 | no whitespace errors |
+
+Logs: `targeted-final.log`, `package-final.log` and `verify2.log` under the
+local scratch path.
+
+### Artifact SHA-256 hashes (commit `bde091125`)
+
+| File | SHA-256 |
+|---|---|
+| `bigt-ai-servercore/src/main/java/net/bigtai/server/service/AncestryCheckpointIndex.java` | `3eca7d05b5003eb6defdd14dc0168ffe6e37060b78209797f32cc97308aa49a4` |
+| `bigt-ai-servercore/src/main/java/net/bigtai/server/service/CasperService.java` | `4f9f33586b39434ec0188c448e688d16998c5f2bd56117d84ee951370fe69923` |
+| `bigt-ai-servercore/src/main/java/net/bigtai/server/service/HistoryWindowPruner.java` | `572f2e3089b012b6870104f9976f043705d537241c6f7f393a33f95888a3b1b5` |
+| `bigt-ai-servercore/src/main/java/net/bigtai/server/service/schedule/BlockPruneService.java` | `e675edb1986365825da2bd45935403a17db785f5f9c1640185aacb387104b9b2` |
+| `bigt-ai-servercore/src/main/java/net/bigtai/store/BlockStoreService.java` | `f6b674caaae360688c1044ef4ff6e140df5c7e70c74ecc357d82000c06b65f20` |
+| `bigt-ai-servercore/src/test/java/net/bigtai/server/service/HistoryWindowPrunerProductionEraTest.java` | `64b9fb98460ed117674fdf173a410e50eff6a7a0a2b33bf8b2dfe7497552c3aa` |
+| `bigt-ai-servercore/src/test/java/net/bigtai/store/CleanUpFinalityBoundTest.java` | `2ae772ff089e29ab4695345cd82934791fe46ceb8225319fe47a5a47472fee4e` |
+
 ## Deliberate deferrals / gaps
 
 - Earlier R1-R5, S1-S5 and T1-T6 tracked deferrals remain as recorded in plan

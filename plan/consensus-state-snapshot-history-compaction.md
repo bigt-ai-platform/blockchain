@@ -2853,6 +2853,26 @@ blocks or branch facts, and every production window-pruner caller passes the
 locally configured snapshot era. An explicit era mismatch still fails closed;
 no established era never trusts a non-default-era floor.
 
+### 16.26 Consensus-reset follow-up review finding H1 (2026-12-31)
+
+The post-G1-G2 review finding is dispositioned here. Evidence and artifact
+hashes are in
+`plan/verification/2026-12-31-consensus-reset-review/README.md`; review record
+is `plan/consensus-review-2026-12-31.md`. Implementation commit: `bde091125`
+(`fix(snapshot): resolve pruner finalized checkpoint with configured era`).
+This pass changes no consensus rule, genesis rule, production script, image or
+chain reset, and adds no consensus activation epoch.
+
+| Finding | Status | Plan location | Resolution / artifact |
+|---|---|---|---|
+| H1: Production `HistoryWindowPruner` callers (`BlockPruneService.prune`, `BlockStoreService.cleanUpDo`) still resolved the finalized checkpoint through the no-era `CasperService.getLastFinalizedCheckpoint(BlockStoreInterface)`; on an era-N snapshot-imported store with no pre-floor bodies the no-era finality walk failed incomplete before the era-aware pruner ran, and the mocked-`CasperService` production test did not exercise that path | resolved (implementation) | R17, R20, R15, §16.25 | Added era-aware `CasperService.getLastFinalizedCheckpoint` overloads taking an explicit `expectedEraId` (plus explicit local params/slots) and delegating to the era-aware `finalizedAnchorOnAncestry`; both production callers pass the configured snapshot era (default 0) and `BlockStoreService.cleanUpDo` defers on `TransientCheckException`. `AncestryCheckpointIndex.loadCurrentFloorBaseline` loads and verifies the current floor at its own checkpoint, and `HistoryWindowPruner` accepts a below-floor finalized anchor as brfact coverage only when it exactly matches that verified floor's authenticated `lookback:finality` boundary hash and chainlength. `HistoryWindowPrunerProductionEraTest` uses a real `CasperService` over an era-N `VerifiedFloorFixture` store with no pre-floor bodies and asserts era-N deletion through both callers, era-0/absent-settings deferral, and unchanged era-0 floor behavior. |
+
+Cross-cutting rule addition after H1: every production window-pruner caller
+resolves the finalized checkpoint with the locally configured snapshot era, and
+a finalized anchor below the verified floor is accepted as brfact cleanup
+coverage only through the current `VerifiedFloorBaseline` and an exact match to
+its authenticated `lookback:finality` boundary hash and chainlength.
+
 ## Appendix A. Complete state coverage manifest
 
 Generated from every `CREATE TABLE`/`ALTER TABLE ADD COLUMN` in the store
