@@ -194,3 +194,10 @@ Every `ancckpt/fold_*` row written before this pass is a legacy `V|1` row
 without the completeness proof. Live consensus now ignores it (deferring or
 walking past it to genesis/a proven checkpoint). Operators holding such rows
 must rebuild the node from full history; no automatic migration trusts them.
+
+## CR-1/CR-4 decision brief
+
+The decision brief for CR-1 and CR-4 (what is enforced today, what Option A and
+Option B each touch, blast radius, cost and a recommendation) is plan §16.30 in
+`plan/consensus-state-snapshot-history-compaction.md`. Both options remain
+unapproved and no CR-1/CR-4 code is in the tree.

@@ -2951,6 +2951,102 @@ was introduced.
 | CR-2: legacy windowed `ancckpt/fold_*` rows written before the `W|` marker (or any pre-fix cumulative-shaped row with no proof) were trusted as complete live checkpoints | resolved (implementation) | R15, R17, A.7, §16.29 | `AncestryCheckpointIndex.Fold` now carries an explicit `completeHistory` proof; `saveFold` writes format `V|2` with a `G|1` completeness line only for a fold proven complete from genesis/a proven cumulative checkpoint; `load` parses `V|1` as unproven and ignores `G|` outside `V|2`; `usableForLiveConsensus()` requires `completeHistory && historyStart == 0`. `AncestryFold` tracks proof through walks (`fromFloor` never sets it) and `ensureSnapshot` refuses any fold without proof. Live `checkpointFold` (including snapshot-root reads), `DatabaseFullBlockStore` active-set ancestry, `HistoryWindowPruner` coverage and `CasperService.finalityOnAncestry` all consume the same predicate. Compatibility: every pre-fix `V|1` `fold_*` row is ignored for live consensus; rebuild from full history if a node holds one. Tests: `legacyWindowedFoldWithoutCompletenessProofIsIgnoredByLiveWalk`, `completeCumulativeFoldCarriesCompletenessProof`, `ensureSnapshotDoesNotWriteCompletenessProofForWindowedFold`, `legacyWindowedFoldWithoutCompletenessProofIsIgnoredByFinalityScan`, `legacyWindowedFoldWithoutCompletenessProofDoesNotAuthorizeBrfactCleanup`, plus the active-set legacy check in `FoldLedgerEquivalenceTwoStoreDbTest`; existing shortened-fold tests still pass |
 | CR-3: `BranchIssuance` downgraded every floor-membership/read/mismatch failure into "not a member" and never compared the local token row canonical value hash with the authenticated floor image | resolved (implementation) | R10, R21, §16.29 | `authenticatedFloorMember` returns an explicit `MEMBER`/`NOT_MEMBER` result; only proven key absence is `NOT_MEMBER`, while unreadable baseline/module/row, local index/row disagreement, identity mismatch and value-hash mismatch propagate as `TransientCheckException`. Local canonical `tokens` rows are read through the `SnapshotStateRowSource` capability (PostgreSQL production path uses the store connection) and accepted only when their A.1 leaf value hash equals the authenticated image value; the identity is decoded from that proven row. The indexed candidate loop continues past a genuine non-member sibling into the authenticated floor scan, never swallowing other errors. Tests: `BranchIssuanceFloorMembershipTest` (11 tests, including `missingLocalIndexWithMismatchedFloorMemberDefers`, `missingLocalIndexWithUnreadableFloorMemberDefers`, `floorImageValueHashMismatchDefers`, `siblingNotMemberFallsThroughToAuthenticatedFloorScan`) |
 
+### 16.30 CR-1/CR-4 imported-floor decision brief (2026-12-31)
+
+CR-1 and CR-4 are still the only open items from the CR-1 to CR-4 review. No
+CR-1/CR-4 code, gate, activation epoch or fold format change was added in this
+pass. This section is the decision brief the operator needs to answer with one
+word (A or B); nothing below is implemented.
+
+Independent re-verification at `683f0a4f4` (no code change): `mvn -q
+-DskipTests package` exit 0; the CR-2/CR-3 classes plus the floor-era and
+pruner DB classes re-run against PostgreSQL (`DB_PORT=55432`) as 52 tests, 0
+failures, 0 errors, 0 skipped; `helper/check-layer-deps.sh` OK; `git diff
+--check` clean. The only `V|1` literal left in main code is the legacy-reject
+branch in `AncestryCheckpointIndex.load`. CR-1/CR-4 do not block CR-2/CR-3.
+
+**Current enforced state (both options change it).** A node whose verified
+floor is `FLOOR_SOURCE_SNAPSHOT` has no live history below
+`checkpointChainlength - W_CONFIRMED`, while the consensus lookback that matters
+is the withdrawal/lease horizon:
+
+- own window `SnapshotConstants.W_CONFIRMED = 4688` chainlengths
+  (`W_EPOCH = 15`, `W_SLOT = 120` at the 8-slot pin);
+- `StakeService.WITHDRAWAL_DELAY_SLOTS = 8192` slots, derived per network as
+  `withdrawalDelayEpochs(slotsPerEpoch) = ceil(8192 / slotsPerEpoch)` (256
+  epochs at 32 slots/epoch); `StakeWeights.SEAT_LEASE_EPOCHS = 256`.
+
+Today the exclusion is incidental, not a decision. On an imported floor
+`AncestryFold.walk` defers (`TransientCheckException`), so
+`SlotService.selectionValidators` -> `ValidatorDutyService.performDuty` throws
+on every slot tick; `SlotTickService.tick` logs a warning only on the first
+consecutive failure, then backs off and logs at debug. `isCurrentBlockBuilder()`
+swallows the same exception and returns `false` silently. There is no
+deterministic reason, counter or status surface: that is CR-4. Because the
+deferral is an exception raised inside read paths rather than an eligibility
+decision, the reviewed CR-1 concern (other consensus paths can still proceed
+from local tables) is not excluded by construction.
+
+**Option A — authenticated pre-window seeding.** Rebuild the live fold for
+`(floor.chainlength - W_CONFIRMED, floor.chainlength]` stake generations, exits,
+slashes and receiver release state from the authenticated
+`VerifiedFloorBaseline` membership images plus canonical above-floor
+transitions, with a per-row ancestry proof, and let live `AncestryFold.walk`
+continue through that seeded segment.
+
+- Touches: `VerifiedFloorBaseline` (expose authenticated pre-window membership),
+  a new seeded provenance mode in `AncestryCheckpointIndex.Fold`/`AncestryFold`,
+  the `usableForLiveConsensus()`/completeness proof, `ensureSnapshot`
+  persistence format (next `V|` bump), and every consumer of the live fold
+  (active set, withdrawals, slashing, issuance, finality).
+- Risk: the seeded fold must be bit-identical to the derivation a full-history
+  node computes over the same interval, or the imported node forks. This is the
+  path attempted and removed in K1/K4 (unapproved, and trusted pre-window
+  `pos_state` rows without confirming-beacon ancestry). It needs equality tests
+  against a full walk, golden vectors, and a fresh re-review of the whole fold
+  format.
+- Cost: large. No validator downtime once landed.
+
+**Option B — imported-floor validator exclusion gate with observable refusal.**
+Add one deterministic eligibility predicate, computed from local
+`NetworkParameters` and the current verified floor only: duty (propose,
+attest, block building) is refused while the floor is
+`FLOOR_SOURCE_SNAPSHOT` and
+`currentEpoch < floor.checkpointEpoch + withdrawalDelayEpochs(slotsPerEpoch)`
+(equivalently the max lookback used by any live consensus read, currently 256
+epochs from the withdrawal delay and seat lease). Once the floor is that old,
+the node's own window and every lookback it needs are covered by blocks it has
+itself, and duty resumes without a restart.
+
+- Touches: `ValidatorDutyService.performDuty` (before
+  `selectionValidators`/signing) and `isCurrentBlockBuilder()`, plus the beacon
+  proposal path and an optional `SnapshotLiveReadiness.SIGNING` probe.
+- Observable surface: a single reason string naming
+  `floorSource`, `floor.checkpointEpoch`, `currentEpoch`, the required epoch
+  and the remaining epochs, a monotonic refusal counter (mirroring
+  `ConsensusHistoryPreflightPolicy`'s `AtomicLong` counters), a
+  warn-once-then-debug log, and a startup log line so an operator sees "this
+  node is an imported-floor follower, validator duty blocked until epoch N".
+- Risk: validator eligibility only, and only on nodes holding a
+  snapshot-imported floor. Full-history nodes, local-floor
+  (`FLOOR_SOURCE_LOCAL`) nodes and `snapshot.enabled=false` are unchanged; no
+  fold format, block acceptance rule, genesis rule or activation epoch changes.
+  An imported node still follows the chain and cannot sign until it qualifies.
+  Threshold must be the maximum consensus lookback (re-confirm 256 epochs
+  before hard-coding), and an unreadable floor must fail closed (refuse duty),
+  not assume eligibility.
+- Cost: small, with unit tests for the predicate (young imported floor, old
+  imported floor, local floor, no floor, unreadable floor, era mismatch) and a
+  duty/builder test asserting no signature plus the counter/log.
+
+**Recommendation: Option B first.** It is the only one that closes CR-1 and CR-4
+without adding a second consensus-visible history representation that must be
+proven equal to the full walk, and it is strictly fail-closed for the node that
+holds the imported floor. Option A is the right answer only if imported nodes
+must validate immediately (validator set too small to wait 256 epochs, timing
+constraints). Both remain unapproved; the interim operational rule stands: do
+not run a snapshot-imported node as a validator.
+
 ## Appendix A. Complete state coverage manifest
 
 Generated from every `CREATE TABLE`/`ALTER TABLE ADD COLUMN` in the store

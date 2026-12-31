@@ -780,3 +780,20 @@ history below its `W_confirmed` window and no observable imported-floor
 validator exclusion gate exists. Both candidate designs change block
 acceptance/validator eligibility and need explicit user selection before
 implementation. Do not run a snapshot-imported node as a validator.
+
+### Independent re-verification at `683f0a4f4` (docs-only pass, 2026-12-31)
+
+Re-run in a working environment with Maven 3.9.9 / OpenJDK 25 and the local
+PostgreSQL test container on port 55432, to confirm the recorded results are
+reproducible from the committed tree. No source file changed in this pass.
+
+| Command | Tree | Exit | Result |
+|---|---|---|---|
+| `mvn -q -DskipTests package` | `683f0a4f4` | 0 | package succeeded |
+| `DB_HOSTNAME=localhost DB_PORT=55432 DB_USERNAME=root DB_PASSWORD=test1234 mvn -B -pl bigt-ai-servercore -am -Dtest='AncestryFoldFloorHistoryTest,BranchIssuanceFloorMembershipTest,HistoryWindowPrunerProductionEraTest,FoldLedgerEquivalenceTwoStoreDbTest,DatabaseFullBlockStoreFloorEraDbTest,HistoryWindowPruneUnitTest,HistoryWindowPruneDbTest' -Dsurefire.failIfNoSpecifiedTests=false test` | `683f0a4f4` | 0 | `BUILD SUCCESS`: 52 tests, 0 failures, 0 errors, 0 skipped (AncestryFoldFloorHistory 14, BranchIssuanceFloorMembership 11, HistoryWindowPruneUnit 10, HistoryWindowPrunerProductionEra 5, HistoryWindowPruneDb 5, FoldLedgerEquivalenceTwoStoreDb 4, DatabaseFullBlockStoreFloorEraDb 3) |
+| `helper/check-layer-deps.sh` | `683f0a4f4` | 0 | `layer-dependency guard: OK` |
+| `git diff --check` | `683f0a4f4` | 0 | no whitespace errors |
+
+`grep '"V|1'` over main sources finds only the legacy-reject branch in
+`AncestryCheckpointIndex.load`; `V|1` fixtures remain only in tests. The
+CR-1/CR-4 decision brief is plan §16.30.
