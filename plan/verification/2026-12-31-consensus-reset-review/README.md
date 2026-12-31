@@ -413,3 +413,235 @@ local scratch path.
   not performed here.
 - PostgreSQL-backed tests were exercised by `mvn -B verify`; any environment
   limitation or full-run failure is recorded in the command result above.
+
+## Follow-up review C1-C8 verification (initial working tree, superseded by K1-K6)
+
+Branch `consensus-reset`, baseline through `bde091125` plus the existing
+uncommitted I1/I2 and C2-C8 working-tree changes. No commit was created by this
+initial pass; the follow-up review K1-K6 below corrected it and committed the
+tree as `6deeb536f`. **The preliminary imported stake-history seeding
+(`ImportedStakeHistory`, `Fold.seeded`, import-completion seeding and
+seeded-checkpoint acceptance) described in the initial bullets below was
+removed in `6deeb536f` because C1/I3 was never approved.** The current
+commit-bound hashes are in the K1-K6 section below; the hashes in this section
+describe the superseded uncommitted tree. Review record:
+`plan/consensus-review-2026-12-31.md`; plan disposition: plan §16.27.
+
+C1 (I3) is **not implemented** because both candidate designs change block
+acceptance and need explicit user approval. C2-C8 are validation/fail-closed
+fixes in `bigt-ai-servercore`; no consensus-rule change, genesis change,
+production reset, upgrade, deployment, image push or chain re-cut was performed.
+
+### Findings fixed
+
+- **C2:** `AncestryFold.fromFloor` records the floor window start as
+  `historyStart`; `AncestryCheckpointIndex.ensureSnapshot` does not persist a
+  fold with `historyStart > 0`. (The initial pass also added a `seeded` flag;
+  it was removed by K1.)
+- **C3:** live `checkpointFold` ignores a shortened `historyStart > 0`
+  checkpoint and continues to cumulative history/genesis or defers at the
+  floor; snapshot-root reads keep the verified floor window.
+- **C4:** `completeHistoryBelow` requires a cumulative lower checkpoint,
+  distinguishes pruned (`PrunedAncestryException`) from missing/unreadable
+  (`TransientCheckException`) lower history and never falls back to the floor
+  window; `floorAtOrBelow` uses era-aware `loadCurrentFloorBaseline` instead of
+  raw `SnapfloorState.loadFloor()`.
+- **C5:** `BranchIssuance` no longer trusts the node-local issuing index on
+  imported history; imported issuers resolve from authenticated `tokens`
+  membership of the verified current floor and defer on missing/mismatched
+  membership. Follow-up K2 closed the present-block-row and missing-index
+  cases.
+- **C6:** `AncestryFold.walk` era overloads resolve the configured era through
+  `AncestryCheckpointIndex.resolveExpectedEraId`; `BlockStoreInterface` and
+  `DatabaseFullBlockStoreBase` carry `snapshotExpectedEraId()`;
+  `StoreService` copies the configured `SnapshotRuntimeSettings` era onto every
+  created store, covering `StakeService.branchFoldFor`, `SlotService`,
+  `CasperService`, `DatabaseFullBlockStore` and `ensureSnapshot`.
+- **C7:** `BlockService.isPreFloorKafkaRecord` only suppresses a non-fallback,
+  partition-bound, valid positive-floor marker record whose block position is
+  strictly below the floor. A floor-height beacon/container, floor+1 record,
+  unbound partition and unknown chainlength are processed.
+- **C8:** `completeHistoryBelow` uses the same confirmed-genesis criterion as
+  `walkFacts` (`getRewardChainLength == 0` and
+  `CanonicalConfirmation.isConfirmed(cursor, store, 0L)`).
+
+### Fixture updates exposed by the broad run
+
+The first broad non-DB servercore run surfaced five errors in
+`LocalFloorServiceTest`, `KafkaFloorOffsetMarkerTest` and
+`KafkaFloorOffsetTrackerTest`: their minimal fixture stores returned no
+`NetworkParameters`, while that initial pass's (now removed) import-completion
+seeding required `slotsPerEpoch`. The three fixtures now supply `TestParams`
+with the fixture `SLOTS`; the current tree no longer seeds on import (K1).
+No production behavior was relaxed for missing parameters.
+
+### Commands and results
+
+| Command | Tree | Exit | Result |
+|---|---|---|---|
+| `mvn -B -q -pl bigt-ai-servercore -am -Dtest='LocalFloorServiceTest,KafkaFloorOffsetMarkerTest,KafkaFloorOffsetTrackerTest,AncestryFoldFloorHistoryTest,BranchIssuanceFloorMembershipTest,BlockServiceKafkaMarkerTest,FloorTerminatorReadTest,AncestryCheckpointIndexFloorTest' -Dsurefire.failIfNoSpecifiedTests=false test` | working tree (initial pass) | 0 | 64 tests per its own per-class counts (the recorded "78" was inconsistent); corrected per-class counts for the current tree are in the K1-K6 table below) |
+| `mvn -B -q -pl bigt-ai-servercore -am -Dtest='SnapshotLiveReadinessTest,SnapshotRuntimeBootstrapTest,SnapshotRuntimeCoordinatorTest,SnapshotSyncServiceTest,SnapshotImportCoordinatorTest,VerifiedFloorBaselineTest,SnapshotSyncDbTest,HistoryWindowPruneUnitTest' -Dsurefire.failIfNoSpecifiedTests=false test` | working tree | 0 | `BUILD SUCCESS`: 112 tests, 0 failures, 0 errors (7 + 15 + 13 + 21 + 35 + 10 + 3 + 8) |
+| `mvn -B -q -DskipTests package` | working tree | 0 | all-module package succeeded |
+| `helper/check-layer-deps.sh` | working tree | 0 | `layer-dependency guard: OK` |
+| `git diff --check` | working tree | 0 | no whitespace errors |
+
+The broad runtime verification `mvn -B verify` was not run in the initial pass
+(it requires the PostgreSQL environment and is a long full-reactor run). It was
+completed for the follow-up K1-K6 pass below.
+
+### Artifact SHA-256 hashes (superseded initial uncommitted tree)
+
+| File | SHA-256 |
+|---|---|
+| `bigt-ai-servercore/src/main/java/net/bigtai/server/service/AncestryFold.java` | `a70a1bcffc0401e5bc50bf692c5e570f984d139d37658f89a663be3359665b55` |
+| `bigt-ai-servercore/src/main/java/net/bigtai/server/service/AncestryCheckpointIndex.java` | `2df146c32c248f958fcb9402322028f1bd662e4012f7492a597dd5b58655234b` |
+| `bigt-ai-servercore/src/main/java/net/bigtai/server/service/BranchIssuance.java` | `3c3312584faee1db22aef41cd84d36fdbdd15587eef56c9c82a03690a51f3d0c` |
+| `bigt-ai-servercore/src/main/java/net/bigtai/server/service/BlockService.java` | `fb98da87a1319844159daf36a219dc32b596c14a9612c9e7a4045aed62390ae0` |
+| `bigt-ai-servercore/src/main/java/net/bigtai/server/service/StoreService.java` | `29253989985c2b5714854ddf646691c7b134e58c22c4b74bf59343bed6680cf3` |
+| `bigt-ai-servercore/src/main/java/net/bigtai/server/service/ImportedStakeHistory.java` | `755d064a0d5911d494c6aa9803a06f2a8be7987bf23143622297fb314c02187d` |
+| `bigt-ai-servercore/src/main/java/net/bigtai/store/BlockStoreInterface.java` | `5d633ff33b6785a03611216e0d88d89e7af5022af7dd5cfb3c774fd21df73c09` |
+| `bigt-ai-servercore/src/main/java/net/bigtai/store/DatabaseFullBlockStoreBase.java` | `a4df6bafc6255adb3c37d18063f642d0c7be02f7f1086efcf69f2ba3fa3ee7dd` |
+| `bigt-ai-servercore/src/test/java/net/bigtai/server/service/AncestryFoldFloorHistoryTest.java` | `4424a86c882627d1ca16dd6fed104751f55fa16bddd052cc757e673ad8b88f91` |
+| `bigt-ai-servercore/src/test/java/net/bigtai/server/service/AncestryCheckpointIndexFloorTest.java` | `2ab9165f85bc688fd05b15dd5890c25abd74d9bef9ab24bdc31e15285aca07e7` |
+| `bigt-ai-servercore/src/test/java/net/bigtai/server/service/BlockServiceKafkaMarkerTest.java` | `cb8731ac58d6a9e65a2bba1df11f9b767a661aa0232c0690ce3df41e411a91b7` |
+| `bigt-ai-servercore/src/test/java/net/bigtai/server/service/BranchIssuanceFloorMembershipTest.java` | `90698c54a04549adf148dd51797863a75ccede2e151481a6d1f469bc3e516d20` |
+| `bigt-ai-servercore/src/test/java/net/bigtai/server/service/FloorTerminatorReadTest.java` | `ad81d3ef911da194fdebb513d66c13457f7d3eff62c40bcb3cd30ce05259d48d` |
+| `bigt-ai-servercore/src/test/java/net/bigtai/store/VerifiedFloorFixture.java` | `fc659f0eba4a8acafb987adc5c3491d73fa947459363d517b7beb99ee16af814` |
+| `bigt-ai-servercore/src/test/java/net/bigtai/store/LocalFloorServiceTest.java` | `72ff36d2f8c2489cb4bdd3801699e98f9a42c21f77127186340c6e9a9457c454` |
+| `bigt-ai-servercore/src/test/java/net/bigtai/store/KafkaFloorOffsetMarkerTest.java` | `1eb51e827386c106e419b9acd596fdcaf44c5e79d4fdb9ed0fe01fee934710fe` |
+| `bigt-ai-servercore/src/test/java/net/bigtai/store/KafkaFloorOffsetTrackerTest.java` | `178c7eb76a000af5927fcfd10201f77552aef10130f5d024a9d134ec4f9be537` |
+
+Logs: `c_nondb_tests.log` (first broad run with 5 fixture errors) and
+`c_nondb_tests2.log` (rerun after the fixture fix, 275 test-class summaries,
+0 failures, stopped at `PrewarmElectionBypassIT`) and `c_nondb_tests3.log`
+(`!*IT` rerun, 482 test-class summaries, 0 failures, stopped at
+`FullAttackSuite`) under the local scratch path.
+
+### Open item
+
+C1 (I3) remains the only open finding. Imported validators are unsupported
+until the user approves either authenticated-membership seeding or the validator
+exclusion window; both are block-acceptance-affecting and require a
+fresh-genesis note. Separately, nodes that already ran with local floor advance
+before this pass and hold shortened `ancckpt/fold_*` rows (including rows from
+the removed preliminary seeded fold) must be rebuilt from full history before
+validating.
+
+## Follow-up review of the C1-C8 fixes: K1-K6 verification (commit `6deeb536f`)
+
+A read-only review of the C1-C8 implementation found six follow-up issues
+(K1-K6), dispositioned in plan §16.28 and fixed in commit `6deeb536f`
+(`fix(consensus): tighten floor-history live reads and issuance membership`).
+Review record: `plan/consensus-review-2026-12-31.md`. Scope remains
+validation/fail-closed and chain-agnostic; no L0 deployment/consensus rule,
+genesis rule, production script, image, chain reset or new activation epoch was
+changed or pushed. **C1 (I3) remains open and needs explicit user design
+approval.**
+
+### Findings fixed
+
+- **K1 (C1/I3 unapproved seeding):** Removed `ImportedStakeHistory`, the
+  `SnapfloorCoreJournal.writeCompletion` seeding call, `Fold.seeded` and all
+  seeded-checkpoint acceptance. Import completion writes only the verified
+  floor terminator; a snapshot-imported floor now defers on live consensus
+  reads (`AncestryFold.checkpointFold`), while snapshot-root
+  `walkFromVerifiedFloor` keeps the authenticated floor window. Tests:
+  `LocalFloorServiceTest.snapshotImportCompletionDoesNotSeedAStakeHistoryFold`
+  (drives `SnapfloorCoreJournal.writeCompletion` and asserts no `fold_<C>`),
+  `AncestryFoldFloorHistoryTest.snapshotImportedFloorDoesNotUseOrPersistAWindowedFold`
+  (legacy `W|start|1` fold ignored and never persisted),
+  `AncestryFoldFloorHistoryTest.snapshotImportDoesNotSeedPreWindowHistory`,
+  `SnapshotSyncDbTest` (live fold defers after real PostgreSQL import;
+  snapshot-root window still terminates at the floor).
+- **K2 (C5 partial):** `BranchIssuance` now decides below-window only from the
+  fold window (`historyStart > 0`) and authenticated floor `tokens` membership,
+  never from local block absence. Every non-confirmed local issuer resolves
+  through membership even when its block row is present; a missing local index
+  scans the authenticated floor `token` module image for the unique matching
+  token row, allows proven absence, and defers on unreadable/missing/ambiguous
+  membership or baseline mismatch. Tests:
+  `BranchIssuanceFloorMembershipTest` (7 tests).
+- **K3 (C3 shared predicate):** Added
+  `AncestryCheckpointIndex.Fold.usableForLiveConsensus()` (`historyStart == 0`)
+  and applied it to live `AncestryFold.checkpointFold`,
+  `DatabaseFullBlockStore` active-set ancestry, `HistoryWindowPruner` brfact
+  coverage and `CasperService` finality scans. `ensureSnapshot` returns
+  whether a cumulative snapshot is stored; `recordConfirmedBeacon` no longer
+  writes a dangling pointer or propagates an unusable parent checkpoint. Tests:
+  `HistoryWindowPruneUnitTest.shortenedFoldDoesNotAuthorizeBrfactCleanup`,
+  `FoldLedgerEquivalenceTwoStoreDbTest.shortenedFoldDoesNotChangeActiveSetMembership`.
+- **K4 (ImportedStakeHistory row trust):** Removed with K1; no imported
+  pre-window lifecycle is trusted or derived. Imported issuance uses only the
+  authenticated floor `tokens` image (K2).
+- **K5 (C6 tests):** `StoreServiceFactoryTest` verifies the configured
+  `SnapshotRuntimeSettings` era is copied onto created stores and absent
+  settings leave it null; `DatabaseFullBlockStoreFloorEraDbTest` (real
+  PostgreSQL) accepts an era-7 verified floor with no pre-floor bodies on
+  `getActiveStakeDepositsOnAncestryForValidation`, fails closed on an era
+  mismatch, and keeps era-0/no-era behavior unchanged.
+- **K6 (evidence):** Committed the code/test tree as `6deeb536f`; full-reactor
+  `mvn -B verify` with PostgreSQL, all-module package, layer guard and
+  `git diff --check` are recorded below with commit-bound hashes and corrected
+  per-class test counts.
+
+### Commands and results
+
+| Command | Tree | Exit | Result |
+|---|---|---|---|
+| `mvn -B -q -DskipTests package` | `6deeb536f` | 0 | package succeeded |
+| `mvn -B -pl bigt-ai-servercore -am -Dtest='AncestryFoldFloorHistoryTest,BranchIssuanceFloorMembershipTest,AncestryCheckpointIndexFloorTest,StoreServiceFactoryTest,HistoryWindowPruneUnitTest,LocalFloorServiceTest,BlockServiceKafkaMarkerTest,FloorTerminatorReadTest,KafkaFloorOffsetMarkerTest,KafkaFloorOffsetTrackerTest' -Dsurefire.failIfNoSpecifiedTests=false test` | `6deeb536f` | 0 | `BUILD SUCCESS`: 81 tests, 0 failures, 0 errors, 0 skipped (AncestryFoldFloorHistory 10, BranchIssuanceFloorMembership 7, AncestryCheckpointIndexFloor 15, StoreServiceFactory 3, HistoryWindowPruneUnit 9, LocalFloorService 16, BlockServiceKafkaMarker 3, FloorTerminatorRead 5, KafkaFloorOffsetMarker 11, KafkaFloorOffsetTracker 2) |
+| `mvn -B -pl bigt-ai-servercore -am -Dtest='FoldLedgerEquivalenceTwoStoreDbTest,DatabaseFullBlockStoreFloorEraDbTest,SnapshotSyncDbTest' -Dsurefire.failIfNoSpecifiedTests=false test` | `6deeb536f` | 0 | `BUILD SUCCESS`: 10 tests, 0 failures, 0 errors, 0 skipped (FoldLedgerEquivalenceTwoStoreDbTest 4, DatabaseFullBlockStoreFloorEraDbTest 3, SnapshotSyncDbTest 3) |
+| `mvn -B verify` | `6deeb536f` | 0 | `BUILD SUCCESS` (36:37): core 681 (8 skipped); servercore 1918 unit + 16 IT; bridge 294; layer0-server 292 unit (10 skipped) + 98 IT (1 skipped); l1-order-server 274 unit (8 skipped) + 3 IT; l1-payment-server 8; l1-social-server 66; 0 failures, 0 errors |
+| `helper/check-layer-deps.sh` | `6deeb536f` | 0 | `layer-dependency guard: OK` |
+| `git diff --check` | `6deeb536f` + docs | 0 | no whitespace errors |
+
+Logs: `verify_6deeb536f.log` (full reactor), `c_targeted.log` /
+`c_targeted2.log` (pre-commit targeted runs, fixed after fixture adjustments),
+`snapshot_sync_db.log` and `k_targeted.log` / `k_db_targeted.log` under the
+local scratch path.
+
+### Artifact SHA-256 hashes (commit `6deeb536f`)
+
+| File | SHA-256 |
+|---|---|
+| `bigt-ai-servercore/src/main/java/net/bigtai/server/service/AncestryCheckpointIndex.java` | `57d6950f523003c2f33f4ef892282f78de8e8347bc7c6c315044a6be1aa57603` |
+| `bigt-ai-servercore/src/main/java/net/bigtai/server/service/AncestryFold.java` | `fc40e5855e9749a59d3bb106de9f5a8c5483d307744e3d3c1b512b02ab4bc9db` |
+| `bigt-ai-servercore/src/main/java/net/bigtai/server/service/BlockService.java` | `fb98da87a1319844159daf36a219dc32b596c14a9612c9e7a4045aed62390ae0` |
+| `bigt-ai-servercore/src/main/java/net/bigtai/server/service/BranchIssuance.java` | `3f001fe5aefd7748f8029f6a1bf415f2cda980b439af7785e6a40ca7b80097eb` |
+| `bigt-ai-servercore/src/main/java/net/bigtai/server/service/CasperService.java` | `78462dd9a76ef2d1189404a4971f869f20fcd115ecf53904f5889af6e9d95d06` |
+| `bigt-ai-servercore/src/main/java/net/bigtai/server/service/HistoryWindowPruner.java` | `424d6dd1ed220c0eaa44504a9aeb7ef494412b365391876f10506feb343cff84` |
+| `bigt-ai-servercore/src/main/java/net/bigtai/server/service/StakeService.java` | `fdcd30aa550e711985497e6b567da8c5dcce13aa60ee2a96ebd8bd5ccf8f34bc` |
+| `bigt-ai-servercore/src/main/java/net/bigtai/server/service/StoreService.java` | `29253989985c2b5714854ddf646691c7b134e58c22c4b74bf59343bed6680cf3` |
+| `bigt-ai-servercore/src/main/java/net/bigtai/server/service/base/SettlementReferences.java` | `3c4a85d64d972023d2eb40ad89d02b64cd9f6b707e52317be3912eacd8c1942e` |
+| `bigt-ai-servercore/src/main/java/net/bigtai/store/BlockStoreInterface.java` | `5d633ff33b6785a03611216e0d88d89e7af5022af7dd5cfb3c774fd21df73c09` |
+| `bigt-ai-servercore/src/main/java/net/bigtai/store/DatabaseFullBlockStore.java` | `67ba5595f39ae35b0a06ec9e2a55bbbfaf6d16776aee46f5199fd4e3ad616298` |
+| `bigt-ai-servercore/src/main/java/net/bigtai/store/DatabaseFullBlockStoreBase.java` | `a4df6bafc6255adb3c37d18063f642d0c7be02f7f1086efcf69f2ba3fa3ee7dd` |
+| `bigt-ai-servercore/src/main/java/net/bigtai/store/SnapshotCanonicalPosRules.java` | `a8f4900eb0ff5d11dc989afe9e9a9851b11d2708d0cffef4f19bb4432ad60e13` |
+| `bigt-ai-servercore/src/main/java/net/bigtai/store/SnapshotComputation.java` | `b2ac73206a3974e459d1a9eeb40b0df0535e5cb3a388711287170d153a933845` |
+| `bigt-ai-servercore/src/main/java/net/bigtai/store/SnapshotFeeAccounting.java` | `3cc8436120014368c924d65913a285c01d19b51d625bc145620af8e0a9a445ce` |
+| `bigt-ai-servercore/src/main/java/net/bigtai/store/SnapshotStateCollector.java` | `414bb0a105c5c79ee12d88cd27c4c9c2bd6d42722639fdefe0082af12503e110` |
+| `bigt-ai-servercore/src/test/java/net/bigtai/server/service/AncestryCheckpointIndexFloorTest.java` | `2ab9165f85bc688fd05b15dd5890c25abd74d9bef9ab24bdc31e15285aca07e7` |
+| `bigt-ai-servercore/src/test/java/net/bigtai/server/service/AncestryFoldFloorHistoryTest.java` | `98f48faf3e5cf0dcef08c989917ebda1e171d520b77126e063d593d2a33ff18a` |
+| `bigt-ai-servercore/src/test/java/net/bigtai/server/service/BlockServiceKafkaMarkerTest.java` | `cb8731ac58d6a9e65a2bba1df11f9b767a661aa0232c0690ce3df41e411a91b7` |
+| `bigt-ai-servercore/src/test/java/net/bigtai/server/service/BranchIssuanceFloorMembershipTest.java` | `9126fb5be359def3635500bd5fe4a5a1d786043b33431c1149d615dc059a3996` |
+| `bigt-ai-servercore/src/test/java/net/bigtai/server/service/FloorTerminatorReadTest.java` | `ad81d3ef911da194fdebb513d66c13457f7d3eff62c40bcb3cd30ce05259d48d` |
+| `bigt-ai-servercore/src/test/java/net/bigtai/server/service/HistoryWindowPruneUnitTest.java` | `00afd588cd839355c9bb1305777ee7a8f96d4f39d6cb9c1a153d46e82a16cda6` |
+| `bigt-ai-servercore/src/test/java/net/bigtai/server/service/SnapshotSyncDbTest.java` | `e62d108515776bc4a818e3afe056448965fd86fb5bf5792d18ddbed3f09ac371` |
+| `bigt-ai-servercore/src/test/java/net/bigtai/server/service/StoreServiceFactoryTest.java` | `a525831f76d317d0138a685f181727f16f715044fbfc083be1ac22ddf8590871` |
+| `bigt-ai-servercore/src/test/java/net/bigtai/store/DatabaseFullBlockStoreFloorEraDbTest.java` | `db5938ce42730fcf606b63d7b0246a0fb2c6d9700a103d67f2f43142a5e5c629` |
+| `bigt-ai-servercore/src/test/java/net/bigtai/store/FoldLedgerEquivalenceTwoStoreDbTest.java` | `debf48cb5e36f86f0dd79fba9172a23dc39b727749af6674a4dcb0c5c1a4b33c` |
+| `bigt-ai-servercore/src/test/java/net/bigtai/store/KafkaFloorOffsetMarkerTest.java` | `1eb51e827386c106e419b9acd596fdcaf44c5e79d4fdb9ed0fe01fee934710fe` |
+| `bigt-ai-servercore/src/test/java/net/bigtai/store/KafkaFloorOffsetTrackerTest.java` | `178c7eb76a000af5927fcfd10201f77552aef10130f5d024a9d134ec4f9be537` |
+| `bigt-ai-servercore/src/test/java/net/bigtai/store/LocalFloorServiceTest.java` | `07b188cc57a42790c3d1656c60fb9496a1ec2ebe49fa12f0703e307d38c314a4` |
+| `bigt-ai-servercore/src/test/java/net/bigtai/store/VerifiedFloorFixture.java` | `fc659f0eba4a8acafb987adc5c3491d73fa947459363d517b7beb99ee16af814` |
+| `bigt-ai-servercore/src/main/java/net/bigtai/store/SnapfloorCoreJournal.java` | `26702db464d8b17d72c980d19ff4951eb5b6f3b38a5050306c0e81b151f42acd` |
+
+Hashes were computed with `git show 6deeb536f:<file> | sha256sum`.
+
+### Remaining open item
+
+C1 (I3) remains open and is the only block-acceptance-affecting item: imported
+validators are unsupported until the user approves authenticated-membership
+seeding or the validator exclusion window (both need a fresh-genesis note).
+Nodes holding any pre-fix shortened or seeded `ancckpt/fold_*` row must be
+rebuilt from full history before validating.

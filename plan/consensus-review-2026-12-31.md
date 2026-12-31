@@ -100,3 +100,69 @@ Existing nodes with a persisted floor written before this pass lack the
 the intended fail-closed behaviour for U3; applying this build to an existing
 chain's node-local `snapfloor` state requires explicit operator confirmation
 (re-seeding or re-importing a verified floor) and was not performed here.
+
+## Follow-up review I1-I3 (2026-12-31)
+
+No genesis rule, activation epoch, production script or image is changed. With
+no verified floor on the node (`snapshot.enabled=false`, the default), the
+ancestry fold behaves exactly as before.
+
+| Finding | Status | Summary |
+|---|---|---|
+| I1 (critical, floor nodes): live consensus used the windowed floor terminator as complete history | Fixed for locally produced floors | `AncestryFold.walk` stopped at `floor_<C>`, which carries only `W_confirmed` = 4688 chainlengths, while the withdrawal delay is 8192 slots. Older stake generations disappeared from the live fold used by withdrawals, slashing, replay checks and the active set, so a floor node could decide differently from a node without a floor. `AncestryCheckpointIndex.ensureSnapshot` then saved the shortened fold as a cumulative checkpoint. Live `walk` now continues below a `FLOOR_SOURCE_LOCAL` floor to the cumulative checkpoint or genesis, and an unreadable link defers. Snapshot-root code keeps the window through the separate `walkFromVerifiedFloor`. Test: `AncestryFoldFloorHistoryTest`. |
+| I2 (high, floor nodes): Kafka offset marker dropped blocks beyond the floor | Fixed | Offsets are arrival order. A late or republished old block could bind the floor to an offset above newer blocks, which were then acknowledged without being stored. `BlockService.isPreFloorKafkaRecord` now also requires the block's own chainlength to be known and at/below the marker floor. Test: `BlockServiceKafkaMarkerTest`. |
+| I3 (critical, snapshot-imported nodes): the same history loss as I1 | **Open: needs a design decision** | An imported node has no history below its floor, so the I1 fix cannot recover it. Pre-window generations must be seeded into the live fold from authenticated snapshot rows, or imported nodes must stay out of validation until a full withdrawal delay has passed since the floor. Do not run a snapshot-imported node as a validator until this is resolved. |
+
+A node that already ran with `snapshot.localFloorAdvanceEnabled=true` before
+this fix may hold shortened `ancckpt/fold_*` rows. The fix does not repair them;
+rebuild such a node from full history before it validates.
+
+## Follow-up review C1-C8 (2026-12-31)
+
+A read-only follow-up review of the same tree restated I3 as C1 and added C2-C8
+on the uncommitted I1/I2/floor-era work. Disposition is recorded in plan
+§16.27; evidence is in
+`plan/verification/2026-12-31-consensus-reset-review/README.md`. C1 is still
+open and intentionally not implemented; C2-C8 are resolved in the working tree
+as validation/fail-closed, chain-agnostic fixes. No production reset, upgrade,
+deployment, image push or chain re-cut was performed.
+
+| # | Severity | Finding | Status | Resolution |
+|---|---|---|---|---|
+| C1 | Critical | I3 remains open: a snapshot-imported floor ends live history at the `W_confirmed` window while the withdrawal delay is longer, so an imported validator can decide differently from a full node. | **open, design decision required** | Not implemented. Both candidate designs change block acceptance and need explicit user approval: (a) seed pre-window stake generations, exits/slashes and release state from authenticated `VerifiedFloorBaseline` membership plus canonical transitions above the floor, or (b) gate imported nodes out of validation/attestation/proposal until the floor is at least one withdrawal delay old. Do not run a snapshot-imported node as a validator until resolved. |
+| C2 | Critical | A floor-window fold was persisted as a cumulative checkpoint (`historyStart == 0`) by `ensureSnapshot`. | resolved | `AncestryFold.fromFloor` records the window start as `historyStart`; `ensureSnapshot` skips any fold with `historyStart > 0` and reports whether a cumulative checkpoint exists; `Fold` has no seeded mode and `usableForLiveConsensus()` requires `historyStart == 0`. Follow-up K1 removed the unapproved seeded fold code. Tests: `snapshotImportedFloorDoesNotUseOrPersistAWindowedFold`, `snapshotImportDoesNotSeedPreWindowHistory`, `snapshotImportCompletionDoesNotSeedAStakeHistoryFold`. |
+| C3 | High | Live walk trusted a shortened persisted `fold_*` checkpoint. | resolved | Live `checkpointFold` ignores every checkpoint not `usableForLiveConsensus()`; the same shared predicate gates `DatabaseFullBlockStore` active-set ancestry, `HistoryWindowPruner` coverage and `CasperService` finality; snapshot-root keeps the verified floor-window read. Follow-up K3 also fixed the dangling `recordConfirmedBeacon` index pointer. Pre-fix shortened rows are ignored and require an operator rebuild from full history. Tests: `shortenedPersistedCheckpointIsIgnoredByLiveWalk`, `localFloorDoesNotHideStakeHistoryBelowItsWindow`, `shortenedFoldDoesNotAuthorizeBrfactCleanup`, `shortenedFoldDoesNotChangeActiveSetMembership`. |
+| C4 | High | `completeHistoryBelow` accepted any lower checkpoint and the local floor silently fell back to the window on missing history; snapshot-root floor identity was read raw. | resolved | Local floors continue below only through a cumulative (`historyStart == 0`) checkpoint; missing/pruned lower history throws `PrunedAncestryException`/`TransientCheckException` with no window fallback. Snapshot-root `floorAtOrBelow` verifies through `AncestryCheckpointIndex.loadCurrentFloorBaseline` (era-aware). A snapshot-imported floor without an approved live history defers. Tests: `floorWithoutLowerHistoryDefersAndSnapshotRootKeepsTheWindow`, `unreadableLowerHistoryDefersInsteadOfFallingBackToTheWindow`, `snapshotRootDoesNotTrustAnUnverifiedFloor`. |
+| C5 | High | `BranchIssuance` trusted the node-local issuance index on imported windows. | resolved | Follow-up K2 removed all local-index decisions on a windowed fold: every non-confirmed local issuer resolves through authenticated `tokens` floor membership regardless of local block presence, and a missing local index scans the authenticated floor `token` image (unique match, proven absence, or deferral on unreadable/missing/ambiguous membership). Membership/baseline absence or mismatch defers. Tests: `BranchIssuanceFloorMembershipTest` (7 tests). |
+| C6 | High | Configured snapshot era was not threaded into live `AncestryFold.walk`/branch-fold call sites. | resolved | `AncestryFold.walk` gained explicit era overloads; `resolveExpectedEraId` accepts explicit era, falls back to `store.snapshotExpectedEraId()`, keeps unknown/era-0 behavior unchanged, and wraps runtime failures as deferral. `StoreService` copies the configured era onto every created store. Explicit/configured mismatch fails closed. Follow-up K5 added `StoreServiceFactoryTest` era-propagation tests and `DatabaseFullBlockStoreFloorEraDbTest` for the real store live path. Tests: `storeConfiguredEraIsThreadedIntoLiveFoldAndEnsureSnapshot`, `slotServiceSeatBasisWalkUsesStoreConfiguredEra`, `storeConfiguredEraIsUsedByNoEraLiveFinalityAndMismatchFailsClosed`, `StoreServiceFactoryTest`, `DatabaseFullBlockStoreFloorEraDbTest`. |
+| C7 | Medium | Kafka pre-floor skip used an unverified header claim and over-broad floor check. | resolved | Suppression now requires a non-fallback marker decision, a valid positive-floor marker bound to the record partition, and a known block position strictly below the floor (`0 <= lastMiningRewardBlock < floorChainlength`). Non-beacon blocks built on the floor, floor beacons, unbound partitions and unknown positions are never dropped. Tests: `BlockServiceKafkaMarkerTest`. |
+| C8 | Low | `completeHistoryBelow` treated chainlength 0 as genesis without the `walkFacts` confirmed-genesis criterion. | resolved | Uses `getRewardChainLength == 0` plus `CanonicalConfirmation.isConfirmed(cursor, store, 0L)`, matching `walkFacts`; otherwise defers. Caching was considered and not added because floor advance or a late confirmation invalidates it and the cumulative checkpoint is at most one stride away. |
+
+C1 remains the only open block-acceptance-affecting finding from this review. A
+node that ran with local floor advance before this fix and holds shortened
+`ancckpt/fold_*` rows (including rows from the removed preliminary seeded
+fold) must be rebuilt from full history before it validates.
+
+## Follow-up review of the C1-C8 fixes (2026-12-31): K1-K6
+
+A read-only review of the C1-C8 implementation found six follow-up issues,
+dispositioned in plan §16.28 and fixed in commit `6deeb536f`
+(`fix(consensus): tighten floor-history live reads and issuance membership`).
+Evidence, commands, counts and commit-bound SHA-256 hashes are in
+`plan/verification/2026-12-31-consensus-reset-review/README.md`. Scope remains
+validation/fail-closed and chain-agnostic; no L0 deployment/consensus rule,
+genesis rule, production script, image, chain reset or new activation epoch
+was changed.
+
+| # | Severity | Finding | Status | Resolution |
+|---|---|---|---|---|
+| K1 | Critical | C1/I3 was implemented in the tree despite being documented open: `SnapfloorCoreJournal.writeCompletion` seeded `fold_<C>` via `ImportedStakeHistory`, live `checkpointFold` accepted `seeded` windowed checkpoints, and a snapshot floor without one threw. | resolved by removal; C1 still open | Removed `ImportedStakeHistory`, the import-completion call, `Fold.seeded` and all seeded-checkpoint acceptance. Import completion now writes only the verified floor terminator; a snapshot-imported floor defers on live reads. `LocalFloorServiceTest.snapshotImportCompletionDoesNotSeedAStakeHistoryFold` drives `SnapfloorCoreJournal.writeCompletion`; `AncestryFoldFloorHistoryTest.snapshotImportedFloorDoesNotUseOrPersistAWindowedFold` rejects even a legacy `W|start|1` fold. C1 still requires the user's design approval. |
+| K2 | High | C5 was partial: an authenticated floor issuer whose block row was present locally fell through to `branchIsAuthoritative(...) -> null`; a null local index never consulted membership. | resolved | `BranchIssuance` now decides below-window from the fold window (`historyStart > 0`) plus authenticated `tokens` membership, never block absence. Every non-confirmed local issuer is membership-checked; a missing local index scans the authenticated floor `token` module image, allows proven absence, and defers on unreadable/missing/ambiguous rows. Tests: `BranchIssuanceFloorMembershipTest` (7 tests). |
+| K3 | High | C3 was not applied to every live checkpoint reader: `DatabaseFullBlockStore` active-set ancestry and `HistoryWindowPruner` coverage loaded any `fold_*`; `recordConfirmedBeacon` left a dangling index pointer when `ensureSnapshot` refused. | resolved | Added shared `Fold.usableForLiveConsensus()` (`historyStart == 0`) and used it in live `checkpointFold`, active-set ancestry, brfact coverage and Casper finality. `ensureSnapshot` returns persistence status; `recordConfirmedBeacon` only points at a persisted cumulative checkpoint. Tests: `shortenedFoldDoesNotAuthorizeBrfactCleanup`, `shortenedFoldDoesNotChangeActiveSetMembership`. |
+| K4 | High | `ImportedStakeHistory` trusted every pre-window `pos_state` row without proving confirming-beacon ancestry and validated only deposit rows. | resolved by removal | Moot after K1 removed the class. No imported pre-window lifecycle is trusted or derived. |
+| K5 | Medium | C6 tests did not prove `StoreService` copies the configured era onto created stores and had no era-7/era-0 `DatabaseFullBlockStore` live-path test. | resolved | Added `StoreServiceFactoryTest` era-copy/absent tests and `DatabaseFullBlockStoreFloorEraDbTest` (real PostgreSQL: era-7 accepted, mismatch fails closed, era-0/no-era unchanged). |
+| K6 | Medium | Full-reactor `mvn -B verify` was missing, the tree was uncommitted with no commit-bound hashes, and the targeted count did not match its per-class sum. | resolved | Committed `6deeb536f`; full `mvn -B verify` with PostgreSQL, all-module package, layer guard and `git diff --check` passed; README records corrected per-class counts and commit-bound SHA-256 hashes. |
+
+C1 remains the only open block-acceptance-affecting item. The removed seeded
+checkpoint path is gone from the tree; a node holding any pre-fix shortened or
+seeded `ancckpt/fold_*` row must be rebuilt from full history before validating.
