@@ -36,6 +36,8 @@ import net.bigtai.core.UserData;
 import net.bigtai.core.Utils;
 import net.bigtai.exception.BlockStoreException;
 import net.bigtai.exception.PrunedHistoryException;
+import net.bigtai.params.NetworkParameters;
+import net.bigtai.params.TestParams;
 import net.bigtai.server.data.TransientCheckException;
 import net.bigtai.state.SnapshotConstants;
 import net.bigtai.state.SnapshotRecords;
@@ -46,6 +48,7 @@ import net.bigtai.state.SnapshotRecords.SnapshotFloor;
 import net.bigtai.state.StateRows;
 import net.bigtai.state.StateTree;
 import net.bigtai.store.BlockStoreInterface;
+import net.bigtai.store.VerifiedFloorFixture;
 
 /**
  * Snapshot/pruned-history visibility for the read-only security queries.
@@ -69,6 +72,7 @@ class SecurityQueryServiceTest {
     private static final class Fixture {
         final BlockStoreInterface store = mock(BlockStoreInterface.class);
         final Map<String, byte[]> posState = new HashMap<>();
+        final NetworkParameters params = testParams();
 
         Fixture() throws Exception {
             when(store.getRewardChainLength(any(Sha256Hash.class))).thenReturn(-1L);
@@ -84,6 +88,22 @@ class SecurityQueryServiceTest {
                 return bytes == null ? null : bytes.clone();
             };
             when(store.getPosState(anyString(), anyString())).thenAnswer(posAnswer);
+            when(store.getParams()).thenReturn(params);
+            when(store.getPosStateByServicePrefix(anyString(), anyString())).thenAnswer(inv -> {
+                String base = inv.getArgument(0) + "\0";
+                String prefix = (String) inv.getArgument(1);
+                Map<String, byte[]> out = new HashMap<>();
+                for (Map.Entry<String, byte[]> e : posState.entrySet()) {
+                    if (!e.getKey().startsWith(base)) {
+                        continue;
+                    }
+                    String key = e.getKey().substring(base.length());
+                    if (key.startsWith(prefix)) {
+                        out.put(key, e.getValue().clone());
+                    }
+                }
+                return out;
+            });
         }
 
         void canonicalConfirmed(Sha256Hash blockHash, long beaconChainlength) throws Exception {
@@ -346,6 +366,12 @@ class SecurityQueryServiceTest {
         return out;
     }
 
+    private static NetworkParameters testParams() {
+        TestParams params = new TestParams();
+        params.setSlotsPerEpoch(SLOTS_PER_EPOCH);
+        return params;
+    }
+
     /** Canonical ROW_HASH leaf for a userdata row, per A.1/A.6. */
     private static StateTree.Leaf canonicalLeaf(UserData row) {
         List<Object> values = new ArrayList<>();
@@ -367,46 +393,14 @@ class SecurityQueryServiceTest {
         leaves.sort((a, b) -> Arrays.compareUnsigned(
                 StateTree.keyHash(namespace, a.keyMaterial()),
                 StateTree.keyHash(namespace, b.keyMaterial())));
-        byte[] moduleRoot = StateTree.root(namespace, leaves);
-        List<FloorMembershipImage.ImageLeaf> imageLeaves = new ArrayList<>();
-        List<byte[]> keyHashes = new ArrayList<>();
-        for (StateTree.Leaf leaf : leaves) {
-            imageLeaves.add(new FloorMembershipImage.ImageLeaf(leaf.keyMaterial(),
-                    StateTree.valueHash(leaf.valueBytes())));
-            keyHashes.add(StateTree.keyHash(namespace, leaf.keyMaterial()));
+        VerifiedFloorFixture fixture = VerifiedFloorFixture.localWithModules(f.params,
+                Sha256Hash.wrap(fixed32(201)), FLOOR_CL, FLOOR_CL / SLOTS_PER_EPOCH, FLOOR_SLOT,
+                Map.of("payment", leaves)).seed();
+        for (Map.Entry<String, byte[]> e : fixture.pos.entrySet()) {
+            int slash = e.getKey().indexOf('/');
+            f.posState.put(e.getKey().substring(0, slash) + "\0"
+                    + e.getKey().substring(slash + 1), e.getValue().clone());
         }
-        FloorMembershipImage image = new FloorMembershipImage(moduleRoot, imageLeaves);
-        byte[] keySetDigest = SnapshotRecords.keySetDigest("payment", imageLeaves.size(),
-                keyHashes);
-        FloorMembership.MembershipModule membershipModule =
-                new FloorMembership.MembershipModule("payment", moduleRoot,
-                        imageLeaves.size(), FloorMembershipImage.encodedSize(image.leaves),
-                        keySetDigest);
-        SnapshotFloor.ModuleEntry floorModule = new SnapshotFloor.ModuleEntry("payment", 1L,
-                moduleRoot, new byte[32], imageLeaves.size(), 0L);
-        byte[] stateRoot = SnapshotRecords.stateRoot(List.of(floorModule));
-        byte[] coverageDigest = fixed32(200);
-        byte[] checkpointHash = fixed32(201);
-        SnapshotFloor floor = new SnapshotFloor(SnapshotConstants.SCHEMA_VERSION_BASELINE, 1L,
-                fixed32(202), 0L, "test-chain", fixed32(203), checkpointHash, FLOOR_CL,
-                FLOOR_SLOT, FLOOR_CL / SLOTS_PER_EPOCH, stateRoot, new byte[32], new byte[32],
-                coverageDigest, List.of(floorModule),
-                SnapshotConstants.expectedHeaderAnchorChainlength(FLOOR_CL), fixed32(204),
-                SnapshotFloor.FLOOR_SOURCE_LOCAL, SnapshotFloor.FLAG_VERIFIED);
-        FloorMembership membership = new FloorMembership(stateRoot, coverageDigest, FLOOR_CL,
-                List.of(membershipModule));
-        f.posState.put("snapfloor\0floor", floor.encode());
-        f.posState.put("snapfloor\0membership", membership.encode());
-        f.posState.put("snapfloor\0mtree_payment", image.encode());
-        FloorTerminator terminator = new FloorTerminator(
-                new FloorTerminator.Header(checkpointHash, FLOOR_CL,
-                        FLOOR_CL / SLOTS_PER_EPOCH, FLOOR_SLOT,
-                        FLOOR_CL / SLOTS_PER_EPOCH - 1L, true),
-                List.of(), List.of(), List.of(),
-                new FloorTerminator.DigestRow(stateRoot, new byte[32], new byte[32],
-                        coverageDigest));
-        f.posState.put("ancckpt\0floor_" + Utils.HEX.encode(checkpointHash),
-                terminator.toBytes());
     }
 
     /** Re-encodes the membership image with a different value hash for the first leaf. */
