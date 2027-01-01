@@ -4,6 +4,7 @@ import java.util.EnumMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.LongSupplier;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -24,6 +25,7 @@ import net.bigtai.params.ReqCmd;
 import net.bigtai.params.NetworkParameters;
 import net.bigtai.server.config.ScheduleConfiguration;
 import net.bigtai.server.config.ServerConfiguration;
+import net.bigtai.server.data.TransientCheckException;
 import net.bigtai.store.BlockStoreInterface;
 import net.bigtai.utils.Json;
 import net.bigtai.utils.OkHttp3Util;
@@ -165,10 +167,14 @@ public class ValidatorDutyService {
 
     private long lastDutySlot = -1;
 
-    /** W-1: bounded per-slot retry budget for enforced reads that defer after an allow. */
-    private long enforcedReadSlot = -1;
-    private final Map<ImportedFloorValidatorGate.DutyRole, Integer> enforcedReadAttempts =
-            new EnumMap<>(ImportedFloorValidatorGate.DutyRole.class);
+    /** X-3/Y-2: shared per-role bounded retry budget for enforced reads. */
+    private final RetryBudget enforcedReadRetries =
+            new RetryBudget(ImportedFloorValidatorGate.MAX_PROBES_PER_SLOT);
+
+    /** X-3: test hook for deterministic retry spacing. */
+    void setClockMillis(LongSupplier clock) {
+        enforcedReadRetries.setClockMillis(clock);
+    }
 
     /** W-1/W-3: which read phase is active, so a deferral is attributed correctly. */
     private static final class ReadPhase {
@@ -862,6 +868,10 @@ public class ValidatorDutyService {
         return null;
     }
 
+    /** X-3: builder gate answer plus whether it is a retryable refusal. */
+    public record BuilderGateDecision(boolean builder, boolean retryable) {
+    }
+
     /**
      * True when this node holds block-building rights for the CURRENT slot:
      * the same proposer election (+ bootstrap warmup restriction) that gates
@@ -876,10 +886,46 @@ public class ValidatorDutyService {
      * refs≈1 per sweep, while every replica held its own losing copy).
      */
     public boolean isCurrentBlockBuilder() {
+        return currentBlockBuilderGate().builder();
+    }
+
+    /**
+     * X-3: distinguishes a retryable gate/read refusal from "not the proposer"
+     * so the batch builder does not cache the former for the whole slot.
+     */
+    public BuilderGateDecision currentBlockBuilderGate() {
         if (validatorKey == null || !dutyEnabled || !proposeEnabled) {
-            return false;
+            return new BuilderGateDecision(false, false);
+        }
+        // Y-2: inside the retry gap (or after the slot limit) answer before
+        // opening a store or hashing the membership images. This reads the slot
+        // only after a BUILD refusal has already been recorded.
+        long minGap = RetryBudget.retryGapMillis(networkParameters);
+        LongSupplier builderSlot = () -> {
+            try {
+                return slotService == null ? -1L : slotService.getCurrentSlot();
+            } catch (Exception unreadable) {
+                return -1L;
+            }
+        };
+        RetryBudget.Admission gateAdmission = validatorDutyGate.preStoreAdmission(
+                ImportedFloorValidatorGate.DutyRole.BUILD, builderSlot, minGap);
+        if (gateAdmission == RetryBudget.Admission.EXHAUSTED) {
+            return new BuilderGateDecision(false, false);
+        }
+        if (gateAdmission == RetryBudget.Admission.DELAYED) {
+            return new BuilderGateDecision(false, true);
+        }
+        RetryBudget.Admission admission = enforcedReadRetries.admit(
+                ImportedFloorValidatorGate.DutyRole.BUILD, builderSlot, minGap);
+        if (admission == RetryBudget.Admission.EXHAUSTED) {
+            return new BuilderGateDecision(false, false);
+        }
+        if (admission == RetryBudget.Admission.DELAYED) {
+            return new BuilderGateDecision(false, true);
         }
         BlockStoreInterface store = null;
+        long slot = -1L;
         AtomicReference<ImportedFloorValidatorGate.Decision> gateDecision =
                 new AtomicReference<>();
         try {
@@ -896,21 +942,21 @@ public class ValidatorDutyService {
                     ImportedFloorValidatorGate.DutyRole.BUILD);
             gateDecision.set(decision);
             if (decision.refused()) {
-                return false;
+                return new BuilderGateDecision(false, decision.retryable());
             }
             final BlockStoreInterface snapshotStore = store;
-            long slot = slotService.getCurrentSlot();
+            slot = slotService.getCurrentSlot();
             List<StakeRecord> validators = SlotService.selectionValidators(slot,
                     () -> slotService.confirmedTipBlock(snapshotStore), store,
                     networkParameters.getSlotsPerEpoch());
             long proposerIdx = slotService.selectProposer(slot, store);
             if (!(proposerIdx >= 0 && proposerIdx < validators.size())) {
-                return false;
+                return new BuilderGateDecision(false, false);
             }
             StakeRecord proposer = validators.get((int) proposerIdx);
             boolean isProposer = java.util.Arrays.equals(proposer.getPubkey(), validatorKey.getPubKey());
             if (!isProposer) {
-                return false;
+                return new BuilderGateDecision(false, false);
             }
             long tipCl;
             try {
@@ -919,7 +965,7 @@ public class ValidatorDutyService {
                 tipCl = 0;
             }
             if (tipCl >= WARMUP_SLOTS) {
-                return true;
+                return new BuilderGateDecision(true, false);
             }
             // Bootstrap warmup: mirror the beacon gate's deterministic
             // first-validator rule (lexicographically-lowest pubkey among ALL
@@ -935,7 +981,7 @@ public class ValidatorDutyService {
                     minPk = pk;
                 }
             }
-            return myPk.equals(minPk);
+            return new BuilderGateDecision(myPk.equals(minPk), false);
         } catch (Exception e) {
             // W-5: every builder failure keeps a trace even when it is not a
             // publishable floor read refusal.
@@ -943,9 +989,30 @@ public class ValidatorDutyService {
             // M-3/V-2: a read that deferred after the gate allowed duty publishes
             // a gate refusal state instead of a debug line the operator cannot
             // see; the decision this call received is passed in.
-            validatorDutyGate.recordEnforcedReadDeferral("isCurrentBlockBuilder",
-                    gateDecision.get(), e);
-            return false;
+            ImportedFloorValidatorGate.Decision gate = gateDecision.get();
+            boolean retryable = false;
+            if (gate != null && gate.allowed() && gate.hasVerifiedFloor()
+                    && e instanceof TransientCheckException) {
+                long failureSlot = slot >= 0L ? slot : gate.slot();
+                if (failureSlot >= 0L) {
+                    RetryBudget.Admission failure = enforcedReadRetries.admit(
+                            ImportedFloorValidatorGate.DutyRole.BUILD, failureSlot,
+                            RetryBudget.retryGapMillis(networkParameters));
+                    if (failure == RetryBudget.Admission.ATTEMPT) {
+                        retryable = enforcedReadRetries.recordFailure(
+                                ImportedFloorValidatorGate.DutyRole.BUILD, failureSlot,
+                                e.getMessage());
+                    } else if (failure == RetryBudget.Admission.DELAYED) {
+                        retryable = true;
+                    }
+                }
+            }
+            ImportedFloorValidatorGate.Decision published =
+                    validatorDutyGate.recordEnforcedReadDeferral("isCurrentBlockBuilder",
+                            gate, ImportedFloorValidatorGate.DutyRole.BUILD, retryable, e);
+            return new BuilderGateDecision(false,
+                    retryable && published != null && published.refused()
+                            && published.retryable());
         } finally {
             if (store != null) {
                 try {
@@ -1000,27 +1067,30 @@ public class ValidatorDutyService {
             if (readPhase.active) {
                 ImportedFloorValidatorGate.DutyRole role = readPhase.role == null
                         ? ImportedFloorValidatorGate.DutyRole.ATTEST : readPhase.role;
-                int attempts = recordEnforcedReadAttempt(slot, role);
-                boolean retryable = attempts < ImportedFloorValidatorGate.MAX_PROBES_PER_SLOT;
-                if (!retryable) {
-                    lastDutySlot = slot;
+                ImportedFloorValidatorGate.Decision decision = gateDecision.get();
+                boolean retryable = false;
+                if (decision != null && decision.allowed() && decision.hasVerifiedFloor()
+                        && e instanceof TransientCheckException) {
+                    RetryBudget.Admission admission = enforcedReadRetries.admit(role, slot,
+                            RetryBudget.retryGapMillis(networkParameters));
+                    if (admission == RetryBudget.Admission.ATTEMPT) {
+                        retryable = enforcedReadRetries.recordFailure(role, slot,
+                                e.getMessage());
+                        if (!retryable) {
+                            lastDutySlot = slot;
+                        }
+                    } else if (admission == RetryBudget.Admission.DELAYED) {
+                        retryable = true;
+                    } else {
+                        retryable = false;
+                        lastDutySlot = slot;
+                    }
                 }
                 validatorDutyGate.recordEnforcedReadDeferral(readPhase.call,
-                        gateDecision.get(), readPhase.role, retryable, e);
+                        decision, readPhase.role, retryable, e);
             }
             throw e;
         }
-    }
-
-    private int recordEnforcedReadAttempt(long slot,
-            ImportedFloorValidatorGate.DutyRole role) {
-        if (enforcedReadSlot != slot) {
-            enforcedReadSlot = slot;
-            enforcedReadAttempts.clear();
-        }
-        int next = enforcedReadAttempts.getOrDefault(role, 0) + 1;
-        enforcedReadAttempts.put(role, next);
-        return next;
     }
 
     /** The duty body for {@code slot}, after the once-per-slot guard. */
@@ -1165,13 +1235,18 @@ public class ValidatorDutyService {
                     "AttestationScheduleService.forSlot");
             AttestationScheduleService.View schedule = AttestationScheduleService.forSlot(slot,
                     null, store, networkParameters.getSlotsPerEpoch());
+            readPhase.end();
+            // X-4: the schedule read recovered. Clear only the refusal that
+            // this read published; an ATTEST refusal from the gate stays.
+            validatorDutyGate.clearEnforcedReadDeferral(
+                    ImportedFloorValidatorGate.DutyRole.ATTEST,
+                    "AttestationScheduleService.forSlot");
             if (schedule.epoch() != epoch
                     || schedule.assignedSlot(validatorKey.getPubKey()) != slot) {
                 return true;
             }
             // V-3: the attestation-only reads (schedule, stake and Casper) are
             // proven only in this validator's assigned slot.
-            readPhase.end();
             ImportedFloorValidatorGate.Decision attestDecision = validatorDutyGate.evaluate(store,
                     networkParameters.getSlotsPerEpoch(), null, slot,
                     ImportedFloorValidatorGate.DutyRole.ATTEST);

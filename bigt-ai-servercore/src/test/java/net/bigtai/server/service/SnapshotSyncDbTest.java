@@ -9,6 +9,8 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.math.BigInteger;
+import java.io.ByteArrayOutputStream;
+import java.io.DataOutputStream;
 import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
 import java.sql.DriverManager;
@@ -39,6 +41,7 @@ import org.junit.jupiter.api.Test;
 
 import net.bigtai.core.Block;
 import net.bigtai.core.BlockType;
+import net.bigtai.core.Coin;
 import net.bigtai.core.PQKey;
 import net.bigtai.core.RewardInfo;
 import net.bigtai.core.Sha256Hash;
@@ -68,6 +71,7 @@ import net.bigtai.state.SnapshotRecords.HeaderChainAnchor;
 import net.bigtai.state.SnapshotRecords.ImportJournal;
 import net.bigtai.state.SnapshotRecords.SnapshotFloor;
 import net.bigtai.state.SnapshotRecords.StagedRow;
+import net.bigtai.state.SnapshotSelector;
 import net.bigtai.state.SnapshotVoteCodec;
 import net.bigtai.state.SnapshotWireCodec;
 import net.bigtai.state.SnapshotWireCodec.Command;
@@ -79,6 +83,7 @@ import net.bigtai.state.ValidatorModule;
 import net.bigtai.store.PostgreSQLFullBlockStore;
 import net.bigtai.store.PostgreSQLSnapshotImportStore;
 import net.bigtai.store.PostgreSQLSnapshotStateRowSource;
+import net.bigtai.store.SnapfloorCoreJournal;
 import net.bigtai.store.SnapfloorState;
 import net.bigtai.store.SnapshotComputation;
 import net.bigtai.store.SnapshotImportCoordinator;
@@ -118,12 +123,24 @@ class SnapshotSyncDbTest {
     private static final BcPQSignatureProvider PROVIDER = new BcPQSignatureProvider();
     private static final long DEFAULT_SLOTS = 8L;
     private long SLOTS = DEFAULT_SLOTS;
-    private static final int CHAIN_BEACONS = 80;
+    private static final long DEFAULT_CHAIN_BEACONS = 80L;
+    private long chainBeacons = DEFAULT_CHAIN_BEACONS;
+    private long configuredCheckpointCl;
+    private boolean includeBelowWindowStakeFixture;
+    private Block belowWindowStakeBlock;
+    private int snapshotFloorSource = SnapshotFloor.FLOOR_SOURCE_SNAPSHOT;
     private static final long ERA = 0L;
 
     private static final PQSignatureProvider.KeyPair AUTHORITY = key(90);
     private static final PQSignatureProvider.KeyPair OTHER_AUTHORITY = key(91);
     private static final PQSignatureProvider.KeyPair VALIDATOR_KEY = key(7);
+    private static final PQKey VALIDATOR_PQKEY = PQKey.fromMLDSA(fill32(7));
+    /** X-5: checkpoint and earlier-floor positions beyond W_confirmed (4688 at 8 slots). */
+    private static final long BELOW_WINDOW_CHAIN_BEACONS = 4720L;
+    private static final long BELOW_WINDOW_CHECKPOINT_CL = 4712L;
+    private static final long BELOW_WINDOW_EARLIER_FLOOR_CL = 4704L;
+    private static final long BELOW_WINDOW_DEPOSIT_CL = 10L;
+    private static final long BELOW_WINDOW_CONFIRMING_CL = 11L;
 
     private static byte[] fill32(int seed) {
         byte[] out = new byte[32];
@@ -181,7 +198,23 @@ class SnapshotSyncDbTest {
     }
 
     private void setUpWithSlots(long slotsPerEpoch) throws Exception {
+        long defaultCheckpoint = slotsPerEpoch <= 8L ? 16L
+                : Math.max(16L, 2L * slotsPerEpoch);
+        setUpWithChain(slotsPerEpoch, DEFAULT_CHAIN_BEACONS, defaultCheckpoint);
+    }
+
+    private void setUpWithChain(long slotsPerEpoch, long chainBeacons,
+            long checkpointCl) throws Exception {
+        setUpWithChain(slotsPerEpoch, chainBeacons, checkpointCl,
+                SnapshotFloor.FLOOR_SOURCE_SNAPSHOT);
+    }
+
+    private void setUpWithChain(long slotsPerEpoch, long chainBeacons,
+            long checkpointCl, int floorSource) throws Exception {
         this.SLOTS = slotsPerEpoch;
+        this.chainBeacons = chainBeacons;
+        this.configuredCheckpointCl = checkpointCl;
+        this.snapshotFloorSource = floorSource;
         syntheticWriters.clear();
         syntheticExpected.clear();
         tableDomains.clear();
@@ -225,9 +258,10 @@ class SnapshotSyncDbTest {
                 SLOTS);
     }
 
-    private void buildSourceSnapshot() throws Exception {
-        sourceResult = SnapshotComputation.compute(sourceStore, params, checkpoint.getHash(), ERA,
-                genesis.getHash().getBytes(), SnapshotFloor.FLOOR_SOURCE_SNAPSHOT,
+    private SnapshotComputation.Result computeSourceSnapshotAt(Block at, int floorSource)
+            throws Exception {
+        return SnapshotComputation.compute(sourceStore, params, at.getHash(), ERA,
+                genesis.getHash().getBytes(), floorSource,
                 (collector, merged, ignored, chainId, eraId, gen, pd, rv) -> {
                     TreeMap<String, Integer> versions = new TreeMap<>();
                     for (String module : merged.moduleLeaves().keySet()) {
@@ -237,6 +271,10 @@ class SnapshotSyncDbTest {
                     coverage = selected;
                     return collector.buildBody(merged, selected, chainId, eraId, gen, pd, rv);
                 });
+    }
+
+    private void buildSourceSnapshot() throws Exception {
+        sourceResult = computeSourceSnapshotAt(checkpoint, snapshotFloorSource);
         assertTrue(sourceResult.collected().deferred().isEmpty(),
                 "source computation must not defer: " + sourceResult.collected().deferred());
         assertNotNull(coverage);
@@ -672,23 +710,23 @@ class SnapshotSyncDbTest {
         // floor-prefixed target fold with the full-node fold at the same
         // later checkpoint.
         long floorCl = outcome.floor().checkpointChainlength;
-        persistLaterBlocksOnTarget(floorCl + 1, CHAIN_BEACONS);
+        persistLaterBlocksOnTarget(floorCl + 1, chainBeacons);
         // The fixture checkpoint folds at 17/24 carry only their own B row;
         // remove them so the full-node comparison walks the complete ancestry.
         long checkpointCl = outcome.floor().checkpointChainlength;
-        for (long cl : new long[] {checkpointCl + 1, (long) CHAIN_BEACONS}) {
+        for (long cl : new long[] {checkpointCl + 1, chainBeacons}) {
             sourceStore.deletePosState("ancckpt",
                     "fold_" + Utils.HEX.encode(beads.get(cl).getHash().getBytes()));
         }
-        Sha256Hash later = beads.get((long) CHAIN_BEACONS).getHash();
+        Sha256Hash later = beads.get(chainBeacons).getHash();
         AncestryFold fullNodeFold =
-                AncestryFold.walk(later, CHAIN_BEACONS, sourceStore, params);
+                AncestryFold.walk(later, chainBeacons, sourceStore, params);
         assertTrue(fullNodeFold.isComplete(), "full-node fold at later checkpoint incomplete");
         assertThrows(TransientCheckException.class,
-                () -> AncestryFold.walk(later, CHAIN_BEACONS, targetStore, params),
+                () -> AncestryFold.walk(later, chainBeacons, targetStore, params),
                 "post-import live fold must defer while C1/I3 is unapproved");
         AncestryFold importedLaterWindow = AncestryFold.walkFromVerifiedFloor(later,
-                CHAIN_BEACONS, targetStore, params, 0L);
+                chainBeacons, targetStore, params, 0L);
         assertTrue(importedLaterWindow.isComplete(),
                 "post-import snapshot-root fold at later checkpoint must end at the floor window");
         assertTrue(importedLaterWindow.beacons().stream()
@@ -741,6 +779,266 @@ class SnapshotSyncDbTest {
         assertArrayEquals(activation, targetStore.getPosState(
                 StakeService.STAKE_ACTIVATION_SERVICE, key),
                 "import dropped the pre-floor stakeact row");
+    }
+
+    // ------------------------------------------------------------------
+    // X-5: deposits below the confirmed window
+    // ------------------------------------------------------------------
+
+    @Test
+    void realPostgresBelowWindowDepositSurvivesFirstSnapshotImport() throws Exception {
+        tearDown();
+        includeBelowWindowStakeFixture = true;
+        setUpWithChain(DEFAULT_SLOTS, BELOW_WINDOW_CHAIN_BEACONS,
+                BELOW_WINDOW_CHECKPOINT_CL);
+        seedBelowWindowDeposit();
+        buildSourceSnapshot();
+        assertBelowWindowDepositRoundTrip("first snapshot (no earlier floor)");
+    }
+
+    @Test
+    void y1BelowWindowDepositPresentBeforeTheEarlierFloorSurvives() throws Exception {
+        tearDown();
+        includeBelowWindowStakeFixture = true;
+        setUpWithChain(DEFAULT_SLOTS, BELOW_WINDOW_CHAIN_BEACONS,
+                BELOW_WINDOW_CHECKPOINT_CL);
+        // Real order: the deposit is confirmed at 11, so its rows exist when
+        // the node builds its floor at 4704.
+        seedBelowWindowDeposit();
+        checkpoint = beads.get(BELOW_WINDOW_EARLIER_FLOOR_CL);
+        saveFullFold(sourceStore, chainBlocks, BELOW_WINDOW_EARLIER_FLOOR_CL, 0L, 0L);
+        SnapshotComputation.Result earlierFloor = computeSourceSnapshotAt(checkpoint,
+                SnapshotFloor.FLOOR_SOURCE_LOCAL);
+        assertTrue(earlierFloor.collected().deferred().isEmpty(),
+                "earlier-floor computation deferred: " + earlierFloor.collected().deferred());
+        new SnapfloorCoreJournal(sourceStore)
+                .writeCompletion(earlierFloor.floorBundle().completion());
+        assertNotNull(AncestryCheckpointIndex.loadCurrentFloorBaseline(sourceStore, SLOTS, 0L));
+        checkpoint = beads.get(BELOW_WINDOW_CHECKPOINT_CL);
+        buildSourceSnapshot();
+        assertBelowWindowDepositRoundTrip("Y-1 deposit before earlier floor");
+    }
+
+    @Test
+    void realPostgresInconsistentSourceEarlierFloorBuiltBeforeDepositDropsRows()
+            throws Exception {
+        tearDown();
+        includeBelowWindowStakeFixture = true;
+        setUpWithChain(DEFAULT_SLOTS, BELOW_WINDOW_CHAIN_BEACONS,
+                BELOW_WINDOW_CHECKPOINT_CL);
+
+        // Characterisation of an INCONSISTENT source, not real chain order:
+        // build and persist the earlier local floor BEFORE the below-window
+        // deposit rows exist, so the floor membership image does not contain
+        // them. Then seed the deposit rows and take the snapshot at C on top of
+        // that floor. The exporter drops the below-floor rows silently and the
+        // import still succeeds, leaving a short active set on the target.
+        checkpoint = beads.get(BELOW_WINDOW_EARLIER_FLOOR_CL);
+        saveFullFold(sourceStore, chainBlocks, BELOW_WINDOW_EARLIER_FLOOR_CL, 0L, 0L);
+        SnapshotComputation.Result earlierFloor = computeSourceSnapshotAt(checkpoint,
+                SnapshotFloor.FLOOR_SOURCE_LOCAL);
+        assertTrue(earlierFloor.collected().deferred().isEmpty(),
+                "earlier-floor computation must not defer: "
+                        + earlierFloor.collected().deferred());
+        new SnapfloorCoreJournal(sourceStore)
+                .writeCompletion(earlierFloor.floorBundle().completion());
+        assertNotNull(AncestryCheckpointIndex.loadCurrentFloorBaseline(sourceStore, SLOTS, 0L),
+                "precondition: the earlier local floor baseline verifies");
+
+        seedBelowWindowDeposit();
+        checkpoint = beads.get(BELOW_WINDOW_CHECKPOINT_CL);
+        buildSourceSnapshot();
+        assertInconsistentSourceBelowWindowDrop(
+                "inconsistent source: earlier floor built before deposit rows");
+    }
+
+    private void assertInconsistentSourceBelowWindowDrop(String label) throws Exception {
+        long confirmedWindowStart = SnapshotSelector.confirmedWindowStart(
+                sourceResult.collected().checkpoint().chainlength(), SLOTS);
+        assertTrue(BELOW_WINDOW_CONFIRMING_CL < confirmedWindowStart,
+                "precondition: deposit is below the confirmed window ("
+                        + BELOW_WINDOW_CONFIRMING_CL + " < " + confirmedWindowStart + ")");
+        Block stakeBlock = belowWindowStakeBlock;
+        Block confirmingBeacon = beads.get(BELOW_WINDOW_CONFIRMING_CL);
+        String key = stakeBlock.getHash() + ":" + confirmingBeacon.getHash();
+
+        boolean exportedConf = exportedPosStateRow(
+                StakeService.STAKE_CONFIRMATION_SERVICE, key);
+        boolean exportedAct = exportedPosStateRow(
+                StakeService.STAKE_ACTIVATION_SERVICE, key);
+
+        Wire wire = new Wire(sourceServing);
+        List<SnapshotSyncService.ImportOutcome> outcomes = new ArrayList<>();
+        SnapshotSyncService service = new SnapshotSyncService(wire, defaultConfig(), coordinator,
+                outcomes::add);
+        SnapshotSyncService.Result result = service.sync(currentSlot());
+        byte[] importedConf = targetStore.getPosState(
+                StakeService.STAKE_CONFIRMATION_SERVICE, key);
+        byte[] importedAct = targetStore.getPosState(
+                StakeService.STAKE_ACTIVATION_SERVICE, key);
+
+        long epoch = sourceResult.collected().checkpoint().epoch();
+        Sha256Hash anchor = checkpoint.getHash();
+        List<StakeRecord> full = sourceStore.getActiveStakeDepositsOnAncestry(epoch, anchor);
+        List<StakeRecord> imported = targetStore.getActiveStakeDepositsOnAncestry(epoch, anchor);
+
+        System.out.println(label + ": exported stakeconf=" + exportedConf
+                + " stakeact=" + exportedAct
+                + "; syncOutcome=" + result.outcome()
+                + " imported stakeconf=" + (importedConf != null)
+                + " stakeact=" + (importedAct != null)
+                + "; fullActive size=" + full.size()
+                + " hasValidator=" + hasValidator(full, VALIDATOR_KEY.publicKey())
+                + "; importedActive=size=" + imported.size()
+                + " hasValidator=" + hasValidator(imported, VALIDATOR_KEY.publicKey()));
+
+        assertEquals(SnapshotSyncService.Outcome.IMPORTED, result.outcome(), result.reason());
+        assertFalse(exportedConf,
+                label + ": inconsistent source unexpectedly exported the below-floor stakeconf row");
+        assertFalse(exportedAct,
+                label + ": inconsistent source unexpectedly exported the below-floor stakeact row");
+        assertNull(importedConf,
+                label + ": import unexpectedly kept the below-floor stakeconf row");
+        assertNull(importedAct,
+                label + ": import unexpectedly kept the below-floor stakeact row");
+        assertEquals(1, full.size(), label + ": full-history active set size");
+        assertTrue(hasValidator(full, VALIDATOR_KEY.publicKey()),
+                label + ": full-history node must include the below-window validator");
+        assertEquals(0, imported.size(),
+                label + ": inconsistent-source import silently truncated the active set");
+        assertFalse(hasValidator(imported, VALIDATOR_KEY.publicKey()),
+                label + ": imported active set unexpectedly contains the below-window validator");
+    }
+
+    private void seedBelowWindowDeposit() throws Exception {
+        Block stakeBlock = belowWindowStakeBlock;
+        assertNotNull(stakeBlock, "below-window STAKE block was not built");
+        Block confirmingBeacon = beads.get(BELOW_WINDOW_CONFIRMING_CL);
+        String key = stakeBlock.getHash() + ":" + confirmingBeacon.getHash();
+        byte[] confirmation = Long.toString(confirmingBeacon.getHeight())
+                .getBytes(StandardCharsets.UTF_8);
+        byte[] activation = "0".getBytes(StandardCharsets.UTF_8);
+        Sha256Hash txHash = stakeBlock.getTransactions().get(0).getHash();
+        sourceStore.updateStakeDepositAmount(VALIDATOR_KEY.publicKey(),
+                StakeService.MIN_STAKE.longValue(), stakeBlock.getHash(), txHash, 0L);
+        sourceStore.updateStakeDepositCredentials(VALIDATOR_KEY.publicKey(), fill32(0x3A));
+        sourceStore.updateStakeDepositRandaoCommitment(VALIDATOR_KEY.publicKey(),
+                RandaoService.proposerCommitment(
+                        RandaoService.validatorSeedMaterial(VALIDATOR_PQKEY),
+                        VALIDATOR_KEY.publicKey()));
+        sourceStore.saveStakeBond(new StakeBond(stakeBlock.getHash(), txHash, 0,
+                VALIDATOR_KEY.publicKey(), StakeService.MIN_STAKE, 0L));
+        sourceStore.savePosState(StakeService.STAKE_CONFIRMATION_SERVICE, key, confirmation);
+        sourceStore.savePosState(StakeService.STAKE_ACTIVATION_SERVICE, key, activation);
+    }
+
+    private void assertBelowWindowDepositRoundTrip(String label) throws Exception {
+        long confirmedWindowStart = SnapshotSelector.confirmedWindowStart(
+                sourceResult.collected().checkpoint().chainlength(), SLOTS);
+        assertTrue(BELOW_WINDOW_CONFIRMING_CL < confirmedWindowStart,
+                "precondition: deposit is below the confirmed window ("
+                        + BELOW_WINDOW_CONFIRMING_CL + " < " + confirmedWindowStart + ")");
+        Block stakeBlock = belowWindowStakeBlock;
+        Block confirmingBeacon = beads.get(BELOW_WINDOW_CONFIRMING_CL);
+        String key = stakeBlock.getHash() + ":" + confirmingBeacon.getHash();
+        byte[] confirmation = Long.toString(confirmingBeacon.getHeight())
+                .getBytes(StandardCharsets.UTF_8);
+        byte[] activation = "0".getBytes(StandardCharsets.UTF_8);
+
+        boolean exportedConf = exportedPosStateRow(
+                StakeService.STAKE_CONFIRMATION_SERVICE, key);
+        boolean exportedAct = exportedPosStateRow(
+                StakeService.STAKE_ACTIVATION_SERVICE, key);
+
+        Wire wire = new Wire(sourceServing);
+        List<SnapshotSyncService.ImportOutcome> outcomes = new ArrayList<>();
+        SnapshotSyncService service = new SnapshotSyncService(wire, defaultConfig(), coordinator,
+                outcomes::add);
+        SnapshotSyncService.Result result = service.sync(currentSlot());
+        boolean importedConf = Arrays.equals(confirmation, targetStore.getPosState(
+                StakeService.STAKE_CONFIRMATION_SERVICE, key));
+        boolean importedAct = Arrays.equals(activation, targetStore.getPosState(
+                StakeService.STAKE_ACTIVATION_SERVICE, key));
+
+        // Active set against a full-history node. A valid import must not
+        // silently shorten the set: it either matches or visibly defers.
+        long epoch = sourceResult.collected().checkpoint().epoch();
+        Sha256Hash anchor = checkpoint.getHash();
+        List<StakeRecord> full = sourceStore.getActiveStakeDepositsOnAncestry(epoch, anchor);
+        boolean fullHasValidator = hasValidator(full, VALIDATOR_KEY.publicKey());
+        List<StakeRecord> imported;
+        String importedActive;
+        boolean importedMatchesFull = false;
+        try {
+            imported = targetStore.getActiveStakeDepositsOnAncestry(epoch, anchor);
+            importedMatchesFull = imported != null && sameActiveSet(full, imported);
+            importedActive = imported == null ? "null"
+                    : ("size=" + imported.size() + " matchesFullHistory="
+                            + importedMatchesFull);
+        } catch (TransientCheckException stall) {
+            imported = null; // observable deferral, never a silent truncation
+            importedActive = "deferred: " + stall.getMessage();
+        }
+        System.out.println(label + ": exported stakeconf=" + exportedConf
+                + " stakeact=" + exportedAct
+                + "; syncOutcome=" + result.outcome()
+                + " imported stakeconf=" + importedConf
+                + " stakeact=" + importedAct
+                + "; fullActive size=" + full.size()
+                + " hasValidator=" + fullHasValidator
+                + "; importedActive=" + importedActive);
+
+        assertEquals(SnapshotSyncService.Outcome.IMPORTED, result.outcome(), result.reason());
+        assertTrue(exportedConf,
+                label + ": real snapshot export dropped the below-window stakeconf row");
+        assertTrue(exportedAct,
+                label + ": real snapshot export dropped the below-window stakeact row");
+        assertTrue(importedConf,
+                label + ": import dropped the below-window stakeconf row");
+        assertTrue(importedAct,
+                label + ": import dropped the below-window stakeact row");
+        assertTrue(fullHasValidator,
+                label + ": full-history node must include the below-window validator");
+        if (imported != null) {
+            assertTrue(importedMatchesFull,
+                    label + ": imported active set diverged from the full-history node");
+        }
+    }
+
+    private boolean exportedPosStateRow(String serviceName, String lookupKey) {
+        for (List<StateTree.Leaf> leaves : sourceResult.moduleLeaves().values()) {
+            for (StateTree.Leaf leaf : leaves) {
+                SnapshotServingSource.KeyMaterialParts parts =
+                        SnapshotServingSource.splitKeyMaterial(leaf.keyMaterial());
+                if (!parts.domainTag().equals("pos_state:" + serviceName)) {
+                    continue;
+                }
+                String exportedKey = new StateCodec.Reader(parts.keyBytes()).str();
+                if (lookupKey.equals(exportedKey)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private static boolean hasValidator(List<StakeRecord> records, byte[] pubkey) {
+        String hex = hex(pubkey);
+        return records.stream().anyMatch(r -> r != null && r.getPubkey() != null
+                && hex(r.getPubkey()).equals(hex));
+    }
+
+    private static boolean sameActiveSet(List<StakeRecord> full, List<StakeRecord> imported) {
+        if (full.size() != imported.size()) {
+            return false;
+        }
+        for (int i = 0; i < full.size(); i++) {
+            if (!hex(full.get(i).getPubkey()).equals(hex(imported.get(i).getPubkey()))
+                    || !full.get(i).getAmount().equals(imported.get(i).getAmount())) {
+                return false;
+            }
+        }
+        return true;
     }
 
     private void persistLaterBlocksOnTarget(long fromCl, long toCl) throws Exception {
@@ -935,7 +1233,107 @@ class SnapshotSyncDbTest {
 
     /** Checkpoint chainlength with enough epochs for complete finality at this slots value. */
     private long checkpointChainlength() {
-        return SLOTS <= 8L ? 16L : Math.max(16L, 2L * SLOTS);
+        return configuredCheckpointCl;
+    }
+
+    private static final long TIMING_FLOOR_CL = 3712L;
+    private static final long TIMING_FIRST_TIP_CL = 4720L;
+    private static final long TIMING_EXTENSION_TIP_CL = 4721L;
+
+    @Test
+    void y5PostgresGateTimingProposeAndBuild() throws Exception {
+        tearDown();
+        setUpWithChain(DEFAULT_SLOTS, TIMING_EXTENSION_TIP_CL, TIMING_FLOOR_CL,
+                SnapshotFloor.FLOOR_SOURCE_LOCAL);
+        new SnapfloorCoreJournal(sourceStore)
+                .writeCompletion(sourceResult.floorBundle().completion());
+        assertNotNull(AncestryCheckpointIndex.loadCurrentFloorBaseline(sourceStore, SLOTS, 0L),
+                "precondition: the local floor baseline verifies");
+        // Remove the two folds above the floor so the first probe walks the
+        // near-worst stride distance (4720 - 3712 = 1008) on real PostgreSQL.
+        for (long cl : new long[] { TIMING_FLOOR_CL + 1, TIMING_EXTENSION_TIP_CL }) {
+            sourceStore.deletePosState("ancckpt",
+                    "fold_" + Utils.HEX.encode(beads.get(cl).getHash().getBytes()));
+        }
+        BranchFactTestSupport.recordConfirmed(beads.get(TIMING_FIRST_TIP_CL), List.of(),
+                sourceStore);
+        BranchFactTestSupport.recordConfirmed(beads.get(TIMING_EXTENSION_TIP_CL), List.of(),
+                sourceStore);
+
+        long slot = (TIMING_FIRST_TIP_CL / SLOTS + 1L) * SLOTS;
+        Block[] tip = { beads.get(TIMING_FIRST_TIP_CL) };
+        int[] readProofs = new int[2];
+        ImportedFloorValidatorGate gate = new ImportedFloorValidatorGate()
+                .setConfirmedTipReader(store -> tip[0])
+                .setReadProbe((store, slotNow, slots, era, role) -> {
+                    if (role == ImportedFloorValidatorGate.DutyRole.PROPOSE) {
+                        readProofs[0]++;
+                    } else if (role == ImportedFloorValidatorGate.DutyRole.BUILD) {
+                        readProofs[1]++;
+                    }
+                    // Run the production-style reads, not a mock skip: the
+                    // election validator query and ancestry seed derivation.
+                    try {
+                        SlotService.selectionValidators(slotNow, tip[0], store, slots);
+                        if (RandaoService.seedForAncestry(tip[0], slotNow, slots, store) == null) {
+                            return "timing election seed is unavailable";
+                        }
+                    } catch (Exception e) {
+                        throw new TransientCheckException("timing read deferred", e);
+                    }
+                    return null;
+                });
+
+        long t0 = System.nanoTime();
+        ImportedFloorValidatorGate.Decision firstPropose = gate.evaluate(sourceStore, SLOTS,
+                null, slot, ImportedFloorValidatorGate.DutyRole.PROPOSE);
+        double firstProposeMs = (System.nanoTime() - t0) / 1_000_000.0;
+        assertTrue(firstPropose.allowed(), firstPropose.toString());
+
+        t0 = System.nanoTime();
+        ImportedFloorValidatorGate.Decision cachedPropose = gate.evaluate(sourceStore, SLOTS,
+                null, slot, ImportedFloorValidatorGate.DutyRole.PROPOSE);
+        double cachedProposeMs = (System.nanoTime() - t0) / 1_000_000.0;
+        assertTrue(cachedPropose.allowed(), cachedPropose.toString());
+
+        t0 = System.nanoTime();
+        ImportedFloorValidatorGate.Decision firstBuild = gate.evaluate(sourceStore, SLOTS,
+                null, slot, ImportedFloorValidatorGate.DutyRole.BUILD);
+        double firstBuildMs = (System.nanoTime() - t0) / 1_000_000.0;
+        assertTrue(firstBuild.allowed(), firstBuild.toString());
+
+        t0 = System.nanoTime();
+        ImportedFloorValidatorGate.Decision cachedBuild = gate.evaluate(sourceStore, SLOTS,
+                null, slot, ImportedFloorValidatorGate.DutyRole.BUILD);
+        double cachedBuildMs = (System.nanoTime() - t0) / 1_000_000.0;
+        assertTrue(cachedBuild.allowed(), cachedBuild.toString());
+
+        tip[0] = beads.get(TIMING_EXTENSION_TIP_CL);
+        t0 = System.nanoTime();
+        ImportedFloorValidatorGate.Decision extensionPropose = gate.evaluate(sourceStore, SLOTS,
+                null, slot, ImportedFloorValidatorGate.DutyRole.PROPOSE);
+        double extensionProposeMs = (System.nanoTime() - t0) / 1_000_000.0;
+        assertTrue(extensionPropose.allowed(), extensionPropose.toString());
+
+        t0 = System.nanoTime();
+        ImportedFloorValidatorGate.Decision extensionBuild = gate.evaluate(sourceStore, SLOTS,
+                null, slot, ImportedFloorValidatorGate.DutyRole.BUILD);
+        double extensionBuildMs = (System.nanoTime() - t0) / 1_000_000.0;
+        assertTrue(extensionBuild.allowed(), extensionBuild.toString());
+
+        System.out.println("GATE_TIMING_PG tip=" + TIMING_FIRST_TIP_CL
+                + " extensionTip=" + TIMING_EXTENSION_TIP_CL
+                + " floor=" + TIMING_FLOOR_CL + " slot=" + slot
+                + " firstProposeMs=" + firstProposeMs
+                + " cachedProposeMs=" + cachedProposeMs
+                + " extensionProposeMs=" + extensionProposeMs
+                + " firstBuildMs=" + firstBuildMs
+                + " cachedBuildMs=" + cachedBuildMs
+                + " extensionBuildMs=" + extensionBuildMs
+                + " proposeReadProofs=" + readProofs[0]
+                + " buildReadProofs=" + readProofs[1]);
+        assertEquals(1, readProofs[0], "PROPOSE read proof ran once across the extension");
+        assertEquals(1, readProofs[1], "BUILD read proof ran once across the extension");
     }
 
     private List<Block> buildBlocks() throws Exception {
@@ -943,8 +1341,14 @@ class SnapshotSyncDbTest {
         List<Block> blocks = new ArrayList<>();
         blocks.add(genesis);
         Block prev = genesis;
-        for (long cl = 1; cl <= CHAIN_BEACONS; cl++) {
-            Block beacon = beacon(prev, cl);
+        for (long cl = 1; cl <= chainBeacons; cl++) {
+            if (includeBelowWindowStakeFixture && cl == BELOW_WINDOW_CONFIRMING_CL) {
+                belowWindowStakeBlock = belowWindowStakeBlock(prev);
+            }
+            Set<Sha256Hash> refs = belowWindowStakeBlock != null
+                    && cl == BELOW_WINDOW_CONFIRMING_CL
+                            ? Set.of(belowWindowStakeBlock.getHash()) : Set.of();
+            Block beacon = beacon(prev, cl, refs);
             blocks.add(beacon);
             prev = beacon;
         }
@@ -952,6 +1356,11 @@ class SnapshotSyncDbTest {
     }
 
     private void persistChain(PostgreSQLFullBlockStore store) throws Exception {
+        boolean ownBatch = !store.isDatabaseBatchWrite();
+        if (ownBatch) {
+            store.beginDatabaseBatchWrite();
+        }
+        try {
         store.put(genesis);
         store.updateBlockEvaluationChainlength(genesis.getHash(), 0L);
         store.updateBlockEvaluationConfirmed(genesis.getHash(), true);
@@ -962,7 +1371,7 @@ class SnapshotSyncDbTest {
                 null);
         active.setActivatedEpoch(0);
         store.saveStakeDeposit(active);
-        for (long cl = 1; cl <= CHAIN_BEACONS; cl++) {
+        for (long cl = 1; cl <= chainBeacons; cl++) {
             Block beacon = chainBlocks.get((int) cl);
             Block prev = chainBlocks.get((int) cl - 1);
             store.put(beacon);
@@ -975,18 +1384,76 @@ class SnapshotSyncDbTest {
                 saveFullFold(store, chainBlocks, cl, 0L, 0L);
             } else if (cl == checkpointCl + 1) {
                 saveFold(store, beacon, cl, 0L, 0L);
-            } else if (cl == CHAIN_BEACONS) {
+            } else if (cl == chainBeacons) {
                 saveFold(store, beacon, cl, 2L, 2L);
             }
             beads.put(cl, beacon);
         }
+        if (belowWindowStakeBlock != null) {
+            store.put(belowWindowStakeBlock);
+            store.updateBlockEvaluationChainlength(belowWindowStakeBlock.getHash(),
+                    BELOW_WINDOW_DEPOSIT_CL);
+            store.updateBlockEvaluationConfirmed(belowWindowStakeBlock.getHash(), true);
+            store.updateBlockEvaluationSolid(belowWindowStakeBlock.getHash(), 0L);
+            BranchFactTestSupport.materializeSummary(
+                    chainBlocks.get((int) BELOW_WINDOW_CONFIRMING_CL), store);
+        }
+        if (ownBatch) {
+            store.commitDatabaseBatchWrite();
+        }
+        } catch (Exception e) {
+            if (ownBatch) {
+                try {
+                    store.abortDatabaseBatchWrite();
+                } catch (Exception ignored) {
+                    // best effort rollback
+                }
+            }
+            throw e;
+        }
+    }
+
+    private Block belowWindowStakeBlock(Block parent) throws Exception {
+        Block block = Block.createBlock(params, parent, parent);
+        block.setBlockType(BlockType.BLOCKTYPE_STAKE);
+        block.setHeight(BELOW_WINDOW_DEPOSIT_CL);
+        Transaction tx = new Transaction(params);
+        tx.setDataClassName(StakeService.STAKE_DATA_CLASS);
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        try (DataOutputStream out = new DataOutputStream(bytes)) {
+            byte[] pubkey = VALIDATOR_KEY.publicKey();
+            out.writeInt(pubkey.length);
+            out.write(pubkey);
+            byte[] creds = fill32(0x3A);
+            out.writeInt(creds.length);
+            out.write(creds);
+            out.writeInt(0);
+            byte[] commitment = RandaoService.proposerCommitment(
+                    RandaoService.validatorSeedMaterial(VALIDATOR_PQKEY),
+                    VALIDATOR_KEY.publicKey());
+            out.writeInt(commitment == null ? 0 : commitment.length);
+            if (commitment != null) {
+                out.write(commitment);
+            }
+        }
+        tx.setData(bytes.toByteArray());
+        tx.addOutput(new Coin(StakeService.MIN_STAKE,
+                NetworkParameters.BIGT_AI_TOKENID), VALIDATOR_PQKEY);
+        block.addTransaction(tx);
+        block.invalidateTransactionHashes();
+        return block;
     }
 
     private Block beacon(Block parent, long chainlength) throws Exception {
+        return beacon(parent, chainlength, Set.of());
+    }
+
+    private Block beacon(Block parent, long chainlength, Set<Sha256Hash> refs)
+            throws Exception {
         Block block = Block.createBlock(params, parent, parent);
         block.setBlockType(BlockType.BLOCKTYPE_BEACON);
         block.setHeight(chainlength);
-        RewardInfo ri = new RewardInfo(parent.getHash(), new HashSet<>(), chainlength);
+        RewardInfo ri = new RewardInfo(parent.getHash(), new HashSet<>(refs), chainlength);
         Transaction rewardTx = new Transaction(params);
         rewardTx.setData(ri.toByteArray());
         block.addTransaction(rewardTx);
@@ -1009,6 +1476,7 @@ class SnapshotSyncDbTest {
         sb.append("B|").append(beacon.getHash()).append('|').append(chainlength).append('|')
                 .append(chainlength / SLOTS).append('|')
                 .append(chainlength % SLOTS == 0L ? '1' : '0').append('\n');
+        appendStakeConfirmation(sb, chainlength);
         store.savePosState("ancckpt",
                 "fold_" + Utils.HEX.encode(beacon.getHash().getBytes()),
                 sb.toString().getBytes(StandardCharsets.UTF_8));
@@ -1029,9 +1497,32 @@ class SnapshotSyncDbTest {
                     .append(i / SLOTS).append('|')
                     .append(i % SLOTS == 0 ? '1' : '0').append('\n');
         }
+        appendStakeConfirmation(sb, chainlength);
         store.savePosState("ancckpt",
                 "fold_" + Utils.HEX.encode(beacon.getHash().getBytes()),
                 sb.toString().getBytes(StandardCharsets.UTF_8));
+    }
+
+    private void appendStakeConfirmation(StringBuilder sb, long chainlength) {
+        if (belowWindowStakeBlock == null || chainlength < BELOW_WINDOW_CONFIRMING_CL) {
+            return;
+        }
+        Block confirming = beads.get(BELOW_WINDOW_CONFIRMING_CL);
+        if (confirming == null) {
+            confirming = chainBlocks.get((int) BELOW_WINDOW_CONFIRMING_CL);
+        }
+        sb.append("C|").append(belowWindowStakeBlock.getHash()).append('|')
+                .append(BELOW_WINDOW_CONFIRMING_CL).append('|')
+                .append(confirming.getHash()).append('\n');
+        Transaction tx = belowWindowStakeBlock.getTransactions().get(0);
+        sb.append("E|").append(BELOW_WINDOW_CONFIRMING_CL).append('|')
+                .append(belowWindowStakeBlock.getHash()).append("|S|")
+                .append(Utils.HEX.encode(VALIDATOR_KEY.publicKey())).append('|')
+                .append(StakeService.MIN_STAKE).append('|')
+                .append(Utils.HEX.encode(fill32(0x3A))).append('|')
+                .append(tx.getHash()).append("|0|")
+                .append(BELOW_WINDOW_DEPOSIT_CL / SLOTS).append('|')
+                .append(confirming.getHash()).append("|0|1\n");
     }
 
     private static void populateModuleRows(Connection conn, Sha256Hash owner) throws SQLException {

@@ -162,19 +162,27 @@ public class BlockBatchService {
     /**
      * Cheap memo for the builder gate: the election answer is stable within a
      * slot, and the gate runs on a 100 ms tick. Recomputed whenever the slot
-     * rolls over (or on first use).
+     * rolls over (or on first use). Y-3: slot, answer and retryable flag live in
+     * one immutable record published through a single volatile write, so
+     * overlapping ticks can never observe the new slot with the old answer.
      */
-    private volatile long gatedSlot = Long.MIN_VALUE;
-    private volatile boolean gatedAnswer;
+    private record BuilderGateCache(long slot, boolean answer, boolean retryable) {
+    }
+
+    private volatile BuilderGateCache builderGateCache =
+            new BuilderGateCache(Long.MIN_VALUE, false, false);
 
     private boolean builderGateWithWarmup() {
         try {
             long slot = validatorDutyService.getCurrentSlotPublic();
-            if (slot != gatedSlot) {
-                gatedAnswer = validatorDutyService.isCurrentBlockBuilder();
-                gatedSlot = slot;
+            BuilderGateCache cached = builderGateCache;
+            if (cached.slot() != slot || cached.retryable()) {
+                net.bigtai.server.service.ValidatorDutyService.BuilderGateDecision answer =
+                        validatorDutyService.currentBlockBuilderGate();
+                cached = new BuilderGateCache(slot, answer.builder(), answer.retryable());
+                builderGateCache = cached;
             }
-            return gatedAnswer;
+            return cached.answer();
         } catch (Exception e) {
             // Fail-open would resurrect competing builders; fail-closed just
             // delays batching by one tick.

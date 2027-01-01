@@ -1086,25 +1086,36 @@ class ImportedFloorValidatorGateTest {
     @Test
     void failedProbeRunsAtMostThreePerSlot() throws Exception {
         // W-1: a failed probe retries within its slot up to the fixed limit,
-        // then consumes the slot; the next slot gets a fresh budget.
+        // then consumes the slot; X-3 spaces those failures a quarter slot
+        // apart and the next slot gets a fresh budget.
         VerifiedFloorFixture f = provenLiveFoldAt(206, REQUIRED_EPOCH);
         long slot = REQUIRED_EPOCH * SLOTS;
         int[] probes = new int[1];
+        long[] now = { 1_000L };
         ImportedFloorValidatorGate gate = gate().setReadProbe(
                 (st, sl, spe, era, role) -> {
                     probes[0]++;
                     return "probe deferred: store busy";
                 });
+        gate.setClockMillis(() -> now[0]);
         ImportedFloorValidatorGate.Decision first = gate.evaluate(f.store(), SLOTS, null, slot,
                 ImportedFloorValidatorGate.DutyRole.PROPOSE);
-        ImportedFloorValidatorGate.Decision second = gate.evaluate(f.store(), SLOTS, null, slot,
+        ImportedFloorValidatorGate.Decision spaced = gate.evaluate(f.store(), SLOTS, null, slot,
                 ImportedFloorValidatorGate.DutyRole.PROPOSE);
         assertTrue(first.refused(), first.reason());
-        assertEquals(first.reason(), second.reason());
+        assertEquals(first.reason(), spaced.reason());
         assertTrue(first.retryable(), first.toString());
-        assertTrue(second.retryable(), second.toString());
-        assertEquals(2, probes[0], "the retry happens in the same slot");
+        assertTrue(spaced.retryable(), spaced.toString());
+        assertEquals(1, probes[0], "X-3: the retry is delayed by the quarter slot gap");
 
+        now[0] += 3_000L;
+        ImportedFloorValidatorGate.Decision second = gate.evaluate(f.store(), SLOTS, null, slot,
+                ImportedFloorValidatorGate.DutyRole.PROPOSE);
+        assertTrue(second.refused(), second.reason());
+        assertTrue(second.retryable(), second.toString());
+        assertEquals(2, probes[0], "the spaced retry runs in its slot");
+
+        now[0] += 3_000L;
         ImportedFloorValidatorGate.Decision third = gate.evaluate(f.store(), SLOTS, null, slot,
                 ImportedFloorValidatorGate.DutyRole.PROPOSE);
         assertTrue(third.refused(), third.reason());
@@ -1115,6 +1126,7 @@ class ImportedFloorValidatorGateTest {
         assertTrue(exhausted.refused());
         assertEquals(3, probes[0], "the budget stays exhausted within the slot");
 
+        now[0] += 3_000L;
         ImportedFloorValidatorGate.Decision next = gate.evaluate(f.store(), SLOTS, null, slot + 1,
                 ImportedFloorValidatorGate.DutyRole.PROPOSE);
         assertTrue(next.refused(), next.reason());
@@ -1270,6 +1282,8 @@ class ImportedFloorValidatorGateTest {
             return null;
         });
         ValidatorDutyService duty = attestingDuty(live.f().store(), slot, live.tipBlock(), casper);
+        long[] now = { 0L };
+        duty.validatorGate().setClockMillis(() -> now[0]);
         try (var st = org.mockito.Mockito.mockStatic(AttestationScheduleService.class)) {
             st.when(() -> AttestationScheduleService.forSlot(anyLong(), any(), any(), anyLong()))
                     .thenReturn(assigned(duty, slot));
@@ -1279,6 +1293,7 @@ class ImportedFloorValidatorGateTest {
                 } catch (Exception e) {
                     // tick failure; the slot tick retries
                 }
+                now[0] += 3_000L;
             }
         }
         System.out.println("W1 withFloor=" + withFloor + " casperReads=" + reads[0]
@@ -1305,12 +1320,15 @@ class ImportedFloorValidatorGateTest {
         ValidatorDutyService duty = dutyOverLive(live.f().store(), slot, live.tipBlock());
         when(slotServiceOf(duty).confirmedTipBlock(any())).thenReturn(null)
                 .thenReturn(live.tipBlock());
+        long[] now = { 0L };
+        duty.validatorGate().setClockMillis(() -> now[0]);
         for (int i = 0; i < 2; i++) {
             try {
                 duty.performDuty();
             } catch (Exception e) {
                 // ignored
             }
+            now[0] += 3_000L;
         }
         verify(slotServiceOf(duty), atLeastOnce()).selectProposer(anyLong(), any());
     }
@@ -1359,6 +1377,8 @@ class ImportedFloorValidatorGateTest {
         long slot = EPOCH * SLOTS;
         ValidatorDutyService duty = attestingDuty(live.f().store(), slot, live.tipBlock(),
                 mock(CasperService.class));
+        long[] now = { 0L };
+        duty.setClockMillis(() -> now[0]);
         int[] scheduleReads = new int[1];
         try (var st = org.mockito.Mockito.mockStatic(AttestationScheduleService.class)) {
             st.when(() -> AttestationScheduleService.forSlot(anyLong(), any(), any(), anyLong()))
@@ -1366,12 +1386,23 @@ class ImportedFloorValidatorGateTest {
                         scheduleReads[0]++;
                         throw new TransientCheckException("schedule deferred");
                     });
-            for (int i = 0; i < 2; i++) {
-                assertThrows(TransientCheckException.class, duty::performDuty);
-                assertTrue(duty.validatorGate().lastDecision().retryable(),
-                        "attempt " + (i + 1) + " retries in the slot");
-                assertEquals(-1L, lastDutySlot(duty));
-            }
+            assertThrows(TransientCheckException.class, duty::performDuty);
+            assertTrue(duty.validatorGate().lastDecision().retryable());
+            assertEquals(-1L, lastDutySlot(duty));
+            assertEquals(1, scheduleReads[0]);
+
+            // X-3: a second tick inside the quarter-slot gap does not count.
+            assertThrows(TransientCheckException.class, duty::performDuty);
+            assertTrue(duty.validatorGate().lastDecision().retryable());
+            assertEquals(-1L, lastDutySlot(duty));
+            assertEquals(2, scheduleReads[0]);
+
+            now[0] += 3_000L;
+            assertThrows(TransientCheckException.class, duty::performDuty);
+            assertTrue(duty.validatorGate().lastDecision().retryable());
+            assertEquals(-1L, lastDutySlot(duty));
+
+            now[0] += 3_000L;
             assertThrows(TransientCheckException.class, duty::performDuty);
             ImportedFloorValidatorGate.Decision terminal = duty.validatorGate().lastDecision();
             assertTrue(terminal.refused());
@@ -1380,7 +1411,7 @@ class ImportedFloorValidatorGateTest {
             assertEquals(slot, lastDutySlot(duty));
 
             duty.performDuty();
-            assertEquals(3, scheduleReads[0],
+            assertEquals(4, scheduleReads[0],
                     "a consumed slot must not keep retrying the failing read");
         }
     }
@@ -1390,15 +1421,27 @@ class ImportedFloorValidatorGateTest {
         VerifiedFloorFixture f = provenLiveFoldAt(226, REQUIRED_EPOCH);
         long slot = REQUIRED_EPOCH * SLOTS;
         int[] probes = new int[1];
+        long[] now = { 0L };
         ImportedFloorValidatorGate gate = gate().setReadProbe((st, sl, spe, era, role) -> {
             probes[0]++;
             return "probe deferred: store busy";
         });
-        for (int i = 0; i < 2; i++) {
-            ImportedFloorValidatorGate.Decision d = gate.evaluate(f.store(), SLOTS, null, slot,
-                    ImportedFloorValidatorGate.DutyRole.PROPOSE);
-            assertTrue(d.refused() && d.retryable(), d.toString());
-        }
+        gate.setClockMillis(() -> now[0]);
+        ImportedFloorValidatorGate.Decision first = gate.evaluate(f.store(), SLOTS, null, slot,
+                ImportedFloorValidatorGate.DutyRole.PROPOSE);
+        assertTrue(first.refused() && first.retryable(), first.toString());
+        ImportedFloorValidatorGate.Decision spaced = gate.evaluate(f.store(), SLOTS, null, slot,
+                ImportedFloorValidatorGate.DutyRole.PROPOSE);
+        assertTrue(spaced.refused() && spaced.retryable(), spaced.toString());
+        assertEquals(1, probes[0], "X-3: the retry is not immediate");
+
+        now[0] += 3_000L;
+        ImportedFloorValidatorGate.Decision second = gate.evaluate(f.store(), SLOTS, null, slot,
+                ImportedFloorValidatorGate.DutyRole.PROPOSE);
+        assertTrue(second.refused() && second.retryable(), second.toString());
+        assertEquals(2, probes[0], "the spaced retry runs");
+
+        now[0] += 3_000L;
         ImportedFloorValidatorGate.Decision terminal = gate.evaluate(f.store(), SLOTS, null,
                 slot, ImportedFloorValidatorGate.DutyRole.PROPOSE);
         assertTrue(terminal.refused());
@@ -1408,6 +1451,7 @@ class ImportedFloorValidatorGateTest {
                 ImportedFloorValidatorGate.DutyRole.PROPOSE);
         assertTrue(after.refused());
         assertEquals(3, probes[0], "the budget stays exhausted in the same slot");
+        now[0] += 3_000L;
         gate.evaluate(f.store(), SLOTS, null, slot + 1,
                 ImportedFloorValidatorGate.DutyRole.PROPOSE);
         assertEquals(4, probes[0], "the next slot gets a fresh budget");
@@ -1567,6 +1611,8 @@ class ImportedFloorValidatorGateTest {
         long slot = 100L;
         ValidatorDutyService duty = dutyOver(f.store(), slotService, slot);
         ImportedFloorValidatorGate gate = duty.validatorGate();
+        long[] now = { 0L };
+        gate.setClockMillis(() -> now[0]);
 
         duty.performDuty();
 
@@ -1578,8 +1624,10 @@ class ImportedFloorValidatorGateTest {
                 gate.lastRefusalReason());
         assertEquals(0, f.writes, "the enforcement path must not write the store");
 
+        now[0] += 3_000L;
         duty.performDuty();
         assertEquals(2L, gate.refusalCount(), "second probe in the same slot");
+        now[0] += 3_000L;
         duty.performDuty();
         assertEquals(3L, gate.refusalCount(), "third probe consumes the slot");
         assertEquals(slot, lastDutySlot(duty));
@@ -1614,5 +1662,439 @@ class ImportedFloorValidatorGateTest {
         assertEquals(0L, duty.validatorGate().allowanceCount() - 1L,
                 "the gate allowed exactly once");
         verify(slotServiceOf(duty), atLeastOnce()).getCurrentSlot();
+    }
+
+    // ------------------------------------------------------------------
+    // X-1 to X-6 second follow-up review (2027-01-01)
+    // ------------------------------------------------------------------
+
+    private static ValidatorDutyService xDuty(BlockStoreInterface store, long slot, Block tip,
+            CasperService casper) throws Exception {
+        ValidatorDutyService duty = dutyOverLive(store, slot, tip);
+        StakeService stake = mock(StakeService.class);
+        when(stake.getEffectiveStake(any(byte[].class), any())).thenReturn(1L);
+        set(duty, "stakeService", stake);
+        CacheBlockService cache = mock(CacheBlockService.class);
+        when(cache.getMaxConfirmedReward(any())).thenReturn(new net.bigtai.core.TXReward(
+                hash(5), true, false, null, null, slot));
+        set(duty, "cacheBlockService", cache);
+        set(duty, "ghostService", mock(GhostService.class));
+        set(duty, "casperService", casper);
+        return duty;
+    }
+
+    private static AttestationScheduleService.View xView(ValidatorDutyService duty, long slot,
+            long assigned) {
+        return new AttestationScheduleService.View(slot / SLOTS, SLOTS, new byte[32],
+                java.util.List.of(), java.util.List.of(),
+                java.util.Map.of(Utils.HEX.encode(duty.getValidatorKey().getPubKey()), assigned));
+    }
+
+    private static Block xExtend(LiveFixture live, Sha256Hash child) throws Exception {
+        long cl = EPOCH * SLOTS;
+        Sha256Hash old = live.tipBlock().getHash();
+        seedBranchFact(live.f(), old, cl, null);
+        live.f().seedRewardChain(child, cl + 1, old);
+        seedBranchFact(live.f(), child, cl + 1, old);
+        return seedTipBeacon(live.f(), child, cl + 1, EPOCH - 1L, old);
+    }
+
+    @Test
+    void x1NoFloorNodeKeepsRetryingItsAssignedSlot() throws Exception {
+        LiveFixture live = provenLocalLiveFixture(241, EPOCH);
+        live.f().pos.remove(SnapfloorState.SERVICE + "/" + SnapfloorState.FLOOR_KEY);
+        long slot = EPOCH * SLOTS;
+        int[] reads = new int[1];
+        CasperService casper = mock(CasperService.class);
+        when(casper.getJustifiedCheckpoint(any())).thenAnswer(inv -> {
+            if (++reads[0] <= 3) {
+                throw new java.io.IOException("connection reset");
+            }
+            return null;
+        });
+        ValidatorDutyService duty = xDuty(live.f().store(), slot, live.tipBlock(), casper);
+        try (var st = org.mockito.Mockito.mockStatic(AttestationScheduleService.class)) {
+            st.when(() -> AttestationScheduleService.forSlot(anyLong(), any(), any(), anyLong()))
+                    .thenReturn(xView(duty, slot, slot));
+            for (int i = 0; i < 4; i++) {
+                try {
+                    duty.performDuty();
+                } catch (Exception e) {
+                    // the slot tick retries
+                }
+            }
+        }
+        assertEquals(4, reads[0], "no-floor node stopped retrying; lastDutySlot="
+                + lastDutySlot(duty) + " slot=" + slot);
+    }
+
+    @Test
+    void x2ExtensionDoesNotProveAnotherRolesReads() throws Exception {
+        LiveFixture live = provenLocalLiveFixture(242, EPOCH);
+        long slot = EPOCH * SLOTS;
+        Block child = xExtend(live, hash(642));
+        Block[] tip = { live.tipBlock() };
+        int[] attestProbes = new int[1];
+        ImportedFloorValidatorGate gate = gate().setConfirmedTipReader(st -> tip[0])
+                .setReadProbe((st, sl, spe, era, role) -> {
+                    if (role == ImportedFloorValidatorGate.DutyRole.ATTEST) {
+                        attestProbes[0]++;
+                        return "casper deferred";
+                    }
+                    return null;
+                });
+        assertTrue(gate.evaluate(live.f().store(), SLOTS, null, slot,
+                ImportedFloorValidatorGate.DutyRole.PROPOSE).allowed());
+        tip[0] = child;
+        ImportedFloorValidatorGate.Decision d = gate.evaluate(live.f().store(), SLOTS, null, slot,
+                ImportedFloorValidatorGate.DutyRole.ATTEST);
+        assertTrue(d.refused(), "attest probes run=" + attestProbes[0] + " " + d);
+    }
+
+    @Test
+    void x2ExtensionDoesNotTurnAFailedReadIntoAnAllow() throws Exception {
+        LiveFixture live = provenLocalLiveFixture(243, EPOCH);
+        long slot = EPOCH * SLOTS;
+        Block child = xExtend(live, hash(643));
+        Block[] tip = { live.tipBlock() };
+        ImportedFloorValidatorGate gate = gate().setConfirmedTipReader(st -> tip[0])
+                .setReadProbe((st, sl, spe, era, role) -> "selectProposer deferred");
+        assertTrue(gate.evaluate(live.f().store(), SLOTS, null, slot,
+                ImportedFloorValidatorGate.DutyRole.PROPOSE).refused(), "control: refused at tip A");
+        tip[0] = child;
+        ImportedFloorValidatorGate.Decision d = gate.evaluate(live.f().store(), SLOTS, null, slot,
+                ImportedFloorValidatorGate.DutyRole.PROPOSE);
+        assertTrue(d.refused(), "read still fails, but " + d);
+    }
+
+    @Test
+    void x3RecoveredScheduleReadClearsTheAttestRefusal() throws Exception {
+        LiveFixture live = provenLocalLiveFixture(244, EPOCH);
+        long slot = EPOCH * SLOTS;
+        ValidatorDutyService duty = xDuty(live.f().store(), slot, live.tipBlock(),
+                mock(CasperService.class));
+        try (var st = org.mockito.Mockito.mockStatic(AttestationScheduleService.class)) {
+            AttestationScheduleService.View notAssigned = xView(duty, slot, slot + 3);
+            st.when(() -> AttestationScheduleService.forSlot(anyLong(), any(), any(), anyLong()))
+                    .thenThrow(new TransientCheckException("one schedule failure"))
+                    .thenReturn(notAssigned);
+            assertThrows(TransientCheckException.class, duty::performDuty);
+            duty.performDuty();
+        }
+        assertEquals(slot, lastDutySlot(duty), "control: the retry succeeded");
+        assertTrue(duty.validatorGate().lastDecision().allowed(),
+                "recovered, but status is " + duty.validatorGate().lastDecision());
+    }
+
+    @Test
+    void x4AttestGateRefusalSurvivesScheduleRecovery() throws Exception {
+        LiveFixture live = provenLocalLiveFixture(246, EPOCH);
+        long slot = EPOCH * SLOTS;
+        ValidatorDutyService duty = xDuty(live.f().store(), slot, live.tipBlock(),
+                mock(CasperService.class));
+        duty.validatorGate().setReadProbe((st, sl, spe, era, role) ->
+                role == ImportedFloorValidatorGate.DutyRole.ATTEST ? "casper deferred" : null);
+        try (var st = org.mockito.Mockito.mockStatic(AttestationScheduleService.class)) {
+            AttestationScheduleService.View assigned = xView(duty, slot, slot);
+            AttestationScheduleService.View notAssigned = xView(duty, slot, slot + 3);
+            st.when(() -> AttestationScheduleService.forSlot(anyLong(), any(), any(), anyLong()))
+                    .thenReturn(assigned)
+                    .thenReturn(notAssigned);
+            duty.performDuty();
+            ImportedFloorValidatorGate.Decision refused = duty.validatorGate().lastDecision();
+            assertTrue(refused.refused(), refused.toString());
+            assertEquals(ImportedFloorValidatorGate.DutyRole.ATTEST, refused.role());
+
+            duty.performDuty();
+        }
+        ImportedFloorValidatorGate.Decision after = duty.validatorGate().lastDecision();
+        assertTrue(after.refused(), "ATTEST gate refusal was cleared: " + after);
+        assertEquals(ImportedFloorValidatorGate.DutyRole.ATTEST, after.role());
+    }
+
+    @Test
+    void x4PeekDoesNotDropTheProvenTip() throws Exception {
+        LiveFixture live = provenLocalLiveFixture(245, EPOCH);
+        long slot = EPOCH * SLOTS;
+        ImportedFloorValidatorGate gate = gate();
+        assertTrue(gate.evaluate(live.f().store(), SLOTS, null, slot,
+                ImportedFloorValidatorGate.DutyRole.PROPOSE).allowed());
+        java.lang.reflect.Field pf = ImportedFloorValidatorGate.class.getDeclaredField("provenFold");
+        pf.setAccessible(true);
+        var ref = (java.util.concurrent.atomic.AtomicReference<?>) pf.get(gate);
+        assertNotNull(ref.get(), "control");
+        String key = live.f().pos.keySet().stream()
+                .filter(k -> k.startsWith("snapfloor/mtree_")).findFirst().orElseThrow();
+        live.f().pos.put(key, new byte[] { 1 });
+        gate.peek(live.f().store(), SLOTS, null, slot, ImportedFloorValidatorGate.DutyRole.PROPOSE);
+        assertNotNull(ref.get(), "peek cleared enforcing state");
+    }
+
+    @Test
+    void x6ProbeBudgetIsPerRoleSlot() throws Exception {
+        LiveFixture live = provenLocalLiveFixture(247, EPOCH);
+        long slot = EPOCH * SLOTS;
+        long[] now = { 0L };
+        int[] probes = new int[1];
+        ImportedFloorValidatorGate gate = gate().setReadProbe((st, sl, spe, era, role) -> {
+            probes[0]++;
+            return "probe deferred";
+        });
+        gate.setClockMillis(() -> now[0]);
+        assertTrue(gate.evaluate(live.f().store(), SLOTS, null, slot,
+                ImportedFloorValidatorGate.DutyRole.BUILD).retryable());
+        assertTrue(gate.evaluate(live.f().store(), SLOTS, null, slot + 1,
+                ImportedFloorValidatorGate.DutyRole.PROPOSE).retryable());
+        now[0] += 3_000L;
+        assertTrue(gate.evaluate(live.f().store(), SLOTS, null, slot,
+                ImportedFloorValidatorGate.DutyRole.BUILD).retryable());
+        assertTrue(gate.evaluate(live.f().store(), SLOTS, null, slot + 1,
+                ImportedFloorValidatorGate.DutyRole.PROPOSE).retryable());
+        now[0] += 3_000L;
+        ImportedFloorValidatorGate.Decision terminal = gate.evaluate(live.f().store(), SLOTS,
+                null, slot, ImportedFloorValidatorGate.DutyRole.BUILD);
+        assertFalse(terminal.retryable(),
+                "the other role's slot changes must not reset this role's budget: " + terminal);
+        assertEquals(5, probes[0]);
+    }
+
+    @Test
+    void x3BuilderGateReportsRetryableRefusal() throws Exception {
+        LiveFixture live = provenLocalLiveFixture(248, EPOCH);
+        long slot = EPOCH * SLOTS;
+        ValidatorDutyService duty = dutyOverLive(live.f().store(), slot, live.tipBlock());
+        duty.validatorGate().setReadProbe((st, sl, spe, era, role) ->
+                role == ImportedFloorValidatorGate.DutyRole.BUILD ? "builder read deferred" : null);
+        long[] now = { 0L };
+        duty.validatorGate().setClockMillis(() -> now[0]);
+        ValidatorDutyService.BuilderGateDecision first = duty.currentBlockBuilderGate();
+        assertFalse(first.builder());
+        assertTrue(first.retryable(), "BUILD retryable refusal is distinguishable");
+        now[0] += 3_000L;
+        ValidatorDutyService.BuilderGateDecision second = duty.currentBlockBuilderGate();
+        assertTrue(second.retryable());
+        now[0] += 3_000L;
+        ValidatorDutyService.BuilderGateDecision third = duty.currentBlockBuilderGate();
+        assertFalse(third.retryable(), "the third BUILD failure is final for the slot");
+    }
+
+    @Test
+    void x3GateRetryAttemptsAreSpacedAndBounded() throws Exception {
+        LiveFixture live = provenLocalLiveFixture(250, EPOCH);
+        long slot = EPOCH * SLOTS;
+        long[] now = { 0L };
+        int[] probes = new int[1];
+        ImportedFloorValidatorGate gate = gate().setReadProbe((st, sl, spe, era, role) -> {
+            probes[0]++;
+            return "probe deferred";
+        });
+        gate.setClockMillis(() -> now[0]);
+
+        ImportedFloorValidatorGate.Decision first = gate.evaluate(live.f().store(), SLOTS, null,
+                slot, ImportedFloorValidatorGate.DutyRole.PROPOSE);
+        assertTrue(first.refused() && first.retryable(), first.toString());
+        assertEquals(1, probes[0]);
+        ImportedFloorValidatorGate.Decision delayed = gate.evaluate(live.f().store(), SLOTS,
+                null, slot, ImportedFloorValidatorGate.DutyRole.PROPOSE);
+        assertTrue(delayed.refused() && delayed.retryable(), delayed.toString());
+        assertEquals(1, probes[0], "an immediate tick is delayed, not retried");
+
+        now[0] += 3_000L;
+        ImportedFloorValidatorGate.Decision second = gate.evaluate(live.f().store(), SLOTS, null,
+                slot, ImportedFloorValidatorGate.DutyRole.PROPOSE);
+        assertTrue(second.refused() && second.retryable(), second.toString());
+        assertEquals(2, probes[0]);
+
+        now[0] += 3_000L;
+        ImportedFloorValidatorGate.Decision third = gate.evaluate(live.f().store(), SLOTS, null,
+                slot, ImportedFloorValidatorGate.DutyRole.PROPOSE);
+        assertTrue(third.refused());
+        assertFalse(third.retryable(), "the third spaced failure consumes the slot");
+        assertEquals(3, probes[0]);
+        gate.evaluate(live.f().store(), SLOTS, null, slot,
+                ImportedFloorValidatorGate.DutyRole.PROPOSE);
+        assertEquals(3, probes[0], "the bound holds for the rest of the slot");
+    }
+
+    @Test
+    void x3EnforcedReadRetryAttemptsAreSpacedAndBounded() throws Exception {
+        LiveFixture live = provenLocalLiveFixture(251, EPOCH);
+        long slot = EPOCH * SLOTS;
+        ValidatorDutyService duty = attestingDuty(live.f().store(), slot, live.tipBlock(),
+                mock(CasperService.class));
+        long[] now = { 0L };
+        duty.setClockMillis(() -> now[0]);
+        try (var st = org.mockito.Mockito.mockStatic(AttestationScheduleService.class)) {
+            st.when(() -> AttestationScheduleService.forSlot(anyLong(), any(), any(), anyLong()))
+                    .thenThrow(new TransientCheckException("schedule deferred"));
+            assertThrows(TransientCheckException.class, duty::performDuty);
+            assertTrue(duty.validatorGate().lastDecision().retryable());
+            assertEquals(-1L, lastDutySlot(duty));
+            assertThrows(TransientCheckException.class, duty::performDuty);
+            assertTrue(duty.validatorGate().lastDecision().retryable());
+            assertEquals(-1L, lastDutySlot(duty), "inside the gap the attempt is not counted");
+
+            now[0] += 3_000L;
+            assertThrows(TransientCheckException.class, duty::performDuty);
+            assertTrue(duty.validatorGate().lastDecision().retryable());
+            assertEquals(-1L, lastDutySlot(duty));
+
+            now[0] += 3_000L;
+            assertThrows(TransientCheckException.class, duty::performDuty);
+            assertFalse(duty.validatorGate().lastDecision().retryable(),
+                    "the third spaced failure consumes the slot");
+            assertEquals(slot, lastDutySlot(duty));
+        }
+    }
+
+    @Test
+    void x6W4GateTimingIsRepeatableFromTheTestTree() throws Exception {
+        LiveFixture live = provenLocalLiveFixture(249, EPOCH);
+        long slot = EPOCH * SLOTS;
+        Sha256Hash oldTip = live.tipBlock().getHash();
+        seedBranchFact(live.f(), oldTip, slot, null);
+        Block[] tip = { live.tipBlock() };
+        int[] probes = new int[1];
+        ImportedFloorValidatorGate gate = gate().setConfirmedTipReader(st -> tip[0])
+                .setReadProbe((st, sl, spe, era, role) -> {
+                    probes[0]++;
+                    return null;
+                });
+
+        long start = System.nanoTime();
+        ImportedFloorValidatorGate.Decision first = gate.evaluate(live.f().store(), SLOTS, null,
+                slot, ImportedFloorValidatorGate.DutyRole.PROPOSE);
+        long firstNanos = System.nanoTime() - start;
+        assertTrue(first.allowed(), first.toString());
+        assertEquals(1, probes[0]);
+
+        start = System.nanoTime();
+        ImportedFloorValidatorGate.Decision cached = gate.evaluate(live.f().store(), SLOTS, null,
+                slot, ImportedFloorValidatorGate.DutyRole.PROPOSE);
+        long cachedNanos = System.nanoTime() - start;
+        assertTrue(cached.allowed(), cached.toString());
+        assertEquals(1, probes[0], "same-tip cached evaluation reuses the proof");
+
+        Sha256Hash child = hash(649);
+        live.f().seedRewardChain(child, slot + 1, oldTip);
+        seedBranchFact(live.f(), child, slot + 1, oldTip);
+        tip[0] = seedTipBeacon(live.f(), child, slot + 1, EPOCH - 1L, oldTip);
+        start = System.nanoTime();
+        ImportedFloorValidatorGate.Decision extended = gate.evaluate(live.f().store(), SLOTS,
+                null, slot, ImportedFloorValidatorGate.DutyRole.PROPOSE);
+        long extensionNanos = System.nanoTime() - start;
+        assertTrue(extended.allowed(), extended.toString());
+        assertEquals(1, probes[0], "X-2: the same role's proven reads are reused on an extension");
+
+        Sha256Hash sibling = hash(650);
+        live.f().seedRewardChain(sibling, slot + 1, null);
+        seedLiveFold(live.f(), sibling, slot + 1, EPOCH, "V|2\n");
+        tip[0] = seedTipBeacon(live.f(), sibling, slot + 1, EPOCH - 1L, null);
+        start = System.nanoTime();
+        ImportedFloorValidatorGate.Decision full = gate.evaluate(live.f().store(), SLOTS, null,
+                slot, ImportedFloorValidatorGate.DutyRole.PROPOSE);
+        long fullNanos = System.nanoTime() - start;
+        assertTrue(full.allowed(), full.toString());
+        assertEquals(2, probes[0], "a sibling reorg runs the full re-probe");
+
+        System.out.println("GATE_TIMING_MOCK chainlength=" + slot + " firstMs="
+                + (firstNanos / 1_000_000.0) + " cachedMs=" + (cachedNanos / 1_000_000.0)
+                + " extensionMs=" + (extensionNanos / 1_000_000.0) + " fullReprobeMs="
+                + (fullNanos / 1_000_000.0));
+    }
+
+    // ---- Y-series reproductions ----
+
+    @Test
+    void y2BuilderEnforcedDeferralsAreBounded() throws Exception {
+        LiveFixture live = provenLocalLiveFixture(261, EPOCH);
+        long slot = EPOCH * SLOTS;
+        ValidatorDutyService duty = dutyOverLive(live.f().store(), slot, live.tipBlock());
+        long[] now = { 0L };
+        int[] probes = new int[1];
+        duty.validatorGate().setReadProbe((st, sl, spe, era, role) -> {
+            probes[0]++;
+            return null;
+        });
+        duty.validatorGate().setClockMillis(() -> now[0]);
+        duty.setClockMillis(() -> now[0]);
+        when(slotServiceOf(duty).selectProposer(anyLong(), any()))
+                .thenThrow(new TransientCheckException("builder read deferred"));
+        ValidatorDutyService.BuilderGateDecision first = duty.currentBlockBuilderGate();
+        assertFalse(first.builder());
+        assertTrue(first.retryable(), first.toString());
+        assertEquals(1, probes[0]);
+        for (int i = 0; i < 30; i++) {
+            ValidatorDutyService.BuilderGateDecision insideGap = duty.currentBlockBuilderGate();
+            assertFalse(insideGap.builder());
+            assertTrue(insideGap.retryable(),
+                    "inside the retry gap a builder tick answers before a store/probe");
+        }
+        assertEquals(1, probes[0], "30 immediate ticks inside the 3 s gap do not re-probe");
+
+        now[0] += 3_000L;
+        ValidatorDutyService.BuilderGateDecision second = duty.currentBlockBuilderGate();
+        assertFalse(second.builder());
+        assertTrue(second.retryable());
+        assertEquals(2, probes[0]);
+
+        now[0] += 3_000L;
+        ValidatorDutyService.BuilderGateDecision third = duty.currentBlockBuilderGate();
+        assertFalse(third.builder());
+        assertFalse(third.retryable(), "the third spaced BUILD read failure is final for the slot");
+        assertEquals(3, probes[0]);
+        now[0] += 3_000L;
+        assertFalse(duty.currentBlockBuilderGate().retryable());
+        assertEquals(3, probes[0],
+                "at most " + ImportedFloorValidatorGate.MAX_PROBES_PER_SLOT
+                        + " BUILD probes run in the slot");
+    }
+
+    @Test
+    void y4ScheduleHiccupDoesNotEraseAnEarlierAttestGateRefusal() throws Exception {
+        LiveFixture live = provenLocalLiveFixture(262, EPOCH);
+        long slot = EPOCH * SLOTS;
+        ValidatorDutyService duty = xDuty(live.f().store(), slot, live.tipBlock(),
+                mock(CasperService.class));
+        ImportedFloorValidatorGate gate = duty.validatorGate();
+        gate.setReadProbe((st, sl, spe, era, role) ->
+                role == ImportedFloorValidatorGate.DutyRole.ATTEST ? "casper deferred" : null);
+        assertTrue(gate.evaluate(live.f().store(), SLOTS, null, slot - 1,
+                ImportedFloorValidatorGate.DutyRole.ATTEST).refused(), "control");
+        try (var st = org.mockito.Mockito.mockStatic(AttestationScheduleService.class)) {
+            AttestationScheduleService.View notAssigned = xView(duty, slot, slot + 3);
+            st.when(() -> AttestationScheduleService.forSlot(anyLong(), any(), any(), anyLong()))
+                    .thenThrow(new TransientCheckException("one schedule failure"))
+                    .thenReturn(notAssigned);
+            assertThrows(TransientCheckException.class, duty::performDuty);
+            duty.performDuty();
+        }
+        assertTrue(gate.lastDecision().refused(),
+                "attestation reads never recovered, but status is " + gate.lastDecision());
+    }
+
+    @Test
+    void y5SecondRoleReusesItsReadProofOnAnExtension() throws Exception {
+        LiveFixture live = provenLocalLiveFixture(263, EPOCH);
+        long slot = EPOCH * SLOTS;
+        Block child = xExtend(live, hash(663));
+        Block[] tip = { live.tipBlock() };
+        int[] build = new int[1];
+        ImportedFloorValidatorGate gate = gate().setConfirmedTipReader(st -> tip[0])
+                .setReadProbe((st, sl, spe, era, role) -> {
+                    if (role == ImportedFloorValidatorGate.DutyRole.BUILD) {
+                        build[0]++;
+                    }
+                    return null;
+                });
+        for (Block t : new Block[] { live.tipBlock(), child }) {
+            tip[0] = t;
+            for (var role : new ImportedFloorValidatorGate.DutyRole[] {
+                    ImportedFloorValidatorGate.DutyRole.PROPOSE,
+                    ImportedFloorValidatorGate.DutyRole.BUILD }) {
+                assertTrue(gate.evaluate(live.f().store(), SLOTS, null, slot, role).allowed());
+            }
+        }
+        assertEquals(1, build[0], "BUILD was proven at the previous tip");
     }
 }
