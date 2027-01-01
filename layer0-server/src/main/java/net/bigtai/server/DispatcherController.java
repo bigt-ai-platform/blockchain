@@ -901,10 +901,12 @@ public class DispatcherController extends BaseDispatcherController {
 				result.put("pubkey", Utils.HEX.encode(key.getPubKey()));
 			}
 			// CR-1/CR-4 (plan §16.30 Option B, §16.31): observable imported-floor
-			// validator exclusion status. CR-8: read-only, pure diagnostic that uses
-			// peek() so an HTTP poll never increments the gate counters, replaces
-			// lastDecision() or emits a state-change log, and skips evaluation
-			// entirely when no validator key is configured or parameters are absent.
+			// validator exclusion status. CR-8/M-5/V-7: read-only, pure diagnostic
+			// that reports the LAST ENFORCED decision with its slot (or
+			// not-evaluated when this node's gate has not evaluated yet) and never
+			// starts a probe, increments the counters, replaces lastDecision() or
+			// emits a state-change log. It skips the report entirely when no
+			// validator key is configured or parameters are absent.
 			if (key == null) {
 				result.put("validatorDutyAllowed", false);
 				result.put("validatorDutyGateReason",
@@ -914,14 +916,25 @@ public class DispatcherController extends BaseDispatcherController {
 				result.put("validatorDutyGateReason",
 						"network parameters are unavailable for the imported-floor gate");
 			} else {
-				net.bigtai.server.service.ImportedFloorValidatorGate.Decision gate =
-						net.bigtai.server.service.ImportedFloorValidatorGate.peek(store,
-								networkParameters.getSlotsPerEpoch());
-				result.put("validatorDutyAllowed", gate.allowed());
-				result.put("validatorDutyGateReason", gate.reason());
+				// M-5/V-7: read THIS node's gate instance (the same counters,
+				// lastDecision() and memo the duty path uses) without probing.
+				net.bigtai.server.service.ImportedFloorValidatorGate gate =
+						validatorDutyService.validatorGate();
+				net.bigtai.server.service.ImportedFloorValidatorGate.Decision last =
+						gate.lastDecision();
+				if (last == null) {
+					result.put("validatorDutyAllowed", false);
+					result.put("validatorDutyGateReason",
+							"not-evaluated: the gate has not evaluated validator duty yet");
+					result.put("validatorDutyGateSlot", -1L);
+				} else {
+					result.put("validatorDutyAllowed", last.allowed());
+					result.put("validatorDutyGateReason", last.reason());
+					result.put("validatorDutyGateSlot", last.slot());
+				}
 			}
 			result.put("validatorDutyGateRefusalCount",
-					net.bigtai.server.service.ImportedFloorValidatorGate.refusalCount());
+					validatorDutyService.validatorGate().refusalCount());
 			this.outPrintJSONString(httpServletResponse,
 					net.bigtai.response.GetStringResponse.create(
 							Json.jsonmapper().writeValueAsString(result)), watch, reqCmdName);

@@ -1,6 +1,7 @@
 package net.bigtai.server.service;
 
 import java.util.List;
+import java.util.concurrent.atomic.AtomicReference;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -144,6 +145,19 @@ public class ValidatorDutyService {
      */
     @Value("${pos.dutyEnabled:true}")
     private boolean dutyEnabled = true;
+
+    /**
+     * CR-1/CR-4 imported-floor validator gate scoped to THIS node (M-5): the
+     * counters, lastDecision(), state-change log and probe memos belong to this
+     * chain only, so two stores or chains in one JVM never share a verdict.
+     * M-2/M-6: the gate resolves the confirmed tip through the duty path's own
+     * accessor. M-3: it dry-runs this service's enforced duty reads before
+     * allowing duty.
+     */
+    private final ImportedFloorValidatorGate validatorDutyGate = new ImportedFloorValidatorGate()
+            .setConfirmedTipReader(store -> slotService == null ? null
+                    : slotService.confirmedTipBlock(store))
+            .setReadProbe(this::probeEnforcedDutyReads);
 
     private PQKey validatorKey;
 
@@ -706,6 +720,124 @@ public class ValidatorDutyService {
         return slotService.getCurrentSlot();
     }
 
+    /** The imported-floor validator gate scoped to this node (M-5). */
+    public ImportedFloorValidatorGate validatorGate() {
+        return validatorDutyGate;
+    }
+
+    /** The slot the duty path would act on now, or -1 when the slot service is absent. */
+    public long currentDutySlot() {
+        return slotService == null ? -1L : slotService.getCurrentSlot();
+    }
+
+    /** One read-only step of the enforced duty path probed by the gate (M-3). */
+    @FunctionalInterface
+    private interface DutyRead {
+        void run() throws Exception;
+    }
+
+    private static String readDeferral(String call, DutyRead read) {
+        try {
+            read.run();
+            return null;
+        } catch (Exception e) {
+            String msg = e.getMessage();
+            return call + " deferred: "
+                    + (msg == null || msg.isEmpty() ? e.getClass().getSimpleName() : msg);
+        }
+    }
+
+    private static Block readBlockOrNull(BlockStoreInterface store, Sha256Hash hash) {
+        if (store == null || hash == null) {
+            return null;
+        }
+        try {
+            return store.get(hash);
+        } catch (Exception unreadable) {
+            return null;
+        }
+    }
+
+    /**
+     * M-3 (2027-01-01 consensus reset review), V-3: read-only dry run of the
+     * reads this service performs after selection, in enforcement order and
+     * bound to the SAME service instances the duty uses. The probe is split by
+     * duty role: {@code BUILD} and {@code PROPOSE} prove {@code selectProposer}
+     * (the RANDAO seed derivation, V-8: the gate already dry-runs
+     * {@code selectionValidators}); {@code ATTEST} adds
+     * {@code AttestationScheduleService.forSlot}, {@code getEffectiveStake} and
+     * the {@code CasperService} checkpoint/ancestry reads. GHOST reads are not
+     * probed: proposing and attesting already handle a GHOST failure per slot
+     * (V-3). Any deferral returns a cause naming the failing call, which the
+     * gate turns into a refusal. Never writes the store and never signs.
+     */
+    private String probeEnforcedDutyReads(BlockStoreInterface store, long slot,
+            long slotsPerEpoch, Long expectedEraId,
+            ImportedFloorValidatorGate.DutyRole role) {
+        String deferral;
+        if (slotService != null && (deferral = readDeferral("selectProposer",
+                () -> slotService.selectProposer(slot, store))) != null) {
+            return deferral;
+        }
+        if (role != ImportedFloorValidatorGate.DutyRole.ATTEST) {
+            return null;
+        }
+        if ((deferral = readDeferral("AttestationScheduleService.forSlot",
+                () -> AttestationScheduleService.forSlot(slot, null, store, slotsPerEpoch))) != null) {
+            return deferral;
+        }
+        if (stakeService != null && validatorKey != null) {
+            byte[] pubkey = validatorKey.getPubKey();
+            if ((deferral = readDeferral("getEffectiveStake",
+                    () -> stakeService.getEffectiveStake(pubkey, store))) != null) {
+                return deferral;
+            }
+        }
+        if (casperService != null) {
+            long[] targetEpoch = new long[1];
+            if ((deferral = readDeferral("currentChainEpoch", () -> targetEpoch[0] =
+                    Math.max(0L, SlotService.currentChainEpoch(store, slotsPerEpoch)))) != null) {
+                return deferral;
+            }
+            if ((deferral = readDeferral("getJustifiedCheckpoint",
+                    () -> casperService.getJustifiedCheckpoint(store))) != null) {
+                return deferral;
+            }
+            if ((deferral = readDeferral("highestConfirmableEpoch", () -> targetEpoch[0] =
+                    casperService.highestConfirmableEpoch(store, targetEpoch[0]))) != null) {
+                return deferral;
+            }
+            Sha256Hash[] target = new Sha256Hash[1];
+            if ((deferral = readDeferral("attestationCheckpoint", () -> {
+                CasperService.Checkpoint cp =
+                        casperService.attestationCheckpoint(targetEpoch[0], store);
+                target[0] = cp == null ? null : cp.getBlockHash();
+            })) != null) {
+                return deferral;
+            }
+            final Block targetBlock = readBlockOrNull(store, target[0]);
+            if (targetBlock != null) {
+                long[] ancestrySource = new long[1];
+                if ((deferral = readDeferral("highestJustifiedEpochOnAncestry",
+                        () -> ancestrySource[0] = casperService.highestJustifiedEpochOnAncestry(
+                                targetBlock, targetEpoch[0], store))) != null) {
+                    return deferral;
+                }
+                if ((deferral = readDeferral("boundaryOnAncestry",
+                        () -> casperService.boundaryOnAncestry(targetBlock, ancestrySource[0],
+                                store))) != null) {
+                    return deferral;
+                }
+            }
+            if ((deferral = readDeferral("isCanonicalCheckpoint",
+                    () -> casperService.isCanonicalCheckpoint(targetEpoch[0], target[0],
+                            store))) != null) {
+                return deferral;
+            }
+        }
+        return null;
+    }
+
     /**
      * True when this node holds block-building rights for the CURRENT slot:
      * the same proposer election (+ bootstrap warmup restriction) that gates
@@ -724,14 +856,22 @@ public class ValidatorDutyService {
             return false;
         }
         BlockStoreInterface store = null;
+        AtomicReference<ImportedFloorValidatorGate.Decision> gateDecision =
+                new AtomicReference<>();
         try {
             store = storeService.getStore();
             // CR-1/CR-4 (plan §16.30 Option B): a snapshot-imported floor has no live
             // stake history below its W_confirmed window, so this node must not build
             // blocks until the floor is at least one withdrawal delay old. The gate
             // records the deterministic reason and logs the state change.
-            if (ImportedFloorValidatorGate.evaluate(store,
-                    networkParameters.getSlotsPerEpoch()).refused()) {
+            // M-2: the live-read probe anchors on the slot the duty would act on;
+            // the supplier is lazy so a refusal that needs no slot never reads it.
+            // V-3: building needs only selection and proposer reads.
+            ImportedFloorValidatorGate.Decision decision = validatorDutyGate.evaluate(store,
+                    networkParameters.getSlotsPerEpoch(), null, this::currentDutySlot,
+                    ImportedFloorValidatorGate.DutyRole.BUILD);
+            gateDecision.set(decision);
+            if (decision.refused()) {
                 return false;
             }
             final BlockStoreInterface snapshotStore = store;
@@ -773,7 +913,11 @@ public class ValidatorDutyService {
             }
             return myPk.equals(minPk);
         } catch (Exception e) {
-            log.debug("isCurrentBlockBuilder failed: {}", e.getMessage());
+            // M-3/V-2: a read that deferred after the gate allowed duty publishes
+            // a gate refusal state instead of a debug line the operator cannot
+            // see; the decision this call received is passed in.
+            validatorDutyGate.recordEnforcedReadDeferral("isCurrentBlockBuilder",
+                    gateDecision.get(), e);
             return false;
         } finally {
             if (store != null) {
@@ -815,7 +959,29 @@ public class ValidatorDutyService {
             return;
         }
         long epoch = slotService.getEpochForSlot(slot);
+        AtomicReference<ImportedFloorValidatorGate.Decision> gateDecision =
+                new AtomicReference<>();
+        boolean[] readPhase = new boolean[] { false };
+        try {
+            performDutyAtSlot(slot, epoch, gateDecision, readPhase);
+        } catch (Exception e) {
+            // M-3 (minimum reduction), V-2: only a TransientCheckException raised
+            // by a read, under the decision this call received that has a verified
+            // persisted floor, publishes a refusal state. A failure while
+            // proposing, signing or publishing leaves the gate state unchanged,
+            // and the passed-in decision prevents cross-thread attribution.
+            if (readPhase[0]) {
+                validatorDutyGate.recordEnforcedReadDeferral("performDuty",
+                        gateDecision.get(), e);
+            }
+            throw e;
+        }
+    }
 
+    /** The duty body for {@code slot}, after the once-per-slot guard. */
+    private void performDutyAtSlot(long slot, long epoch,
+            AtomicReference<ImportedFloorValidatorGate.Decision> gateDecision,
+            boolean[] readPhase) throws Exception {
         boolean isProposer = false;
         BlockStoreInterface store = storeService.getStore();
         try {
@@ -825,11 +991,17 @@ public class ValidatorDutyService {
             // withdrawal delay old; the gate records a deterministic reason, increments
             // its refusal counter and logs the state change. One evaluation per slot,
             // like the warmup skip below.
-            if (ImportedFloorValidatorGate.evaluate(store,
-                    networkParameters.getSlotsPerEpoch()).refused()) {
+            // V-3: proposing needs selection and proposer reads only.
+            ImportedFloorValidatorGate.Decision decision = validatorDutyGate.evaluate(store,
+                    networkParameters.getSlotsPerEpoch(), null, slot,
+                    ImportedFloorValidatorGate.DutyRole.PROPOSE);
+            gateDecision.set(decision);
+            if (decision.refused()) {
                 lastDutySlot = slot;
                 return;
             }
+            // M-3/V-2: exceptions from the reads below may publish a floor refusal.
+            readPhase[0] = true;
             // The proposer index refers to the SELECTION SNAPSHOT list (two epochs
             // back), the same list beacon validation recomputes it from — looking
             // it up in the live set would misidentify the proposer whenever the
@@ -902,6 +1074,9 @@ public class ValidatorDutyService {
             store.close();
         }
 
+        // V-2: proposing, signing and publishing are not reads; a failure there
+        // must leave the gate state unchanged.
+        readPhase[0] = false;
         if (isProposer) {
             store = storeService.getStore();
             try {
@@ -925,11 +1100,13 @@ public class ValidatorDutyService {
             }
         }
 
-        attest(slot, epoch);
+        attest(slot, epoch, gateDecision, readPhase);
         lastDutySlot = slot;
     }
 
-    private void attest(long slot, long epoch) throws Exception {
+    private void attest(long slot, long epoch,
+            AtomicReference<ImportedFloorValidatorGate.Decision> gateDecision,
+            boolean[] readPhase) throws Exception {
         BlockStoreInterface store = storeService.getStore();
         try {
             AttestationScheduleService.View schedule = AttestationScheduleService.forSlot(slot,
@@ -938,6 +1115,17 @@ public class ValidatorDutyService {
                     || schedule.assignedSlot(validatorKey.getPubKey()) != slot) {
                 return;
             }
+            // V-3: the attestation-only reads (schedule, stake and Casper) are
+            // proven only in this validator's assigned slot.
+            readPhase[0] = false;
+            ImportedFloorValidatorGate.Decision attestDecision = validatorDutyGate.evaluate(store,
+                    networkParameters.getSlotsPerEpoch(), null, slot,
+                    ImportedFloorValidatorGate.DutyRole.ATTEST);
+            gateDecision.set(attestDecision);
+            if (attestDecision.refused()) {
+                return;
+            }
+            readPhase[0] = true;
             // Do not attest before this validator's deposit is ACTIVE (the
             // MAX_SEED_LOOKAHEAD+1 activation delay): every receiver rejects
             // such votes as non-validator (CasperService.processVote), so
@@ -1073,6 +1261,8 @@ public class ValidatorDutyService {
                 return;
             }
 
+            // V-2: signing and publishing a vote are not reads.
+            readPhase[0] = false;
             // Slashing protection: one attestation per slot; only a
             // byte-identical re-vote is safe after a restart.
             if (!mayAttest(slot, beaconHead, targetCheckpoint)) {

@@ -114,27 +114,67 @@ class ValidatorKeyDiagnosticTest {
     }
 
     @Test
-    void diagnosticReportsGateWithoutMutatingCountersOrLastDecision() throws Exception {
+    void diagnosticReportsNotEvaluatedAndNeverStartsAProbe() throws Exception {
+        // V-7: an HTTP poll must never start a probe; before the gate has
+        // evaluated, the diagnostic reports not-evaluated.
         VerifiedFloorFixture f = youngSnapshotFloor(70);
         ValidatorDutyService duty = new ValidatorDutyService();
         duty.setValidatorKey(PQKey.createNew());
         DispatcherController controller = controller(duty, params());
-        long refusalsBefore = ImportedFloorValidatorGate.refusalCount();
-        long allowancesBefore = ImportedFloorValidatorGate.allowanceCount();
-        ImportedFloorValidatorGate.Decision lastBefore =
-                ImportedFloorValidatorGate.lastDecision();
+        ImportedFloorValidatorGate gate = duty.validatorGate();
+        int[] probes = new int[1];
+        gate.setReadProbe((st, sl, spe, era, role) -> {
+            probes[0]++;
+            return null;
+        });
+        long refusalsBefore = gate.refusalCount();
+        long allowancesBefore = gate.allowanceCount();
+        ImportedFloorValidatorGate.Decision lastBefore = gate.lastDecision();
         StringBuilder body = new StringBuilder();
 
         JsonNode result = callGetValidatorKey(controller, f.store(), body);
 
         assertEquals(false, result.get("validatorDutyAllowed").asBoolean());
-        assertTrue(result.get("validatorDutyGateReason").asText()
-                .contains("snapshot-imported floor epoch"), result.toString());
+        assertTrue(result.get("validatorDutyGateReason").asText().contains("not-evaluated"),
+                result.toString());
+        assertEquals(-1L, result.get("validatorDutyGateSlot").asLong());
+        assertEquals(0, probes[0], "an HTTP diagnostic must never start a probe");
         assertEquals(refusalsBefore, result.get("validatorDutyGateRefusalCount").asLong());
-        assertEquals(refusalsBefore, ImportedFloorValidatorGate.refusalCount(),
+        assertEquals(refusalsBefore, gate.refusalCount(),
                 "the diagnostic must not count a gate evaluation");
-        assertEquals(allowancesBefore, ImportedFloorValidatorGate.allowanceCount());
-        assertSame(lastBefore, ImportedFloorValidatorGate.lastDecision(),
+        assertEquals(allowancesBefore, gate.allowanceCount());
+        assertSame(lastBefore, gate.lastDecision(),
+                "the diagnostic must not publish a new lastDecision");
+        assertEquals(0, f.writes, "the diagnostic must not write the store");
+    }
+
+    @Test
+    void diagnosticReportsLastEnforcedDecisionWithItsSlot() throws Exception {
+        // V-7: with a last enforced decision, the diagnostic reports that
+        // decision and its slot without mutating counters or probing again.
+        VerifiedFloorFixture f = youngSnapshotFloor(73);
+        ValidatorDutyService duty = new ValidatorDutyService();
+        duty.setValidatorKey(PQKey.createNew());
+        ImportedFloorValidatorGate gate = duty.validatorGate();
+        long slot = 77L;
+        ImportedFloorValidatorGate.Decision evaluated = gate.evaluate(f.store(), SLOTS, null,
+                slot);
+        assertTrue(evaluated.refused(), evaluated.reason());
+        long refusalsBefore = gate.refusalCount();
+        long allowancesBefore = gate.allowanceCount();
+        DispatcherController controller = controller(duty, params());
+        StringBuilder body = new StringBuilder();
+
+        JsonNode result = callGetValidatorKey(controller, f.store(), body);
+
+        assertEquals(false, result.get("validatorDutyAllowed").asBoolean());
+        assertEquals(evaluated.reason(), result.get("validatorDutyGateReason").asText());
+        assertEquals(evaluated.slot(), result.get("validatorDutyGateSlot").asLong());
+        assertEquals(refusalsBefore, result.get("validatorDutyGateRefusalCount").asLong());
+        assertEquals(refusalsBefore, gate.refusalCount(),
+                "the diagnostic must not count a gate evaluation");
+        assertEquals(allowancesBefore, gate.allowanceCount());
+        assertSame(evaluated, gate.lastDecision(),
                 "the diagnostic must not publish a new lastDecision");
         assertEquals(0, f.writes, "the diagnostic must not write the store");
     }
@@ -145,7 +185,8 @@ class ValidatorKeyDiagnosticTest {
         ValidatorDutyService duty = new ValidatorDutyService();
         duty.setValidatorKey(PQKey.createNew());
         DispatcherController controller = controller(duty, null);
-        long refusalsBefore = ImportedFloorValidatorGate.refusalCount();
+        ImportedFloorValidatorGate gate = duty.validatorGate();
+        long refusalsBefore = gate.refusalCount();
         StringBuilder body = new StringBuilder();
 
         JsonNode result = callGetValidatorKey(controller, f.store(), body);
@@ -154,7 +195,7 @@ class ValidatorKeyDiagnosticTest {
         assertTrue(result.get("validatorDutyGateReason").asText()
                 .contains("network parameters are unavailable"), result.toString());
         assertEquals(refusalsBefore, result.get("validatorDutyGateRefusalCount").asLong());
-        assertEquals(refusalsBefore, ImportedFloorValidatorGate.refusalCount());
+        assertEquals(refusalsBefore, gate.refusalCount());
         assertEquals(0, f.writes, "the diagnostic must not write the store");
     }
 
@@ -163,8 +204,9 @@ class ValidatorKeyDiagnosticTest {
         VerifiedFloorFixture f = youngSnapshotFloor(72);
         ValidatorDutyService duty = new ValidatorDutyService();
         DispatcherController controller = controller(duty, params());
-        long refusalsBefore = ImportedFloorValidatorGate.refusalCount();
-        long allowancesBefore = ImportedFloorValidatorGate.allowanceCount();
+        ImportedFloorValidatorGate gate = duty.validatorGate();
+        long refusalsBefore = gate.refusalCount();
+        long allowancesBefore = gate.allowanceCount();
         StringBuilder body = new StringBuilder();
 
         JsonNode result = callGetValidatorKey(controller, f.store(), body);
@@ -174,8 +216,8 @@ class ValidatorKeyDiagnosticTest {
         assertTrue(result.get("validatorDutyGateReason").asText().contains("not-applicable"),
                 result.toString());
         assertEquals(refusalsBefore, result.get("validatorDutyGateRefusalCount").asLong());
-        assertEquals(refusalsBefore, ImportedFloorValidatorGate.refusalCount());
-        assertEquals(allowancesBefore, ImportedFloorValidatorGate.allowanceCount());
+        assertEquals(refusalsBefore, gate.refusalCount());
+        assertEquals(allowancesBefore, gate.allowanceCount());
         assertEquals(0, f.writes, "the diagnostic must not write the store");
     }
 }

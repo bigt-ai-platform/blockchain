@@ -3,13 +3,17 @@ package net.bigtai.server.service;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
-import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -24,6 +28,7 @@ import net.bigtai.core.RewardInfo;
 import net.bigtai.core.Sha256Hash;
 import net.bigtai.core.SlotData;
 import net.bigtai.core.SlotDataCodec;
+import net.bigtai.core.StakeRecord;
 import net.bigtai.core.Transaction;
 import net.bigtai.core.Utils;
 import net.bigtai.params.NetworkParameters;
@@ -35,13 +40,17 @@ import net.bigtai.store.VerifiedFloorFixture;
 import net.bigtai.state.SnapshotRecords.SnapshotFloor;
 
 /**
- * CR-1/CR-4/CR-5/CR-6/CR-7/CR-8 (plan §16.30, §16.31, §16.32): a
- * snapshot-imported floor node must not propose, attest or build blocks until
- * its own chain is at least the deepest consensus lookback above the floor AND
- * the gated live fold is proven complete. The refusal must be observable
- * (deterministic reason, counter, state-change log) and the diagnostic must be
- * pure. Full-history nodes, verified local floors and no-floor stores are
- * unchanged; a raw floor flag is never trusted.
+ * CR-1/CR-4/CR-5/CR-6/CR-7/CR-8 (plan §16.30 - §16.32), F-1/F-2 and the
+ * M-series fixes (§16.34): a snapshot-imported floor node must not propose,
+ * attest or build blocks until its own chain is at least the deepest consensus
+ * lookback above the floor AND the gated live reads are proven complete at the
+ * slot the duty would act on. A verified local floor must be proven live too
+ * (M-4). The refusal is observable (deterministic reason, per-node counter,
+ * state-change log), the diagnostic is pure and does not populate a memo
+ * (M-5), the baseline verification is memoised per unchanged floor (M-6) and a
+ * deferral in any enforced duty read refuses naming that call (M-3). A node
+ * without a persisted floor, without the capability, or with a proven live
+ * local floor is allowed unchanged; a raw floor flag is never trusted.
  */
 class ImportedFloorValidatorGateTest {
 
@@ -64,6 +73,10 @@ class ImportedFloorValidatorGateTest {
             out[i] = (byte) (seed * 31 + i + 1);
         }
         return Sha256Hash.wrap(out);
+    }
+
+    private static ImportedFloorValidatorGate gate() {
+        return new ImportedFloorValidatorGate();
     }
 
     /** Snapshot-imported verified floor, chain tip at genesis (young). */
@@ -93,17 +106,35 @@ class ImportedFloorValidatorGateTest {
     /**
      * CR-5: same snapshot floor with a proven cumulative ({@code V|2} +
      * {@code G|1}) live checkpoint at the confirmed tip, so the live fold the
-     * duty path reads is complete. F-2: the confirmed tip is also a stored
-     * beacon whose slot epoch lags its chain position, so the selection path
-     * resolves its boundary beacon to that same tip (one proven fold covers the
-     * confirmed-tip walk and the boundary-anchored walk).
+     * duty path reads is complete. The confirmed tip is also a stored beacon
+     * whose slot epoch is one below the evaluated slot epoch, so the selection
+     * path resolves its boundary beacon to that same tip (one proven fold
+     * covers the confirmed-tip walk and the boundary-anchored walk).
      */
-    private static VerifiedFloorFixture provenLiveFoldAt(int seed, long chainEpoch)
-            throws Exception {
+    private static LiveFixture provenLiveFixture(int seed, long chainEpoch) throws Exception {
         VerifiedFloorFixture f = snapshotFixtureAt(seed, chainEpoch);
-        seedLiveFold(f, hash(seed + 100), chainEpoch * SLOTS, chainEpoch, "V|2\n");
-        seedTipBeacon(f, hash(seed + 100), chainEpoch * SLOTS, chainEpoch - 1L, null);
-        return f;
+        Sha256Hash tip = hash(seed + 100);
+        seedLiveFold(f, tip, chainEpoch * SLOTS, chainEpoch, "V|2\n");
+        Block tipBlock = seedTipBeacon(f, tip, chainEpoch * SLOTS, chainEpoch - 1L, null);
+        return new LiveFixture(f, tipBlock);
+    }
+
+    private static VerifiedFloorFixture provenLiveFoldAt(int seed, long chainEpoch) throws Exception {
+        return provenLiveFixture(seed, chainEpoch).f();
+    }
+
+    /** Verified local floor with the same proven live fold and stored tip beacon. */
+    private static LiveFixture provenLocalLiveFixture(int seed, long chainEpoch) throws Exception {
+        VerifiedFloorFixture f = VerifiedFloorFixture
+                .local(params(), hash(seed), CL, EPOCH, SLOT).seed();
+        Sha256Hash tip = hash(seed + 100);
+        f.seedRewardChain(tip, chainEpoch * SLOTS, null);
+        seedLiveFold(f, tip, chainEpoch * SLOTS, chainEpoch, "V|2\n");
+        Block tipBlock = seedTipBeacon(f, tip, chainEpoch * SLOTS, chainEpoch - 1L, null);
+        return new LiveFixture(f, tipBlock);
+    }
+
+    private record LiveFixture(VerifiedFloorFixture f, Block tipBlock) {
     }
 
     /**
@@ -134,8 +165,8 @@ class ImportedFloorValidatorGateTest {
      * the selection boundary walk reads. {@code prevRewardHash} is the reward
      * ancestry link, i.e. the beacon the boundary walk steps to.
      */
-    private static void seedTipBeacon(VerifiedFloorFixture f, Sha256Hash beacon, long chainlength,
-            long slotEpoch, Sha256Hash prevRewardHash) throws Exception {
+    private static Block seedTipBeacon(VerifiedFloorFixture f, Sha256Hash beacon,
+            long chainlength, long slotEpoch, Sha256Hash prevRewardHash) throws Exception {
         TestParams params = params();
         Block block = mock(Block.class);
         when(block.getHash()).thenReturn(beacon);
@@ -152,10 +183,19 @@ class ImportedFloorValidatorGateTest {
         txs.add(SlotDataCodec.toTransaction(params, slotData));
         when(block.getTransactions()).thenReturn(txs);
         when(f.store().get(beacon)).thenReturn(block);
+        return block;
     }
 
-    private static long refusalDelta(long before) {
-        return ImportedFloorValidatorGate.refusalCount() - before;
+    private static long baselineVerifications(BlockStoreInterface store) {
+        // V-6: the baseline memo key digests every snapfloor/mtree_ row by
+        // listing the keys and reading each value with getPosState(), so
+        // loadMembershipImages() remains the only values-prefix reader per
+        // baseline verification.
+        return org.mockito.Mockito.mockingDetails(store).getInvocations().stream()
+                .filter(inv -> "getPosStateByServicePrefix".equals(inv.getMethod().getName())
+                        && "snapfloor".equals(inv.getArgument(0))
+                        && "mtree_".equals(inv.getArgument(1)))
+                .count();
     }
 
     // ------------------------------------------------------------------
@@ -167,12 +207,14 @@ class ImportedFloorValidatorGateTest {
         BlockStoreInterface store = mock(BlockStoreInterface.class);
         when(store.getPosState(anyString(), anyString()))
                 .thenThrow(new UnsupportedOperationException("no pos_state capability"));
+        ImportedFloorValidatorGate gate = gate();
 
-        ImportedFloorValidatorGate.Decision decision =
-                ImportedFloorValidatorGate.evaluate(store, SLOTS);
+        ImportedFloorValidatorGate.Decision decision = gate.evaluate(store, SLOTS);
 
         assertTrue(decision.allowed(), decision.reason());
         assertEquals(ImportedFloorValidatorGate.FLOOR_SOURCE_NONE, decision.floorSource());
+        assertEquals(0L, gate.refusalCount());
+        assertEquals(1L, gate.allowanceCount());
     }
 
     @Test
@@ -180,40 +222,44 @@ class ImportedFloorValidatorGateTest {
         VerifiedFloorFixture f = VerifiedFloorFixture
                 .local(params(), hash(51), CL, EPOCH, SLOT).seed();
         f.pos.remove(SnapfloorState.SERVICE + "/" + SnapfloorState.FLOOR_KEY);
+        ImportedFloorValidatorGate gate = gate();
 
-        ImportedFloorValidatorGate.Decision decision =
-                ImportedFloorValidatorGate.evaluate(f.store(), SLOTS);
+        ImportedFloorValidatorGate.Decision decision = gate.evaluate(f.store(), SLOTS);
 
         assertTrue(decision.allowed(), decision.reason());
         assertEquals(ImportedFloorValidatorGate.FLOOR_SOURCE_NONE, decision.floorSource());
         assertEquals(0, f.writes, "the gate is a read-only check");
+        assertEquals("ALLOW|no-floor", gate.lastLoggedState());
     }
 
     @Test
     void verifiedLocalFloorAllowsValidatorDutyWithCompleteHistory() throws Exception {
-        VerifiedFloorFixture f = VerifiedFloorFixture
-                .local(params(), hash(50), CL, EPOCH, SLOT).seed();
+        // M-4: a local floor is allowed only with a proven live history at the
+        // slot the duty would act on.
+        LiveFixture live = provenLocalLiveFixture(50, EPOCH);
+        ImportedFloorValidatorGate gate = gate();
 
-        ImportedFloorValidatorGate.Decision decision =
-                ImportedFloorValidatorGate.evaluate(f.store(), SLOTS);
+        ImportedFloorValidatorGate.Decision decision = gate.evaluate(live.f().store(), SLOTS,
+                null, EPOCH * SLOTS);
 
         assertTrue(decision.allowed(), decision.reason());
         assertEquals(SnapshotFloor.FLOOR_SOURCE_LOCAL, decision.floorSource());
-        assertEquals(0, f.writes, "the gate is a read-only check");
+        assertEquals(EPOCH * SLOTS, decision.slot(), "the decision carries the duty slot");
+        assertEquals(0, live.f().writes, "the gate is a read-only check");
+        assertEquals("ALLOW|local-floor", gate.lastLoggedState());
     }
 
     // ------------------------------------------------------------------
     // predicate: snapshot-imported floors are refused until old enough AND
-    // the live fold is proven complete
+    // the live reads are proven complete at the duty slot
     // ------------------------------------------------------------------
 
     @Test
     void youngSnapshotFloorRefusesValidatorDuty() throws Exception {
         VerifiedFloorFixture f = snapshotFixture(10);
-        long before = ImportedFloorValidatorGate.refusalCount();
+        ImportedFloorValidatorGate gate = gate();
 
-        ImportedFloorValidatorGate.Decision decision =
-                ImportedFloorValidatorGate.evaluate(f.store(), SLOTS);
+        ImportedFloorValidatorGate.Decision decision = gate.evaluate(f.store(), SLOTS);
 
         assertTrue(decision.refused());
         assertEquals(SnapshotFloor.FLOOR_SOURCE_SNAPSHOT, decision.floorSource());
@@ -224,19 +270,19 @@ class ImportedFloorValidatorGateTest {
                 decision.reason());
         assertTrue(decision.reason().contains("required epoch " + REQUIRED_EPOCH),
                 decision.reason());
-        assertEquals(1L, refusalDelta(before));
-        assertEquals(decision.reason(), ImportedFloorValidatorGate.lastRefusalReason());
-        assertNotNull(ImportedFloorValidatorGate.lastDecision());
-        assertTrue(ImportedFloorValidatorGate.lastDecision().refused());
+        assertEquals(1L, gate.refusalCount());
+        assertEquals(decision.reason(), gate.lastRefusalReason());
+        assertNotNull(gate.lastDecision());
+        assertTrue(gate.lastDecision().refused());
         assertEquals(0, f.writes, "a refused evaluation must not write the store");
     }
 
     @Test
     void snapshotFloorOneEpochShortOfTheDelayStillRefuses() throws Exception {
         VerifiedFloorFixture f = snapshotFixtureAt(11, REQUIRED_EPOCH - 1L);
+        ImportedFloorValidatorGate gate = gate();
 
-        ImportedFloorValidatorGate.Decision decision =
-                ImportedFloorValidatorGate.evaluate(f.store(), SLOTS);
+        ImportedFloorValidatorGate.Decision decision = gate.evaluate(f.store(), SLOTS);
 
         assertTrue(decision.refused(), decision.reason());
         assertEquals(REQUIRED_EPOCH - 1L, decision.chainEpoch());
@@ -250,16 +296,16 @@ class ImportedFloorValidatorGateTest {
         // has no pre-floor bodies and no proven cumulative fold, so the live
         // read the duty path would perform still defers.
         VerifiedFloorFixture f = snapshotFixtureAt(12, REQUIRED_EPOCH);
-        long before = ImportedFloorValidatorGate.refusalCount();
+        ImportedFloorValidatorGate gate = gate();
 
-        ImportedFloorValidatorGate.Decision decision =
-                ImportedFloorValidatorGate.evaluate(f.store(), SLOTS);
+        ImportedFloorValidatorGate.Decision decision = gate.evaluate(f.store(), SLOTS, null,
+                REQUIRED_EPOCH * SLOTS);
 
         assertTrue(decision.refused(), decision.reason());
         assertEquals(SnapshotFloor.FLOOR_SOURCE_SNAPSHOT, decision.floorSource());
         assertEquals(REQUIRED_EPOCH, decision.chainEpoch());
         assertEquals(REQUIRED_EPOCH, decision.requiredEpoch());
-        assertEquals(1L, refusalDelta(before));
+        assertEquals(1L, gate.refusalCount());
         assertTrue(decision.reason().contains("live history"), decision.reason());
         assertFalse(decision.reason().contains("covers every consensus lookback"),
                 "epoch age alone must not claim history coverage: " + decision.reason());
@@ -269,18 +315,17 @@ class ImportedFloorValidatorGateTest {
     @Test
     void snapshotFloorAtTheDelayAllowsOnlyWithProvenLiveFold() throws Exception {
         VerifiedFloorFixture f = provenLiveFoldAt(30, REQUIRED_EPOCH);
-        long before = ImportedFloorValidatorGate.refusalCount();
-        long allowancesBefore = ImportedFloorValidatorGate.allowanceCount();
+        ImportedFloorValidatorGate gate = gate();
 
-        ImportedFloorValidatorGate.Decision decision =
-                ImportedFloorValidatorGate.evaluate(f.store(), SLOTS);
+        ImportedFloorValidatorGate.Decision decision = gate.evaluate(f.store(), SLOTS, null,
+                REQUIRED_EPOCH * SLOTS);
 
         assertTrue(decision.allowed(), decision.reason());
         assertEquals(SnapshotFloor.FLOOR_SOURCE_SNAPSHOT, decision.floorSource());
         assertEquals(REQUIRED_EPOCH, decision.chainEpoch());
         assertEquals(REQUIRED_EPOCH, decision.requiredEpoch());
-        assertEquals(0L, refusalDelta(before));
-        assertEquals(1L, ImportedFloorValidatorGate.allowanceCount() - allowancesBefore);
+        assertEquals(0L, gate.refusalCount());
+        assertEquals(1L, gate.allowanceCount());
         assertTrue(decision.reason().contains("live history folds are proven complete"),
                 decision.reason());
         assertEquals(0, f.writes, "the gate is a read-only check");
@@ -291,26 +336,96 @@ class ImportedFloorValidatorGateTest {
         // CR-5/CR-2: a legacy V|1 fold is never usable for live consensus, so
         // the probe still defers instead of opening the gate.
         VerifiedFloorFixture f = unprovenLiveFoldAt(31, REQUIRED_EPOCH);
+        ImportedFloorValidatorGate gate = gate();
 
-        ImportedFloorValidatorGate.Decision decision =
-                ImportedFloorValidatorGate.evaluate(f.store(), SLOTS);
+        ImportedFloorValidatorGate.Decision decision = gate.evaluate(f.store(), SLOTS, null,
+                REQUIRED_EPOCH * SLOTS);
 
         assertTrue(decision.refused(), decision.reason());
         assertTrue(decision.reason().contains("live history"), decision.reason());
         assertEquals(0, f.writes, "a refused evaluation must not write the store");
     }
 
+    @Test
+    void snapshotFloorRefusesWhenTheDutySlotIsUnknown() throws Exception {
+        // M-2: the live-read probe must anchor on the slot the duty would act
+        // on; without it the boundary-anchored read is unprovable.
+        VerifiedFloorFixture f = provenLiveFoldAt(33, REQUIRED_EPOCH);
+        ImportedFloorValidatorGate gate = gate();
+
+        ImportedFloorValidatorGate.Decision decision = gate.evaluate(f.store(), SLOTS);
+
+        assertTrue(decision.refused(), decision.reason());
+        assertTrue(decision.reason().contains("current slot is unavailable"),
+                decision.reason());
+        assertEquals(0, f.writes, "a refused evaluation must not write the store");
+    }
+
     // ------------------------------------------------------------------
-    // F-2: the probe proves the read the duty path performs, not only the
-    // confirmed-tip walk
+    // M-2: the probe anchors on the slot-derived selection boundary, not on a
+    // chain-epoch walk
     // ------------------------------------------------------------------
 
     @Test
+    void slotAnchoredBoundaryAllowsWhenTheSlotEpochLeadsTheChainEpoch() throws Exception {
+        // M-2: the duty read resolves its selection boundary with
+        // RandaoService.boundaryHashForSnapshot at slot/slotsPerEpoch - 1. When
+        // the wall-clock slot epoch leads the chain epoch (the normal case on a
+        // young chain or after a stall) the chain-epoch walk the old probe used
+        // points at a deeper beacon an imported floor cannot resolve.
+        long chainEpoch = REQUIRED_EPOCH;
+        long slotEpoch = REQUIRED_EPOCH + 400L;
+        VerifiedFloorFixture f = snapshotFixtureAt(36, chainEpoch);
+        Sha256Hash tip = hash(136);
+        Sha256Hash boundary = hash(137);
+        seedLiveFold(f, tip, chainEpoch * SLOTS, chainEpoch, "V|2\n");
+        seedLiveFold(f, boundary, chainEpoch * SLOTS - SLOTS, chainEpoch - 1L, "V|2\n");
+        seedTipBeacon(f, tip, chainEpoch * SLOTS, slotEpoch, boundary);
+        seedTipBeacon(f, boundary, chainEpoch * SLOTS - SLOTS, slotEpoch - 1L, null);
+        ImportedFloorValidatorGate gate = gate();
+
+        ImportedFloorValidatorGate.Decision decision = gate.evaluate(f.store(), SLOTS, null,
+                slotEpoch * SLOTS);
+
+        assertTrue(decision.allowed(), decision.reason());
+        assertEquals(SnapshotFloor.FLOOR_SOURCE_SNAPSHOT, decision.floorSource());
+        assertTrue(decision.reason().contains("live history folds are proven complete"),
+                decision.reason());
+        assertEquals(0, f.writes, "the gate is a read-only check");
+    }
+
+    @Test
+    void slotAnchoredBoundaryRefusesWhenThatFoldsHistoryIsUnproven() throws Exception {
+        // M-2: the same slot-anchored boundary, whose own fold is not proven,
+        // must refuse naming the selection boundary (a proven tip fold says
+        // nothing about the read that actually runs).
+        long chainEpoch = REQUIRED_EPOCH;
+        long slotEpoch = REQUIRED_EPOCH + 400L;
+        VerifiedFloorFixture f = snapshotFixtureAt(36, chainEpoch);
+        Sha256Hash tip = hash(136);
+        Sha256Hash boundary = hash(137);
+        seedLiveFold(f, tip, chainEpoch * SLOTS, chainEpoch, "V|2\n");
+        seedTipBeacon(f, tip, chainEpoch * SLOTS, slotEpoch, boundary);
+        seedTipBeacon(f, boundary, chainEpoch * SLOTS - SLOTS, slotEpoch - 1L, null);
+        ImportedFloorValidatorGate gate = gate();
+
+        ImportedFloorValidatorGate.Decision decision = gate.evaluate(f.store(), SLOTS, null,
+                slotEpoch * SLOTS);
+
+        assertTrue(decision.refused(), decision.reason());
+        assertTrue(decision.reason().contains("live history"), decision.reason());
+        assertTrue(decision.reason().contains("selection boundary"), decision.reason());
+        assertFalse(decision.reason().contains("folds are proven complete"),
+                decision.reason());
+        assertEquals(0, f.writes, "a refused evaluation must not write the store");
+    }
+
+    @Test
     void provenTipFoldStillRefusesWhenTheSelectionBoundaryWalkDefers() throws Exception {
-        // F-2: the duty path folds from the previous-epoch boundary beacon it
-        // resolves from the confirmed tip, never from the tip itself. A proven
-        // cumulative fold at the tip must not open the gate while the
-        // boundary-anchored walk still descends into the imported floor.
+        // F-2: the duty path folds from the boundary beacon it resolves from the
+        // confirmed tip, never from the tip itself. A proven cumulative fold at
+        // the tip must not open the gate while the boundary-anchored walk still
+        // descends into the imported floor.
         VerifiedFloorFixture f = snapshotFixtureAt(36, REQUIRED_EPOCH);
         Sha256Hash tip = hash(136);
         Sha256Hash boundary = hash(137);
@@ -322,9 +437,10 @@ class ImportedFloorValidatorGateTest {
         // straight into the snapshot-imported floor terminator.
         seedTipBeacon(f, boundary, REQUIRED_EPOCH * SLOTS - 8L, REQUIRED_EPOCH - 1L,
                 f.checkpoint);
+        ImportedFloorValidatorGate gate = gate();
 
-        ImportedFloorValidatorGate.Decision decision =
-                ImportedFloorValidatorGate.evaluate(f.store(), SLOTS);
+        ImportedFloorValidatorGate.Decision decision = gate.evaluate(f.store(), SLOTS, null,
+                REQUIRED_EPOCH * SLOTS);
 
         assertTrue(decision.refused(), decision.reason());
         assertEquals(SnapshotFloor.FLOOR_SOURCE_SNAPSHOT, decision.floorSource());
@@ -341,18 +457,178 @@ class ImportedFloorValidatorGateTest {
 
     @Test
     void provenTipFoldWithoutAStoredTipRefusesBecauseTheBoundaryIsUnprovable() throws Exception {
-        // F-2 fail-closed: with no stored tip block the selection boundary cannot
-        // be resolved, so the boundary-anchored read is unproven.
+        // Fail-closed: with no stored tip block the selection boundary cannot be
+        // resolved, so the boundary-anchored read is unproven.
         VerifiedFloorFixture f = snapshotFixtureAt(37, REQUIRED_EPOCH);
         seedLiveFold(f, hash(137), REQUIRED_EPOCH * SLOTS, REQUIRED_EPOCH, "V|2\n");
+        ImportedFloorValidatorGate gate = gate();
 
-        ImportedFloorValidatorGate.Decision decision =
-                ImportedFloorValidatorGate.evaluate(f.store(), SLOTS);
+        ImportedFloorValidatorGate.Decision decision = gate.evaluate(f.store(), SLOTS, null,
+                REQUIRED_EPOCH * SLOTS);
 
         assertTrue(decision.refused(), decision.reason());
-        assertTrue(decision.reason().contains("selection boundary beacon cannot be resolved"),
+        assertTrue(decision.reason().contains("confirmed reward tip"),
                 decision.reason());
         assertEquals(0, f.writes, "a refused evaluation must not write the store");
+    }
+
+    // ------------------------------------------------------------------
+    // M-3: a deferral in any enforced duty read refuses naming that call
+    // ------------------------------------------------------------------
+
+    @Test
+    void deferralInSelectionValidatorsRefusesNamingThatCall() throws Exception {
+        // M-3: both folds prove complete, but the gated read itself (the
+        // active-set snapshot read behind selectionValidators) defers.
+        VerifiedFloorFixture f = provenLiveFoldAt(81, REQUIRED_EPOCH);
+        BlockStoreInterface store = f.store();
+        when(store.getPosState(eq("posvalidators"), anyString()))
+                .thenThrow(new TransientCheckException("validators row is unreadable"));
+        ImportedFloorValidatorGate gate = gate();
+
+        ImportedFloorValidatorGate.Decision decision = gate.evaluate(store, SLOTS, null,
+                REQUIRED_EPOCH * SLOTS);
+
+        assertTrue(decision.refused(), decision.reason());
+        assertTrue(decision.reason().contains("live history"), decision.reason());
+        assertTrue(decision.reason().contains("selectionValidators"),
+                "the refusal must name the failing read: " + decision.reason());
+        assertTrue(decision.reason().contains("validators row is unreadable"),
+                decision.reason());
+        assertEquals(0, f.writes, "a refused evaluation must not write the store");
+    }
+
+    @Test
+    void deferralInGetEffectiveStakeRefusesNamingThatCall() throws Exception {
+        // M-3/V-3: the ATTEST role's stake read defers while both ancestry
+        // folds prove complete; the PROPOSE role does not read stake.
+        LiveFixture live = provenLiveFixture(82, REQUIRED_EPOCH);
+        long slot = REQUIRED_EPOCH * SLOTS;
+        ValidatorDutyService duty = dutyOverLive(live.f().store(), slot, live.tipBlock());
+        StakeService stakeService = mock(StakeService.class);
+        when(stakeService.getEffectiveStake(any(), any()))
+                .thenThrow(new TransientCheckException("stake history below the floor"));
+        set(duty, "stakeService", stakeService);
+
+        ImportedFloorValidatorGate gate = duty.validatorGate();
+        ImportedFloorValidatorGate.Decision propose = gate.evaluate(live.f().store(), SLOTS,
+                null, slot, ImportedFloorValidatorGate.DutyRole.PROPOSE);
+        assertTrue(propose.allowed(), propose.reason());
+
+        ImportedFloorValidatorGate.Decision decision = gate.evaluate(live.f().store(), SLOTS,
+                null, slot, ImportedFloorValidatorGate.DutyRole.ATTEST);
+
+        assertTrue(decision.refused(), decision.reason());
+        assertTrue(gate.lastDecision().refused(), gate.lastDecision().toString());
+        assertTrue(gate.lastRefusalReason().contains("live history"),
+                gate.lastRefusalReason());
+        assertTrue(gate.lastRefusalReason().contains("getEffectiveStake"),
+                "the refusal must name the failing read: " + gate.lastRefusalReason());
+        assertEquals(1L, gate.refusalCount());
+        assertEquals(1L, gate.allowanceCount(), "the propose role was proven");
+        assertEquals(0, live.f().writes, "the probe is read-only");
+    }
+
+    @Test
+    void deferralInCasperAttestationReadRefusesNamingThatCall() throws Exception {
+        // M-3/V-3: the ATTEST role's Casper read defers while both ancestry
+        // folds prove complete.
+        LiveFixture live = provenLiveFixture(83, REQUIRED_EPOCH);
+        long slot = REQUIRED_EPOCH * SLOTS;
+        ValidatorDutyService duty = dutyOverLive(live.f().store(), slot, live.tipBlock());
+        CasperService casperService = mock(CasperService.class);
+        when(casperService.getJustifiedCheckpoint(any()))
+                .thenThrow(new TransientCheckException("justified checkpoint unreadable"));
+        set(duty, "casperService", casperService);
+
+        ImportedFloorValidatorGate gate = duty.validatorGate();
+        ImportedFloorValidatorGate.Decision decision = gate.evaluate(live.f().store(), SLOTS,
+                null, slot, ImportedFloorValidatorGate.DutyRole.ATTEST);
+
+        assertTrue(decision.refused(), decision.reason());
+        assertTrue(gate.lastDecision().refused(), gate.lastDecision().toString());
+        assertTrue(gate.lastRefusalReason().contains("getJustifiedCheckpoint"),
+                "the refusal must name the failing read: " + gate.lastRefusalReason());
+        assertEquals(0, live.f().writes, "the probe is read-only");
+    }
+
+    @Test
+    void ghostHeadReadDeferralIsToleratedByTheGate() throws Exception {
+        // V-3: GHOST reads are dropped from the probe; proposing and attesting
+        // already handle a GHOST failure per slot, so it must not stop duty.
+        LiveFixture live = provenLiveFixture(84, REQUIRED_EPOCH);
+        long slot = REQUIRED_EPOCH * SLOTS;
+        ValidatorDutyService duty = dutyOverLive(live.f().store(), slot, live.tipBlock());
+        GhostService ghostService = mock(GhostService.class);
+        when(ghostService.getDagRoot(any()))
+                .thenThrow(new TransientCheckException("ghost root deferred at the floor"));
+        when(ghostService.executeGhost(any(), any()))
+                .thenThrow(new TransientCheckException("ghost deferred at the floor"));
+        set(duty, "ghostService", ghostService);
+
+        ImportedFloorValidatorGate gate = duty.validatorGate();
+        ImportedFloorValidatorGate.Decision decision = gate.evaluate(live.f().store(), SLOTS,
+                null, slot, ImportedFloorValidatorGate.DutyRole.ATTEST);
+
+        assertTrue(decision.allowed(), decision.reason());
+        assertFalse(decision.reason().contains("ghost"), decision.reason());
+        assertEquals(0, live.f().writes, "the probe is read-only");
+    }
+
+    @Test
+    void deferralAfterTheGateAllowedPublishesARefusalState() throws Exception {
+        // M-3 (minimum reduction): the gate allowed duty, then an enforced read
+        // deferred. The builder check must publish a refusal state instead of a
+        // debug line, and the next evaluation must not reuse the allowed memo.
+        LiveFixture live = provenLiveFixture(85, REQUIRED_EPOCH);
+        long slot = REQUIRED_EPOCH * SLOTS;
+        ValidatorDutyService duty = dutyOverLive(live.f().store(), slot, live.tipBlock());
+        SlotService slotService = slotServiceOf(duty);
+        when(slotService.selectProposer(anyLong(), any()))
+                .thenReturn(0L)
+                .thenThrow(new TransientCheckException("proposer seed is unreadable"));
+
+        assertFalse(duty.isCurrentBlockBuilder(), "the deferred read must not build");
+
+        ImportedFloorValidatorGate gate = duty.validatorGate();
+        assertTrue(gate.lastDecision().refused(), gate.lastDecision().toString());
+        assertTrue(gate.lastRefusalReason().contains("isCurrentBlockBuilder"),
+                gate.lastRefusalReason());
+        assertTrue(gate.lastRefusalReason().contains("enforced duty read"),
+                gate.lastRefusalReason());
+        assertTrue(gate.lastRefusalReason().contains("proposer seed is unreadable"),
+                gate.lastRefusalReason());
+        assertEquals(1L, gate.refusalCount());
+        assertEquals(1L, gate.allowanceCount());
+        assertEquals(0, live.f().writes, "the probe is read-only");
+    }
+
+    // ------------------------------------------------------------------
+    // M-4: a verified local floor must prove its live history too
+    // ------------------------------------------------------------------
+
+    @Test
+    void localFloorWithoutProvenLiveHistoryRefusesWithLocalFloorDeferral() throws Exception {
+        // M-4: a verified FLOOR_SOURCE_LOCAL floor whose store lacks the live
+        // history (its pruner may have removed it) must not be allowed on the
+        // source flag alone.
+        VerifiedFloorFixture f = VerifiedFloorFixture
+                .local(params(), hash(52), CL, EPOCH, SLOT).seed();
+        f.seedRewardChain(hash(152), EPOCH * SLOTS, null);
+        seedTipBeacon(f, hash(152), EPOCH * SLOTS, EPOCH - 1L, null);
+        ImportedFloorValidatorGate gate = gate();
+
+        ImportedFloorValidatorGate.Decision decision = gate.evaluate(f.store(), SLOTS, null,
+                EPOCH * SLOTS);
+
+        assertTrue(decision.refused(), decision.reason());
+        assertEquals(SnapshotFloor.FLOOR_SOURCE_LOCAL, decision.floorSource());
+        assertTrue(decision.reason().contains("local-floor-deferral"), decision.reason());
+        assertTrue(decision.reason().contains("live"), decision.reason());
+        assertEquals("REFUSE|local-floor-deferral|" + EPOCH, gate.lastLoggedState(),
+                "the refused local floor must announce a WARN state change");
+        assertEquals(1L, gate.refusalCount());
+        assertEquals(0, f.writes, "a refused floor evaluation must not write the store");
     }
 
     // ------------------------------------------------------------------
@@ -364,25 +640,18 @@ class ImportedFloorValidatorGateTest {
         // F-1: CR-6 made an unverifiable LOCAL floor fail closed. That refusal
         // must log a state transition, not only move the counter, otherwise a
         // validator silently goes out of duty.
-        VerifiedFloorFixture other = snapshotFixtureAt(38, REQUIRED_EPOCH);
-        assertTrue(ImportedFloorValidatorGate.evaluate(other.store(), SLOTS).refused());
-        String before = ImportedFloorValidatorGate.lastLoggedState();
-        assertFalse(before.contains("baseline-unverified"), before);
-
         VerifiedFloorFixture f = VerifiedFloorFixture
                 .local(params(), hash(35), CL, EPOCH, SLOT).seed();
         f.pos.remove(SnapfloorState.SERVICE + "/" + SnapfloorState.FLOOR_EVIDENCE_KEY);
-        long beforeCount = ImportedFloorValidatorGate.refusalCount();
+        ImportedFloorValidatorGate gate = gate();
 
-        ImportedFloorValidatorGate.Decision decision =
-                ImportedFloorValidatorGate.evaluate(f.store(), SLOTS);
+        ImportedFloorValidatorGate.Decision decision = gate.evaluate(f.store(), SLOTS, null,
+                EPOCH * SLOTS);
 
         assertTrue(decision.refused(), decision.reason());
-        assertEquals(1L, refusalDelta(beforeCount));
-        assertEquals("REFUSE|baseline-unverified|" + EPOCH,
-                ImportedFloorValidatorGate.lastLoggedState(),
+        assertEquals(1L, gate.refusalCount());
+        assertEquals("REFUSE|baseline-unverified|" + EPOCH, gate.lastLoggedState(),
                 "the refused local floor must announce a WARN state change");
-        assertFalse(before.equals(ImportedFloorValidatorGate.lastLoggedState()));
         assertEquals(0, f.writes, "a refused floor evaluation must not write the store");
     }
 
@@ -390,18 +659,19 @@ class ImportedFloorValidatorGateTest {
     void allowedLocalFloorRecordsItsStateSoALaterRefusalLogsAgain() throws Exception {
         // F-1: an allowed node without an imported floor stays out of the log, but
         // its state is recorded so a later refusal of that same floor logs again.
-        VerifiedFloorFixture f = VerifiedFloorFixture
-                .local(params(), hash(39), CL, EPOCH, SLOT).seed();
+        LiveFixture live = provenLocalLiveFixture(39, EPOCH);
+        VerifiedFloorFixture f = live.f();
         BlockStoreInterface store = f.store();
+        ImportedFloorValidatorGate gate = gate();
+        long slot = EPOCH * SLOTS;
 
-        assertTrue(ImportedFloorValidatorGate.evaluate(store, SLOTS).allowed());
-        assertEquals("ALLOW|local-floor", ImportedFloorValidatorGate.lastLoggedState());
+        assertTrue(gate.evaluate(store, SLOTS, null, slot).allowed());
+        assertEquals("ALLOW|local-floor", gate.lastLoggedState());
 
         f.pos.remove(SnapfloorState.SERVICE + "/" + SnapfloorState.FLOOR_EVIDENCE_KEY);
 
-        assertTrue(ImportedFloorValidatorGate.evaluate(store, SLOTS).refused());
-        assertEquals("REFUSE|baseline-unverified|" + EPOCH,
-                ImportedFloorValidatorGate.lastLoggedState());
+        assertTrue(gate.evaluate(store, SLOTS, null, slot).refused());
+        assertEquals("REFUSE|baseline-unverified|" + EPOCH, gate.lastLoggedState());
         assertEquals(0, f.writes, "the gate is a read-only check");
     }
 
@@ -416,8 +686,7 @@ class ImportedFloorValidatorGateTest {
         when(store.getPosState(anyString(), anyString()))
                 .thenThrow(new RuntimeException("pos_state unavailable"));
 
-        ImportedFloorValidatorGate.Decision decision =
-                ImportedFloorValidatorGate.evaluate(store, SLOTS);
+        ImportedFloorValidatorGate.Decision decision = gate().evaluate(store, SLOTS);
 
         assertTrue(decision.refused());
         assertTrue(decision.reason().contains("snapfloor floor is unreadable"),
@@ -431,14 +700,14 @@ class ImportedFloorValidatorGateTest {
         // but no longer verifiable, so the gate must fail closed even though
         // the chain epoch is far past the delay.
         f.pos.remove(SnapfloorState.SERVICE + "/" + SnapfloorState.FLOOR_EVIDENCE_KEY);
-        long before = ImportedFloorValidatorGate.refusalCount();
+        ImportedFloorValidatorGate gate = gate();
 
-        ImportedFloorValidatorGate.Decision decision =
-                ImportedFloorValidatorGate.evaluate(f.store(), SLOTS);
+        ImportedFloorValidatorGate.Decision decision = gate.evaluate(f.store(), SLOTS, null,
+                REQUIRED_EPOCH * SLOTS);
 
         assertTrue(decision.refused(), decision.reason());
         assertTrue(decision.reason().contains("failed verification"), decision.reason());
-        assertEquals(1L, refusalDelta(before));
+        assertEquals(1L, gate.refusalCount());
         assertEquals(0, f.writes, "a refused floor evaluation must not write the store");
     }
 
@@ -451,8 +720,8 @@ class ImportedFloorValidatorGateTest {
                 .local(params(), hash(35), CL, EPOCH, SLOT).seed();
         f.pos.remove(SnapfloorState.SERVICE + "/" + SnapfloorState.FLOOR_EVIDENCE_KEY);
 
-        ImportedFloorValidatorGate.Decision decision =
-                ImportedFloorValidatorGate.evaluate(f.store(), SLOTS);
+        ImportedFloorValidatorGate.Decision decision = gate().evaluate(f.store(), SLOTS, null,
+                EPOCH * SLOTS);
 
         assertTrue(decision.refused(), decision.reason());
         assertTrue(decision.reason().contains("failed verification"), decision.reason());
@@ -468,8 +737,8 @@ class ImportedFloorValidatorGateTest {
         assertNotNull(raw);
         raw[raw.length - 2] = 2;
 
-        ImportedFloorValidatorGate.Decision decision =
-                ImportedFloorValidatorGate.evaluate(f.store(), SLOTS);
+        ImportedFloorValidatorGate.Decision decision = gate().evaluate(f.store(), SLOTS, null,
+                EPOCH * SLOTS);
 
         assertTrue(decision.refused(), decision.reason());
         assertTrue(decision.reason().contains("floorSource"), decision.reason());
@@ -485,8 +754,8 @@ class ImportedFloorValidatorGateTest {
         assertNotNull(raw);
         raw[raw.length - 2] = (byte) 0xFF;
 
-        ImportedFloorValidatorGate.Decision decision =
-                ImportedFloorValidatorGate.evaluate(f.store(), SLOTS);
+        ImportedFloorValidatorGate.Decision decision = gate().evaluate(f.store(), SLOTS, null,
+                EPOCH * SLOTS);
 
         assertTrue(decision.refused(), decision.reason());
         assertTrue(decision.reason().contains("floorSource"), decision.reason());
@@ -500,8 +769,8 @@ class ImportedFloorValidatorGateTest {
         when(store.getMaxConfirmedReward())
                 .thenThrow(new TransientCheckException("reward tip is unreadable"));
 
-        ImportedFloorValidatorGate.Decision decision =
-                ImportedFloorValidatorGate.evaluate(store, SLOTS);
+        ImportedFloorValidatorGate.Decision decision = gate().evaluate(store, SLOTS, null,
+                REQUIRED_EPOCH * SLOTS);
 
         assertTrue(decision.refused());
         assertTrue(decision.reason().contains("chain epoch is unreadable"), decision.reason());
@@ -511,8 +780,7 @@ class ImportedFloorValidatorGateTest {
     void nonPositiveSlotsPerEpochRefusesValidatorDuty() {
         BlockStoreInterface store = mock(BlockStoreInterface.class);
 
-        ImportedFloorValidatorGate.Decision decision =
-                ImportedFloorValidatorGate.evaluate(store, 0L);
+        ImportedFloorValidatorGate.Decision decision = gate().evaluate(store, 0L);
 
         assertTrue(decision.refused());
         assertTrue(decision.reason().contains("slotsPerEpoch must be positive"),
@@ -523,8 +791,8 @@ class ImportedFloorValidatorGateTest {
     void eraMismatchOnSnapshotFloorRefusesValidatorDuty() throws Exception {
         VerifiedFloorFixture f = snapshotFixtureAt(15, REQUIRED_EPOCH);
 
-        ImportedFloorValidatorGate.Decision decision =
-                ImportedFloorValidatorGate.evaluate(f.store(), SLOTS, 7L);
+        ImportedFloorValidatorGate.Decision decision = gate().evaluate(f.store(), SLOTS, 7L,
+                REQUIRED_EPOCH * SLOTS);
 
         assertTrue(decision.refused(), decision.reason());
         assertTrue(decision.reason().contains("failed verification"), decision.reason());
@@ -556,7 +824,7 @@ class ImportedFloorValidatorGateTest {
 
         VerifiedFloorFixture shortF = snapshotFixtureAt(p, 40, floorEpoch + 128L);
         ImportedFloorValidatorGate.Decision shortD =
-                ImportedFloorValidatorGate.evaluate(shortF.store(), 64L);
+                gate().evaluate(shortF.store(), 64L, null, (floorEpoch + 128L) * 64L);
         assertTrue(shortD.refused(), shortD.reason());
         assertEquals(required, shortD.requiredEpoch());
         assertEquals(floorEpoch + 128L, shortD.chainEpoch());
@@ -564,7 +832,7 @@ class ImportedFloorValidatorGateTest {
 
         VerifiedFloorFixture boundaryF = snapshotFixtureAt(p, 41, required);
         ImportedFloorValidatorGate.Decision boundaryD =
-                ImportedFloorValidatorGate.evaluate(boundaryF.store(), 64L);
+                gate().evaluate(boundaryF.store(), 64L, null, required * 64L);
         assertTrue(boundaryD.refused(), boundaryD.reason());
         assertEquals(required, boundaryD.requiredEpoch());
         assertEquals(required, boundaryD.chainEpoch());
@@ -574,34 +842,372 @@ class ImportedFloorValidatorGateTest {
     }
 
     // ------------------------------------------------------------------
-    // CR-8: the diagnostic peek is pure
+    // CR-8 / M-5: the gate is per node and the diagnostic peek is pure
     // ------------------------------------------------------------------
 
     @Test
-    void peekDoesNotCountOrPublishADecision() throws Exception {
-        VerifiedFloorFixture f = snapshotFixture(60);
-        long refusalsBefore = ImportedFloorValidatorGate.refusalCount();
-        long allowancesBefore = ImportedFloorValidatorGate.allowanceCount();
-        ImportedFloorValidatorGate.Decision before = ImportedFloorValidatorGate.lastDecision();
+    void peekDoesNotCountPublishLogOrPopulateAMemo() throws Exception {
+        LiveFixture live = provenLiveFixture(60, REQUIRED_EPOCH);
+        ImportedFloorValidatorGate gate = gate();
+        long slot = REQUIRED_EPOCH * SLOTS;
 
-        ImportedFloorValidatorGate.Decision peeked =
-                ImportedFloorValidatorGate.peek(f.store(), SLOTS);
+        ImportedFloorValidatorGate.Decision peeked1 =
+                gate.peek(live.f().store(), SLOTS, null, slot);
+        ImportedFloorValidatorGate.Decision peeked2 =
+                gate.peek(live.f().store(), SLOTS, null, slot);
 
-        assertTrue(peeked.refused(), peeked.reason());
-        assertEquals(refusalsBefore, ImportedFloorValidatorGate.refusalCount());
-        assertEquals(allowancesBefore, ImportedFloorValidatorGate.allowanceCount());
-        assertSame(before, ImportedFloorValidatorGate.lastDecision());
-        assertEquals(0, f.writes, "the diagnostic peek must not write the store");
+        assertTrue(peeked1.allowed(), peeked1.reason());
+        assertEquals(peeked1.reason(), peeked2.reason());
+        assertEquals(0L, gate.refusalCount());
+        assertEquals(0L, gate.allowanceCount());
+        assertNull(gate.lastDecision());
+        assertEquals("", gate.lastLoggedState());
+        assertEquals(0, live.f().writes, "the diagnostic peek must not write the store");
+        // Each peek verified the baseline and neither populated a memo.
+        assertEquals(2L, baselineVerifications(live.f().store()),
+                "peeks must not populate the probe or baseline memo");
 
         ImportedFloorValidatorGate.Decision evaluated =
-                ImportedFloorValidatorGate.evaluate(f.store(), SLOTS);
-        assertEquals(peeked.reason(), evaluated.reason());
-        assertEquals(1L, refusalDelta(refusalsBefore));
+                gate.evaluate(live.f().store(), SLOTS, null, slot);
+        assertTrue(evaluated.allowed(), evaluated.reason());
+        assertEquals(peeked1.reason(), evaluated.reason());
+        assertEquals(1L, gate.allowanceCount());
+        assertEquals(3L, baselineVerifications(live.f().store()),
+                "the enforcement path verified the baseline once (peeks wrote nothing)");
+
+        assertTrue(gate.evaluate(live.f().store(), SLOTS, null, slot).allowed());
+        assertEquals(3L, baselineVerifications(live.f().store()),
+                "a second evaluation in the same slot reuses the memo");
+    }
+
+    @Test
+    void twoGatesInOneJvmKeepIndependentCountersAndDecisions() throws Exception {
+        // M-5: two stores/chains in one JVM must not share a verdict.
+        VerifiedFloorFixture young = snapshotFixture(61);
+        VerifiedFloorFixture none = VerifiedFloorFixture
+                .local(params(), hash(62), CL, EPOCH, SLOT).seed();
+        none.pos.remove(SnapfloorState.SERVICE + "/" + SnapfloorState.FLOOR_KEY);
+        ImportedFloorValidatorGate gateA = gate();
+        ImportedFloorValidatorGate gateB = gate();
+
+        ImportedFloorValidatorGate.Decision a = gateA.evaluate(young.store(), SLOTS);
+        ImportedFloorValidatorGate.Decision b = gateB.evaluate(none.store(), SLOTS);
+
+        assertTrue(a.refused(), a.reason());
+        assertTrue(b.allowed(), b.reason());
+        assertEquals(1L, gateA.refusalCount());
+        assertEquals(0L, gateA.allowanceCount());
+        assertEquals(0L, gateB.refusalCount());
+        assertEquals(1L, gateB.allowanceCount());
+        assertEquals("REFUSE|young-floor|" + EPOCH + "|" + REQUIRED_EPOCH,
+                gateA.lastLoggedState());
+        assertEquals("ALLOW|no-floor", gateB.lastLoggedState());
+        assertTrue(gateA.lastDecision().refused());
+        assertTrue(gateB.lastDecision().allowed());
+        assertEquals(0, young.writes);
+        assertEquals(0, none.writes);
+    }
+
+    @Test
+    void probeReEvaluatesWhenTheSlotEpochAdvances() throws Exception {
+        // M-5: the probe memo key carries the slot epoch, so a refusal cached
+        // for one slot epoch never decides a later one: the boundary beacon the
+        // gated read resolves moves with the slot epoch.
+        long chainEpoch = REQUIRED_EPOCH;
+        long slotEpoch = REQUIRED_EPOCH + 400L;
+        VerifiedFloorFixture f = snapshotFixtureAt(63, chainEpoch);
+        Sha256Hash tip = hash(163);
+        Sha256Hash middle = hash(164);
+        Sha256Hash boundary = hash(165);
+        seedLiveFold(f, tip, chainEpoch * SLOTS, chainEpoch, "V|2\n");
+        // Proven fold at the tip only; the ancestry below it has no fold and
+        // ends at a missing block, so a boundary resolved below the tip defers.
+        seedTipBeacon(f, tip, chainEpoch * SLOTS, slotEpoch + 2L, middle);
+        seedTipBeacon(f, middle, chainEpoch * SLOTS - SLOTS, slotEpoch + 1L, boundary);
+        seedTipBeacon(f, boundary, chainEpoch * SLOTS - 2 * SLOTS, slotEpoch, null);
+        ImportedFloorValidatorGate gate = gate();
+        BlockStoreInterface store = f.store();
+
+        // Slot epoch slotEpoch + 1: boundary slot epoch slotEpoch resolves to
+        // the fold-less boundary beacon, so the gate refuses.
+        ImportedFloorValidatorGate.Decision first =
+                gate.evaluate(store, SLOTS, null, (slotEpoch + 1L) * SLOTS);
+        assertTrue(first.refused(), first.reason());
+        ImportedFloorValidatorGate.Decision second =
+                gate.evaluate(store, SLOTS, null, (slotEpoch + 1L) * SLOTS);
+        assertTrue(second.refused(), second.reason());
+        assertEquals(first.reason(), second.reason(),
+                "the second evaluation in the same slot epoch reuses the memo");
+        assertEquals(1L, baselineVerifications(store));
+
+        // Later slot epoch: the boundary moves to the proven tip itself, so the
+        // memoised refusal must not decide the new slot epoch.
+        ImportedFloorValidatorGate.Decision next =
+                gate.evaluate(store, SLOTS, null, (slotEpoch + 3L) * SLOTS);
+        assertTrue(next.allowed(), next.reason());
+        assertEquals(1L, baselineVerifications(store),
+                "the floor baseline memo is unchanged (the floor did not move)");
+    }
+
+    // ------------------------------------------------------------------
+    // M-6: the verified baseline is memoised per unchanged floor
+    // ------------------------------------------------------------------
+
+    @Test
+    void repeatedEvaluationsInOneSlotVerifyTheBaselineOnce() throws Exception {
+        VerifiedFloorFixture f = provenLiveFoldAt(64, REQUIRED_EPOCH);
+        ImportedFloorValidatorGate gate = gate();
+        BlockStoreInterface store = f.store();
+
+        for (int i = 0; i < 3; i++) {
+            assertTrue(gate.evaluate(store, SLOTS, null, REQUIRED_EPOCH * SLOTS).allowed());
+        }
+
+        assertEquals(3L, gate.allowanceCount());
+        assertEquals(1L, baselineVerifications(store),
+                "three evaluations in one slot must verify the floor baseline once");
+    }
+
+    @Test
+    void tamperedFloorReVerifiesAndRefuses() throws Exception {
+        VerifiedFloorFixture f = provenLiveFoldAt(65, REQUIRED_EPOCH);
+        ImportedFloorValidatorGate gate = gate();
+        BlockStoreInterface store = f.store();
+        long slot = REQUIRED_EPOCH * SLOTS;
+
+        assertTrue(gate.evaluate(store, SLOTS, null, slot).allowed());
+        assertEquals(1L, baselineVerifications(store));
+
+        // Tamper the durable header-chain anchor: its row digest is part of the
+        // memo key, so the cached verification is invalidated and the floor is
+        // verified (and refused) again.
+        f.pos.put(SnapfloorState.SERVICE + "/"
+                + net.bigtai.state.SnapshotRecords.HeaderChainAnchor
+                        .stateKey(f.anchor.anchorChainlength),
+                new byte[] {1, 2, 3});
+
+        ImportedFloorValidatorGate.Decision decision = gate.evaluate(store, SLOTS, null, slot);
+
+        assertTrue(decision.refused(), decision.reason());
+        assertTrue(decision.reason().contains("failed verification"), decision.reason());
+        assertEquals(2L, baselineVerifications(store),
+                "a tampered floor must re-verify instead of reusing the memo");
+        assertEquals(1L, gate.refusalCount());
+        assertEquals(0, f.writes, "a refused floor evaluation must not write the store");
     }
 
     // ------------------------------------------------------------------
     // enforcement: the duty and block-builder paths stop before signing
     // ------------------------------------------------------------------
+
+    // ------------------------------------------------------------------
+    // V-1 to V-8 review (2027-01-01): reproducibility and regression tests
+    // ------------------------------------------------------------------
+
+    @Test
+    void reproTransientTipMissLastsOneEvaluation() throws Exception {
+        // V-1: one failed probe (a transient unreadable confirmed tip) must not
+        // poison the rest of the slot epoch; the next slot re-probes.
+        LiveFixture live = provenLocalLiveFixture(201, EPOCH);
+        long slot = EPOCH * SLOTS;
+        ValidatorDutyService duty = dutyOverLive(live.f().store(), slot, live.tipBlock());
+        SlotService ss = slotServiceOf(duty);
+        when(ss.confirmedTipBlock(any())).thenReturn(null).thenReturn(live.tipBlock());
+        ImportedFloorValidatorGate gate = duty.validatorGate();
+        assertTrue(gate.evaluate(live.f().store(), SLOTS, null, slot).refused());
+        ImportedFloorValidatorGate.Decision d = gate.evaluate(live.f().store(), SLOTS, null,
+                slot + 1);
+        assertTrue(d.allowed(), "store healthy again: " + d.reason());
+    }
+
+    @Test
+    void reproNoFloorNodeNeverPublishesFloorRefusal() throws Exception {
+        // V-2: a duty exception on a node with no verified floor must not be
+        // published as a floor refusal (previously 3 refusals in 3 ticks).
+        VerifiedFloorFixture f = VerifiedFloorFixture.local(params(), hash(202), CL, EPOCH,
+                SLOT).seed();
+        f.pos.remove(SnapfloorState.SERVICE + "/" + SnapfloorState.FLOOR_KEY);
+        ValidatorDutyService duty = dutyOverLive(f.store(), 100L, null);
+        when(slotServiceOf(duty).selectProposer(anyLong(), any()))
+                .thenThrow(new java.io.IOException("connection reset"));
+        for (int i = 0; i < 3; i++) {
+            try {
+                duty.performDuty();
+            } catch (Exception expected) {
+                // the read failure still propagates
+            }
+        }
+        ImportedFloorValidatorGate gate = duty.validatorGate();
+        assertEquals(0L, gate.refusalCount(),
+                gate.lastDecision() + " state=" + gate.lastLoggedState());
+    }
+
+    @Test
+    void reproGhostFailureToleratedByAttestDoesNotStopLocalFloorNode() throws Exception {
+        // V-3: a GHOST deferral must not stop a healthy local-floor node.
+        LiveFixture live = provenLocalLiveFixture(203, EPOCH);
+        long slot = EPOCH * SLOTS;
+        ValidatorDutyService duty = dutyOverLive(live.f().store(), slot, live.tipBlock());
+        GhostService ghost = mock(GhostService.class);
+        when(ghost.getDagRoot(any())).thenReturn(hash(5));
+        when(ghost.executeGhost(any(), any()))
+                .thenThrow(new TransientCheckException("ghost deferred"));
+        set(duty, "ghostService", ghost);
+        ImportedFloorValidatorGate.Decision d = duty.validatorGate()
+                .evaluate(live.f().store(), SLOTS, null, slot);
+        assertTrue(d.allowed(), d.reason());
+    }
+
+    @Test
+    void reproTamperedMembershipImageReVerifies() throws Exception {
+        // V-6: a tampered membership image must invalidate the memoised floor
+        // baseline verification, exactly like a fresh gate.
+        LiveFixture live = provenLocalLiveFixture(204, EPOCH);
+        long slot = EPOCH * SLOTS;
+        ImportedFloorValidatorGate gate = gate();
+        assertTrue(gate.evaluate(live.f().store(), SLOTS, null, slot).allowed());
+        String key = live.f().pos.keySet().stream()
+                .filter(k -> k.startsWith("snapfloor/mtree_")).findFirst().orElseThrow();
+        live.f().pos.put(key, new byte[] { 1, 2, 3 });
+        assertTrue(gate().evaluate(live.f().store(), SLOTS, null, slot).refused(),
+                "fresh gate control");
+        assertTrue(gate.evaluate(live.f().store(), SLOTS, null, slot).refused(),
+                "memoised gate");
+    }
+
+    @Test
+    void failedProbeRunsAtMostOncePerSlot() throws Exception {
+        // V-1: a failed probe is reused within the slot that produced it and
+        // re-probed on the next slot.
+        VerifiedFloorFixture f = provenLiveFoldAt(206, REQUIRED_EPOCH);
+        long slot = REQUIRED_EPOCH * SLOTS;
+        int[] probes = new int[1];
+        ImportedFloorValidatorGate gate = gate().setReadProbe(
+                (st, sl, spe, era, role) -> {
+                    probes[0]++;
+                    return "probe deferred: store busy";
+                });
+        ImportedFloorValidatorGate.Decision first = gate.evaluate(f.store(), SLOTS, null, slot,
+                ImportedFloorValidatorGate.DutyRole.PROPOSE);
+        ImportedFloorValidatorGate.Decision second = gate.evaluate(f.store(), SLOTS, null, slot,
+                ImportedFloorValidatorGate.DutyRole.PROPOSE);
+        assertTrue(first.refused(), first.reason());
+        assertEquals(first.reason(), second.reason());
+        assertEquals(1, probes[0], "a failed probe must not repeat within its slot");
+
+        ImportedFloorValidatorGate.Decision next = gate.evaluate(f.store(), SLOTS, null, slot + 1,
+                ImportedFloorValidatorGate.DutyRole.PROPOSE);
+        assertTrue(next.refused(), next.reason());
+        assertEquals(2, probes[0], "the next slot must re-probe");
+        assertEquals(0, f.writes, "the probe is read-only");
+    }
+
+    @Test
+    void inEpochTipChangeReProbes() throws Exception {
+        // V-1: the probe memo key carries the confirmed tip hash, so a tip
+        // change inside the same slot epoch re-probes instead of reusing the
+        // earlier success.
+        LiveFixture live = provenLiveFixture(207, REQUIRED_EPOCH);
+        long slot = REQUIRED_EPOCH * SLOTS;
+        Block tipA = live.tipBlock();
+        Sha256Hash tipBHash = hash(407);
+        Block tipB = seedTipBeacon(live.f(), tipBHash, REQUIRED_EPOCH * SLOTS,
+                REQUIRED_EPOCH - 1L, null);
+        Block[] tip = { tipA };
+        ImportedFloorValidatorGate gate = gate().setConfirmedTipReader(st -> tip[0]);
+
+        assertTrue(gate.evaluate(live.f().store(), SLOTS, null, slot).allowed());
+        assertEquals(1L, baselineVerifications(live.f().store()));
+
+        tip[0] = tipB;
+        ImportedFloorValidatorGate.Decision changed = gate.evaluate(live.f().store(), SLOTS, null,
+                slot);
+        assertTrue(changed.refused(), changed.reason());
+        assertTrue(changed.reason().contains(tipBHash.toString()), changed.reason());
+        assertEquals(1L, baselineVerifications(live.f().store()),
+                "the floor baseline did not move; only the tip did");
+    }
+
+    @Test
+    void attestationOnlyDeferralStillAllowsProposing() throws Exception {
+        // V-3: schedule/stake/Casper deferrals belong to ATTEST only; the
+        // PROPOSE role stays allowed and its success memo is reused.
+        VerifiedFloorFixture f = provenLiveFoldAt(209, REQUIRED_EPOCH);
+        long slot = REQUIRED_EPOCH * SLOTS;
+        int[] probes = new int[1];
+        ImportedFloorValidatorGate gate = gate().setReadProbe(
+                (st, sl, spe, era, role) -> {
+                    probes[0]++;
+                    return role == ImportedFloorValidatorGate.DutyRole.ATTEST
+                            ? "AttestationScheduleService.forSlot deferred: schedule unreadable"
+                            : null;
+                });
+
+        ImportedFloorValidatorGate.Decision propose = gate.evaluate(f.store(), SLOTS, null, slot,
+                ImportedFloorValidatorGate.DutyRole.PROPOSE);
+        assertTrue(propose.allowed(), propose.reason());
+        assertEquals(1, probes[0]);
+
+        ImportedFloorValidatorGate.Decision attest = gate.evaluate(f.store(), SLOTS, null, slot,
+                ImportedFloorValidatorGate.DutyRole.ATTEST);
+        assertTrue(attest.refused(), attest.reason());
+        assertTrue(attest.reason().contains("AttestationScheduleService.forSlot"),
+                attest.reason());
+        assertEquals(2, probes[0], "ATTEST re-probes its own additional reads");
+
+        ImportedFloorValidatorGate.Decision again = gate.evaluate(f.store(), SLOTS, null, slot,
+                ImportedFloorValidatorGate.DutyRole.PROPOSE);
+        assertTrue(again.allowed(), again.reason());
+        assertEquals(2, probes[0], "the PROPOSE success memo is reused");
+        assertEquals(0, f.writes, "the probe is read-only");
+    }
+
+    @Test
+    void unprovenFoldStillRefusedForEveryRoleWithZeroWrites() throws Exception {
+        // Acceptance: an imported floor with an unproven fold is refused for
+        // every role and writes nothing.
+        VerifiedFloorFixture f = snapshotFixtureAt(210, REQUIRED_EPOCH);
+        for (ImportedFloorValidatorGate.DutyRole role : ImportedFloorValidatorGate.DutyRole
+                .values()) {
+            ImportedFloorValidatorGate.Decision decision = gate().evaluate(f.store(), SLOTS, null,
+                    REQUIRED_EPOCH * SLOTS, role);
+            assertTrue(decision.refused(), role + ": " + decision.reason());
+            assertTrue(decision.reason().contains("live history"), role + ": " + decision.reason());
+            assertEquals(0, f.writes, role + ": a refused evaluation must not write the store");
+        }
+    }
+
+    @Test
+    void proposeFailureLeavesGateStateUnchanged() throws Exception {
+        // V-2: a TransientCheckException thrown while proposing (not by a read)
+        // must not publish a floor refusal or change the gate state.
+        LiveFixture live = provenLiveFixture(211, REQUIRED_EPOCH);
+        long slot = REQUIRED_EPOCH * SLOTS;
+        ValidatorDutyService duty = dutyOverLive(live.f().store(), slot, live.tipBlock());
+        BlockStoreInterface store = live.f().store();
+        StakeRecord record = new StakeRecord(duty.getValidatorKey().getPubKey(),
+                java.math.BigInteger.TEN, new byte[32]);
+        when(store.getActiveStakeDepositsOnAncestry(anyLong(), any()))
+                .thenReturn(java.util.List.of(record));
+        SlotService slotService = slotServiceOf(duty);
+        when(slotService.selectProposer(anyLong(), any())).thenReturn(0L);
+        CacheBlockService cache = mock(CacheBlockService.class);
+        when(cache.getMaxConfirmedReward(any()))
+                .thenReturn(new net.bigtai.core.TXReward(hash(311), true, false, null, null,
+                        REQUIRED_EPOCH * SLOTS));
+        set(duty, "cacheBlockService", cache);
+        org.mockito.Mockito.doThrow(new TransientCheckException("proposal deferred"))
+                .when(slotService).proposeBeaconBlock(anyLong(), any(), any());
+        ImportedFloorValidatorGate gate = duty.validatorGate();
+
+        assertThrows(TransientCheckException.class, duty::performDuty);
+
+        assertTrue(gate.lastDecision().allowed(), gate.lastDecision().toString());
+        assertEquals(ImportedFloorValidatorGate.DutyRole.PROPOSE,
+                gate.lastDecision().role());
+        assertEquals(0L, gate.refusalCount(), "a proposal failure is not a floor refusal");
+        assertEquals(1L, gate.allowanceCount(), "only the gate's allow was recorded");
+    }
 
     private static void set(Object target, String field, Object value) throws Exception {
         java.lang.reflect.Field f = target.getClass().getDeclaredField(field);
@@ -613,6 +1219,12 @@ class ImportedFloorValidatorGateTest {
         java.lang.reflect.Field f = ValidatorDutyService.class.getDeclaredField("lastDutySlot");
         f.setAccessible(true);
         return f.getLong(duty);
+    }
+
+    private static SlotService slotServiceOf(ValidatorDutyService duty) throws Exception {
+        java.lang.reflect.Field f = ValidatorDutyService.class.getDeclaredField("slotService");
+        f.setAccessible(true);
+        return (SlotService) f.get(duty);
     }
 
     private static ValidatorDutyService dutyOver(BlockStoreInterface store,
@@ -630,25 +1242,33 @@ class ImportedFloorValidatorGateTest {
         return duty;
     }
 
+    private static ValidatorDutyService dutyOverLive(BlockStoreInterface store, long slot,
+            Block tipBlock) throws Exception {
+        SlotService slotService = mock(SlotService.class);
+        ValidatorDutyService duty = dutyOver(store, slotService, slot);
+        when(slotService.confirmedTipBlock(any())).thenReturn(tipBlock);
+        return duty;
+    }
+
     @Test
     void performDutyRefusesYoungImportedFloorBeforeSelectingAProposer() throws Exception {
         VerifiedFloorFixture f = snapshotFixture(20);
         SlotService slotService = mock(SlotService.class);
         long slot = 100L;
         ValidatorDutyService duty = dutyOver(f.store(), slotService, slot);
-        long before = ImportedFloorValidatorGate.refusalCount();
+        ImportedFloorValidatorGate gate = duty.validatorGate();
 
         duty.performDuty();
 
-        assertEquals(1L, refusalDelta(before),
+        assertEquals(1L, gate.refusalCount(),
                 "the gate is evaluated (and observed) once for the refused slot");
         assertEquals(slot, lastDutySlot(duty), "the refused slot is consumed, like the warmup skip");
         verify(slotService, never()).selectProposer(anyLong(), any());
-        assertTrue(ImportedFloorValidatorGate.lastDecision().refused());
+        assertTrue(gate.lastDecision().refused());
 
         // One evaluation per slot: a second tick in the same slot is a no-op.
         duty.performDuty();
-        assertEquals(1L, refusalDelta(before));
+        assertEquals(1L, gate.refusalCount());
     }
 
     @Test
@@ -660,16 +1280,16 @@ class ImportedFloorValidatorGateTest {
         SlotService slotService = mock(SlotService.class);
         long slot = 100L;
         ValidatorDutyService duty = dutyOver(f.store(), slotService, slot);
-        long before = ImportedFloorValidatorGate.refusalCount();
+        ImportedFloorValidatorGate gate = duty.validatorGate();
 
         duty.performDuty();
 
-        assertEquals(1L, refusalDelta(before));
+        assertEquals(1L, gate.refusalCount());
         assertEquals(slot, lastDutySlot(duty), "the deferred slot is consumed once");
         verify(slotService, never()).selectProposer(anyLong(), any());
-        assertTrue(ImportedFloorValidatorGate.lastDecision().refused());
-        assertTrue(ImportedFloorValidatorGate.lastRefusalReason().contains("live history"),
-                ImportedFloorValidatorGate.lastRefusalReason());
+        assertTrue(gate.lastDecision().refused());
+        assertTrue(gate.lastRefusalReason().contains("live history"),
+                gate.lastRefusalReason());
         assertEquals(0, f.writes, "the enforcement path must not write the store");
     }
 
@@ -678,25 +1298,27 @@ class ImportedFloorValidatorGateTest {
         VerifiedFloorFixture f = snapshotFixture(21);
         SlotService slotService = mock(SlotService.class);
         ValidatorDutyService duty = dutyOver(f.store(), slotService, 100L);
-        long before = ImportedFloorValidatorGate.refusalCount();
+        ImportedFloorValidatorGate gate = duty.validatorGate();
 
         assertFalse(duty.isCurrentBlockBuilder());
 
-        assertEquals(1L, refusalDelta(before), "the builder gate consults the same predicate");
+        assertEquals(1L, gate.refusalCount(), "the builder gate consults the same predicate");
         verify(slotService, never()).getCurrentSlot();
     }
 
     @Test
-    void isCurrentBlockBuilderStillRunsForALocalFloor() throws Exception {
-        VerifiedFloorFixture f = VerifiedFloorFixture
-                .local(params(), hash(22), CL, EPOCH, SLOT).seed();
-        SlotService slotService = mock(SlotService.class);
-        ValidatorDutyService duty = dutyOver(f.store(), slotService, 100L);
-        long before = ImportedFloorValidatorGate.refusalCount();
+    void isCurrentBlockBuilderStillRunsForAProvenLocalFloor() throws Exception {
+        // M-4: a local floor with a proven live history is not gated.
+        LiveFixture live = provenLocalLiveFixture(22, EPOCH);
+        long slot = EPOCH * SLOTS;
+        ValidatorDutyService duty = dutyOverLive(live.f().store(), slot, live.tipBlock());
 
         duty.isCurrentBlockBuilder();
 
-        assertEquals(0L, refusalDelta(before), "a local floor with complete history is not gated");
-        verify(slotService).getCurrentSlot();
+        assertEquals(0L, duty.validatorGate().refusalCount(),
+                "a local floor with complete live history is not gated");
+        assertEquals(0L, duty.validatorGate().allowanceCount() - 1L,
+                "the gate allowed exactly once");
+        verify(slotServiceOf(duty), atLeastOnce()).getCurrentSlot();
     }
 }
