@@ -17,8 +17,14 @@ import java.nio.charset.StandardCharsets;
 
 import org.junit.jupiter.api.Test;
 
+import net.bigtai.core.Block;
+import net.bigtai.core.BlockType;
 import net.bigtai.core.PQKey;
+import net.bigtai.core.RewardInfo;
 import net.bigtai.core.Sha256Hash;
+import net.bigtai.core.SlotData;
+import net.bigtai.core.SlotDataCodec;
+import net.bigtai.core.Transaction;
 import net.bigtai.core.Utils;
 import net.bigtai.params.NetworkParameters;
 import net.bigtai.params.TestParams;
@@ -87,11 +93,17 @@ class ImportedFloorValidatorGateTest {
     /**
      * CR-5: same snapshot floor with a proven cumulative ({@code V|2} +
      * {@code G|1}) live checkpoint at the confirmed tip, so the live fold the
-     * duty path reads is complete.
+     * duty path reads is complete. F-2: the confirmed tip is also a stored
+     * beacon whose slot epoch lags its chain position, so the selection path
+     * resolves its boundary beacon to that same tip (one proven fold covers the
+     * confirmed-tip walk and the boundary-anchored walk).
      */
     private static VerifiedFloorFixture provenLiveFoldAt(int seed, long chainEpoch)
             throws Exception {
-        return seedLiveFold(snapshotFixtureAt(seed, chainEpoch), seed, chainEpoch, "V|2\n");
+        VerifiedFloorFixture f = snapshotFixtureAt(seed, chainEpoch);
+        seedLiveFold(f, hash(seed + 100), chainEpoch * SLOTS, chainEpoch, "V|2\n");
+        seedTipBeacon(f, hash(seed + 100), chainEpoch * SLOTS, chainEpoch - 1L, null);
+        return f;
     }
 
     /**
@@ -100,19 +112,46 @@ class ImportedFloorValidatorGateTest {
      */
     private static VerifiedFloorFixture unprovenLiveFoldAt(int seed, long chainEpoch)
             throws Exception {
-        return seedLiveFold(snapshotFixtureAt(seed, chainEpoch), seed, chainEpoch, "V|1\n");
+        VerifiedFloorFixture f = snapshotFixtureAt(seed, chainEpoch);
+        seedLiveFold(f, hash(seed + 100), chainEpoch * SLOTS, chainEpoch, "V|1\n");
+        seedTipBeacon(f, hash(seed + 100), chainEpoch * SLOTS, chainEpoch - 1L, null);
+        return f;
     }
 
-    private static VerifiedFloorFixture seedLiveFold(VerifiedFloorFixture f, int seed,
-            long chainEpoch, String versionLine) {
-        Sha256Hash tip = hash(seed + 100);
+    private static VerifiedFloorFixture seedLiveFold(VerifiedFloorFixture f, Sha256Hash checkpoint,
+            long chainlength, long chainEpoch, String versionLine) {
         String fold = versionLine
-                + "H|" + Utils.HEX.encode(tip.getBytes()) + "|" + (chainEpoch * SLOTS)
+                + "H|" + Utils.HEX.encode(checkpoint.getBytes()) + "|" + chainlength
                 + "|" + chainEpoch + "|" + chainEpoch + "|1\n"
                 + "G|1\n";
-        f.pos.put("ancckpt/fold_" + Utils.HEX.encode(tip.getBytes()),
+        f.pos.put("ancckpt/fold_" + Utils.HEX.encode(checkpoint.getBytes()),
                 fold.getBytes(StandardCharsets.UTF_8));
         return f;
+    }
+
+    /**
+     * Seeds a stored beacon block carrying the reward position and the slot data
+     * the selection boundary walk reads. {@code prevRewardHash} is the reward
+     * ancestry link, i.e. the beacon the boundary walk steps to.
+     */
+    private static void seedTipBeacon(VerifiedFloorFixture f, Sha256Hash beacon, long chainlength,
+            long slotEpoch, Sha256Hash prevRewardHash) throws Exception {
+        TestParams params = params();
+        Block block = mock(Block.class);
+        when(block.getHash()).thenReturn(beacon);
+        when(block.getBlockType()).thenReturn(BlockType.BLOCKTYPE_BEACON);
+        RewardInfo reward = new RewardInfo(
+                prevRewardHash == null ? Sha256Hash.ZERO_HASH : prevRewardHash,
+                new java.util.HashSet<>(), chainlength);
+        Transaction rewardTx = new Transaction(params);
+        rewardTx.setData(reward.toByteArray());
+        SlotData slotData = new SlotData(slotEpoch * params.getSlotsPerEpoch(), slotEpoch, 0L,
+                Sha256Hash.ZERO_HASH);
+        java.util.List<Transaction> txs = new java.util.ArrayList<>();
+        txs.add(rewardTx);
+        txs.add(SlotDataCodec.toTransaction(params, slotData));
+        when(block.getTransactions()).thenReturn(txs);
+        when(f.store().get(beacon)).thenReturn(block);
     }
 
     private static long refusalDelta(long before) {
@@ -242,7 +281,7 @@ class ImportedFloorValidatorGateTest {
         assertEquals(REQUIRED_EPOCH, decision.requiredEpoch());
         assertEquals(0L, refusalDelta(before));
         assertEquals(1L, ImportedFloorValidatorGate.allowanceCount() - allowancesBefore);
-        assertTrue(decision.reason().contains("live history fold is proven complete"),
+        assertTrue(decision.reason().contains("live history folds are proven complete"),
                 decision.reason());
         assertEquals(0, f.writes, "the gate is a read-only check");
     }
@@ -259,6 +298,111 @@ class ImportedFloorValidatorGateTest {
         assertTrue(decision.refused(), decision.reason());
         assertTrue(decision.reason().contains("live history"), decision.reason());
         assertEquals(0, f.writes, "a refused evaluation must not write the store");
+    }
+
+    // ------------------------------------------------------------------
+    // F-2: the probe proves the read the duty path performs, not only the
+    // confirmed-tip walk
+    // ------------------------------------------------------------------
+
+    @Test
+    void provenTipFoldStillRefusesWhenTheSelectionBoundaryWalkDefers() throws Exception {
+        // F-2: the duty path folds from the previous-epoch boundary beacon it
+        // resolves from the confirmed tip, never from the tip itself. A proven
+        // cumulative fold at the tip must not open the gate while the
+        // boundary-anchored walk still descends into the imported floor.
+        VerifiedFloorFixture f = snapshotFixtureAt(36, REQUIRED_EPOCH);
+        Sha256Hash tip = hash(136);
+        Sha256Hash boundary = hash(137);
+        seedLiveFold(f, tip, REQUIRED_EPOCH * SLOTS, REQUIRED_EPOCH, "V|2\n");
+        // The tip beacon's slot epoch matches the chain epoch, so the selection
+        // boundary is the previous beacon, not the tip.
+        seedTipBeacon(f, tip, REQUIRED_EPOCH * SLOTS, REQUIRED_EPOCH, boundary);
+        // The boundary beacon is above the floor but its reward ancestry descends
+        // straight into the snapshot-imported floor terminator.
+        seedTipBeacon(f, boundary, REQUIRED_EPOCH * SLOTS - 8L, REQUIRED_EPOCH - 1L,
+                f.checkpoint);
+
+        ImportedFloorValidatorGate.Decision decision =
+                ImportedFloorValidatorGate.evaluate(f.store(), SLOTS);
+
+        assertTrue(decision.refused(), decision.reason());
+        assertEquals(SnapshotFloor.FLOOR_SOURCE_SNAPSHOT, decision.floorSource());
+        assertEquals(REQUIRED_EPOCH, decision.chainEpoch());
+        assertTrue(decision.reason().contains("live history"), decision.reason());
+        assertTrue(decision.reason().contains("selection boundary"), decision.reason());
+        assertTrue(decision.reason().contains("snapshot-imported floor has no live stake history"),
+                "the probe must name the deferral the duty path would hit: "
+                        + decision.reason());
+        assertFalse(decision.reason().contains("folds are proven complete"),
+                decision.reason());
+        assertEquals(0, f.writes, "a refused evaluation must not write the store");
+    }
+
+    @Test
+    void provenTipFoldWithoutAStoredTipRefusesBecauseTheBoundaryIsUnprovable() throws Exception {
+        // F-2 fail-closed: with no stored tip block the selection boundary cannot
+        // be resolved, so the boundary-anchored read is unproven.
+        VerifiedFloorFixture f = snapshotFixtureAt(37, REQUIRED_EPOCH);
+        seedLiveFold(f, hash(137), REQUIRED_EPOCH * SLOTS, REQUIRED_EPOCH, "V|2\n");
+
+        ImportedFloorValidatorGate.Decision decision =
+                ImportedFloorValidatorGate.evaluate(f.store(), SLOTS);
+
+        assertTrue(decision.refused(), decision.reason());
+        assertTrue(decision.reason().contains("selection boundary beacon cannot be resolved"),
+                decision.reason());
+        assertEquals(0, f.writes, "a refused evaluation must not write the store");
+    }
+
+    // ------------------------------------------------------------------
+    // F-1: every refusal is observable in the state-change log
+    // ------------------------------------------------------------------
+
+    @Test
+    void tamperedLocalFloorAnnouncesItsRefusalStateChange() throws Exception {
+        // F-1: CR-6 made an unverifiable LOCAL floor fail closed. That refusal
+        // must log a state transition, not only move the counter, otherwise a
+        // validator silently goes out of duty.
+        VerifiedFloorFixture other = snapshotFixtureAt(38, REQUIRED_EPOCH);
+        assertTrue(ImportedFloorValidatorGate.evaluate(other.store(), SLOTS).refused());
+        String before = ImportedFloorValidatorGate.lastLoggedState();
+        assertFalse(before.contains("baseline-unverified"), before);
+
+        VerifiedFloorFixture f = VerifiedFloorFixture
+                .local(params(), hash(35), CL, EPOCH, SLOT).seed();
+        f.pos.remove(SnapfloorState.SERVICE + "/" + SnapfloorState.FLOOR_EVIDENCE_KEY);
+        long beforeCount = ImportedFloorValidatorGate.refusalCount();
+
+        ImportedFloorValidatorGate.Decision decision =
+                ImportedFloorValidatorGate.evaluate(f.store(), SLOTS);
+
+        assertTrue(decision.refused(), decision.reason());
+        assertEquals(1L, refusalDelta(beforeCount));
+        assertEquals("REFUSE|baseline-unverified|" + EPOCH,
+                ImportedFloorValidatorGate.lastLoggedState(),
+                "the refused local floor must announce a WARN state change");
+        assertFalse(before.equals(ImportedFloorValidatorGate.lastLoggedState()));
+        assertEquals(0, f.writes, "a refused floor evaluation must not write the store");
+    }
+
+    @Test
+    void allowedLocalFloorRecordsItsStateSoALaterRefusalLogsAgain() throws Exception {
+        // F-1: an allowed node without an imported floor stays out of the log, but
+        // its state is recorded so a later refusal of that same floor logs again.
+        VerifiedFloorFixture f = VerifiedFloorFixture
+                .local(params(), hash(39), CL, EPOCH, SLOT).seed();
+        BlockStoreInterface store = f.store();
+
+        assertTrue(ImportedFloorValidatorGate.evaluate(store, SLOTS).allowed());
+        assertEquals("ALLOW|local-floor", ImportedFloorValidatorGate.lastLoggedState());
+
+        f.pos.remove(SnapfloorState.SERVICE + "/" + SnapfloorState.FLOOR_EVIDENCE_KEY);
+
+        assertTrue(ImportedFloorValidatorGate.evaluate(store, SLOTS).refused());
+        assertEquals("REFUSE|baseline-unverified|" + EPOCH,
+                ImportedFloorValidatorGate.lastLoggedState());
+        assertEquals(0, f.writes, "the gate is a read-only check");
     }
 
     // ------------------------------------------------------------------

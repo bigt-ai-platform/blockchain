@@ -6,6 +6,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import net.bigtai.core.Block;
 import net.bigtai.core.Sha256Hash;
 import net.bigtai.core.TXReward;
 import net.bigtai.params.NetworkParameters;
@@ -36,10 +37,14 @@ import net.bigtai.store.BlockStoreInterface;
  *
  * <p>CR-5: once an imported floor is old enough ({@code chainEpoch >=
  * floor.checkpointEpoch + requiredLookbackEpochs(slotsPerEpoch)}) the gate
- * proves the gated live read actually works by running the same live
+ * proves the gated live reads actually work by running the same live
  * {@link AncestryFold#walk} the duty path uses and requiring a complete,
  * cumulative fold ({@code isComplete() && completeHistory() &&
- * historyStart() == 0}). Epoch arithmetic alone never opens the gate: a
+ * historyStart() == 0}). F-2: the duty path does not fold from the confirmed
+ * tip only; {@link SlotService#selectionValidators} resolves the
+ * previous-epoch boundary beacon from that tip and folds from <em>that</em>
+ * anchor, so both the confirmed-tip fold and the boundary-anchored fold must
+ * prove complete. Epoch arithmetic alone never opens the gate: a
  * snapshot-imported floor whose live fold still defers is refused with a
  * deterministic {@code live-history-deferral} reason instead of allowing duty
  * and throwing on the first read.
@@ -54,6 +59,13 @@ import net.bigtai.store.BlockStoreInterface;
  * {@link #lastRefusalReason()} expose the deterministic reason string, and a
  * state change (first refusal, a different floor, or the gate opening) logs
  * once at WARN/INFO.
+ *
+ * <p>F-1: the state-change log covers <em>every</em> refusal, whatever floor
+ * source it names. CR-6 made an unverifiable local floor fail closed, and a
+ * refusal that is filtered out by floor source is an unlogged validator
+ * outage. An allowed node without an imported floor is still not announced at
+ * INFO (every full node would log on its first slot), but its state is
+ * recorded so a later refusal logs again.
  */
 public final class ImportedFloorValidatorGate {
 
@@ -152,6 +164,14 @@ public final class ImportedFloorValidatorGate {
     }
 
     private ImportedFloorValidatorGate() {
+    }
+
+    /**
+     * Last gate state announced through the WARN/INFO state-change log, for
+     * tests and operator tooling. Empty before the first decision.
+     */
+    static String lastLoggedState() {
+        return LAST_LOGGED_STATE.get();
     }
 
     /** Number of evaluations that refused validator duty since start. */
@@ -271,12 +291,14 @@ public final class ImportedFloorValidatorGate {
             if (baseline == null || baseline.baseline() == null
                     || baseline.baseline().floor == null) {
                 return refuse("persisted floor baseline is unavailable",
-                        "baseline-missing", floor.floorSource, floor.checkpointEpoch, -1L, -1L);
+                        "baseline-missing|" + floor.checkpointEpoch, floor.floorSource,
+                        floor.checkpointEpoch, -1L, -1L);
             }
             verified = baseline.baseline().floor;
         } catch (Exception unreadable) {
             return refuse("persisted floor failed verification: " + message(unreadable),
-                    "baseline-unverified", floor.floorSource, floor.checkpointEpoch, -1L, -1L);
+                    "baseline-unverified|" + floor.checkpointEpoch, floor.floorSource,
+                    floor.checkpointEpoch, -1L, -1L);
         }
         if (verified.floorSource == SnapshotFloor.FLOOR_SOURCE_LOCAL) {
             return allow("persisted floor is a verified local floor with complete local history",
@@ -322,7 +344,7 @@ public final class ImportedFloorValidatorGate {
         }
         return allow("snapshot-imported floor epoch " + floorEpoch
                 + " is " + lookbackEpochs + " epochs old at chain epoch " + chainEpoch
-                + "; the live history fold is proven complete and covers every consensus lookback",
+                + "; the live history folds are proven complete and cover every consensus lookback",
                 "open|" + floorEpoch + "|" + requiredEpoch, verified.floorSource, floorEpoch,
                 chainEpoch, requiredEpoch);
     }
@@ -330,9 +352,11 @@ public final class ImportedFloorValidatorGate {
     /**
      * CR-5: proves the live ancestry fold the duty path uses actually succeeds.
      * Returns {@code null} when the live fold from the confirmed tip is
-     * complete, carries the completeness proof and starts at genesis; otherwise
-     * a deterministic deferral cause. Read-only; memoised per (floor checkpoint,
-     * chain epoch, slotsPerEpoch, era) so a slot tick does not repeat the walk.
+     * complete, carries the completeness proof and starts at genesis, and the
+     * selection-boundary fold the duty path also reads is equally complete;
+     * otherwise a deterministic deferral cause. Read-only; memoised per (floor
+     * checkpoint, chain epoch, slotsPerEpoch, era) so a slot tick does not
+     * repeat the walk.
      */
     private static String liveHistoryDeferral(BlockStoreInterface store, long slotsPerEpoch,
             Long expectedEraId, SnapshotFloor verifiedFloor, long chainEpoch) {
@@ -344,12 +368,21 @@ public final class ImportedFloorValidatorGate {
         if (memo != null && key.equals(memo.key())) {
             return memo.deferral();
         }
-        String deferral = probeLiveHistory(store, expectedEraId);
+        String deferral = probeLiveHistory(store, slotsPerEpoch, expectedEraId, chainEpoch);
         LIVE_PROBE.set(new ProbeMemo(key, deferral));
         return deferral;
     }
 
-    private static String probeLiveHistory(BlockStoreInterface store, Long expectedEraId) {
+    /**
+     * F-2: runs every live fold the enforcement path performs. The gated read is
+     * not only the confirmed-tip walk: {@link SlotService#selectionValidators}
+     * resolves the previous-epoch boundary beacon from the confirmed tip and
+     * {@code canonicalSeatCopies} / the active-set ancestry fold from
+     * <em>that</em> anchor. A proven fold at the tip therefore says nothing
+     * about the read that actually runs, so both anchors must prove complete.
+     */
+    private static String probeLiveHistory(BlockStoreInterface store, long slotsPerEpoch,
+            Long expectedEraId, long chainEpoch) {
         TXReward tip;
         try {
             tip = store.getMaxConfirmedReward();
@@ -373,25 +406,95 @@ public final class ImportedFloorValidatorGate {
             return "chain parameters are unavailable for the live fold";
         }
         Sha256Hash anchor = tip.getBlockHash();
+        String tipDeferral = foldDeferral(store, params, expectedEraId, anchor, tipChainlength,
+                "live fold from " + anchor);
+        if (tipDeferral != null) {
+            return tipDeferral;
+        }
+
+        Block tipBlock;
         try {
-            AncestryFold fold = AncestryFold.walk(anchor, tipChainlength, store, params,
+            tipBlock = store.get(anchor);
+        } catch (Exception unreadable) {
+            return "confirmed tip block " + anchor + " is unreadable: " + message(unreadable);
+        }
+        if (tipBlock == null) {
+            return "confirmed tip block " + anchor
+                    + " is not stored, so the selection boundary beacon cannot be resolved";
+        }
+        long boundarySlotEpoch = chainEpoch - 1L;
+        Sha256Hash boundary;
+        try {
+            boundary = RandaoService.boundaryHashAtOrBelowSlotEpoch(tipBlock, boundarySlotEpoch,
+                    slotsPerEpoch, store);
+        } catch (Exception unreadable) {
+            return "selection boundary beacon for slot epoch " + boundarySlotEpoch
+                    + " is unreadable: " + message(unreadable);
+        }
+        if (boundary == null) {
+            return "selection boundary beacon at slot epoch " + boundarySlotEpoch
+                    + " is not resolvable from the confirmed tip " + anchor;
+        }
+        long boundaryChainlength = chainlengthOf(store, boundary);
+        if (boundaryChainlength < 0L) {
+            return "selection boundary beacon " + boundary + " has no readable chain position";
+        }
+        return foldDeferral(store, params, expectedEraId, boundary, boundaryChainlength,
+                "live fold from the selection boundary " + boundary);
+    }
+
+    /** One anchor's live fold: complete, completeness-proven and genesis-anchored. */
+    private static String foldDeferral(BlockStoreInterface store, NetworkParameters params,
+            Long expectedEraId, Sha256Hash anchor, long chainlength, String label) {
+        try {
+            AncestryFold fold = AncestryFold.walk(anchor, chainlength, store, params,
                     expectedEraId);
             if (fold == null) {
-                return "live fold from " + anchor + " is unavailable";
+                return label + " is unavailable";
             }
             if (!fold.isComplete()) {
-                return "live fold from " + anchor + " is incomplete";
+                return label + " is incomplete";
             }
             if (!fold.completeHistory()) {
-                return "live fold from " + anchor + " carries no completeness proof";
+                return label + " carries no completeness proof";
             }
             if (fold.historyStart() != 0L) {
-                return "live fold from " + anchor + " is windowed (historyStart "
-                        + fold.historyStart() + ")";
+                return label + " is windowed (historyStart " + fold.historyStart() + ")";
             }
             return null;
         } catch (Exception e) {
-            return "live fold from " + anchor + " deferred: " + message(e);
+            return label + " deferred: " + message(e);
+        }
+    }
+
+    /**
+     * Reward position of {@code beaconHash}: the store's reward index first, then
+     * the beacon's own reward header when the index has no row (the same in-order
+     * resolution {@code canonicalSeatCopies} uses). {@code -1} when unknown.
+     */
+    private static long chainlengthOf(BlockStoreInterface store, Sha256Hash beaconHash) {
+        try {
+            long chainlength = store.getRewardChainLength(beaconHash);
+            if (chainlength >= 0L) {
+                return chainlength;
+            }
+        } catch (UnsupportedOperationException unsupported) {
+            // Lightweight fixture/proxy stores expose no reward index.
+        } catch (Exception unreadable) {
+            return -1L;
+        }
+        try {
+            Block block = store.get(beaconHash);
+            if (block == null || block.getTransactions() == null
+                    || block.getTransactions().isEmpty()
+                    || block.getTransactions().get(0).getData() == null) {
+                return -1L;
+            }
+            net.bigtai.core.RewardInfo reward = new net.bigtai.core.RewardInfo()
+                    .parseChecked(block.getTransactions().get(0).getData());
+            return reward == null ? -1L : reward.getChainlength();
+        } catch (Exception unreadable) {
+            return -1L;
         }
     }
 
@@ -407,7 +510,14 @@ public final class ImportedFloorValidatorGate {
                 requiredEpoch, logKey);
     }
 
-    /** Publishes the outcome, counts it, and logs a snapshot-floor state change once. */
+    /**
+     * Publishes the outcome, counts it, and logs a state change once.
+     *
+     * <p>F-1: every refusal is announced, whatever floor source it names. Only an
+     * <em>allowed</em> node without an imported floor stays out of the log (every
+     * full node would otherwise announce on its first slot); its state is still
+     * recorded so that a later refusal logs again.
+     */
     private static Decision record(Decision decision) {
         if (decision.allowed()) {
             ALLOWANCE_COUNT.incrementAndGet();
@@ -415,20 +525,32 @@ public final class ImportedFloorValidatorGate {
             REFUSAL_COUNT.incrementAndGet();
         }
         LAST_DECISION.set(decision);
-        if (decision.floorSource() != SnapshotFloor.FLOOR_SOURCE_SNAPSHOT) {
-            return decision;
-        }
         String state = decision.verdict().name() + "|" + decision.logKey;
         if (state.equals(LAST_LOGGED_STATE.getAndSet(state))) {
             return decision;
         }
+        if (decision.allowed() && decision.floorSource() != SnapshotFloor.FLOOR_SOURCE_SNAPSHOT) {
+            return decision;
+        }
         if (decision.refused()) {
-            log.warn("IMPORTED-FLOOR VALIDATOR GATE REFUSED: {}. This node holds a "
-                    + "snapshot-imported floor and must not propose, attest or build blocks; "
-                    + "the configured validator key stays loaded but idle and missed slots "
-                    + "are expected. Duty resumes only when the floor is past required epoch {} "
-                    + "and a complete live history fold is proven.",
-                    decision.reason(), decision.requiredEpoch());
+            if (decision.floorSource() == SnapshotFloor.FLOOR_SOURCE_SNAPSHOT) {
+                log.warn("IMPORTED-FLOOR VALIDATOR GATE REFUSED: {}. This node holds a "
+                        + "snapshot-imported floor and must not propose, attest or build "
+                        + "blocks; the configured validator key stays loaded but idle and "
+                        + "missed slots are expected. Duty resumes only when {}.",
+                        decision.reason(),
+                        decision.requiredEpoch() >= 0L
+                                ? "the floor is past required epoch " + decision.requiredEpoch()
+                                        + " and a complete live history fold is proven"
+                                : "its persisted floor verifies and a complete live history "
+                                        + "fold is proven");
+            } else {
+                log.warn("VALIDATOR GATE REFUSED: {}. The node's persisted floor state "
+                        + "(floorSource {}) is not usable, so this node must not propose, "
+                        + "attest or build blocks; the configured validator key stays loaded "
+                        + "but idle and missed slots are expected until the gate allows again.",
+                        decision.reason(), decision.floorSource());
+            }
         } else {
             log.info("IMPORTED-FLOOR VALIDATOR GATE OPEN: {} Validator duty is permitted.",
                     decision.reason());
