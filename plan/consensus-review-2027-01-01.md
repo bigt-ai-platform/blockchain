@@ -14,10 +14,12 @@ re-review of the whole snapshot/import code.
 
 ## Verdict
 
-Do not commit the M-series tree as it stands. The gate still fails closed, and
-I found no path that lets an unproven imported floor sign. The new problems are
-the opposite: it stops healthy local-floor validators, and raises false floor
-alarms on validators that have no floor.
+This review is superseded by delivery commit `4050711e1` and the follow-up
+W-1 to W-7 fixes; the M-series tree was not committed as it stood. The findings
+below are retained as the record against the reviewed tree. The gate still
+fails closed, and I found no path that lets an unproven imported floor sign.
+The new problems were the opposite: it stopped healthy local-floor validators,
+and raised false floor alarms on validators that have no floor.
 
 Two records also need correcting: M-1 is marked resolved but is not (V-4), and
 the M-7 decision should not be taken on its current brief (V-5).
@@ -215,7 +217,8 @@ not change block acceptance, genesis rules, fold format or storage schema.
 
 - The five tests in Appendix A pass, and the existing 40 gate tests still pass
   except where a test asserts behaviour this plan changes
-  (`deferralInGhostHeadReadRefusesNamingThatCall`). List each changed test.
+  (`ghostHeadReadDeferralIsToleratedByTheGate` replaces the V-3-era GHOST
+  refusal expectation). List each changed test.
 - New tests: a failed probe runs at most once per slot; an in-epoch tip change
   re-probes; an attestation-only deferral still allows proposing; a failure in
   `proposeBeaconBlock` leaves the gate state unchanged.
