@@ -135,6 +135,7 @@ class ValidatorKeyDiagnosticTest {
         JsonNode result = callGetValidatorKey(controller, f.store(), body);
 
         assertEquals(false, result.get("validatorDutyAllowed").asBoolean());
+        assertEquals("not-evaluated", result.get("validatorDutyGateRole").asText());
         assertTrue(result.get("validatorDutyGateReason").asText().contains("not-evaluated"),
                 result.toString());
         assertEquals(-1L, result.get("validatorDutyGateSlot").asLong());
@@ -168,6 +169,7 @@ class ValidatorKeyDiagnosticTest {
         JsonNode result = callGetValidatorKey(controller, f.store(), body);
 
         assertEquals(false, result.get("validatorDutyAllowed").asBoolean());
+        assertEquals("ATTEST", result.get("validatorDutyGateRole").asText());
         assertEquals(evaluated.reason(), result.get("validatorDutyGateReason").asText());
         assertEquals(evaluated.slot(), result.get("validatorDutyGateSlot").asLong());
         assertEquals(refusalsBefore, result.get("validatorDutyGateRefusalCount").asLong());

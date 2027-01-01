@@ -5,7 +5,10 @@ import java.io.DataOutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.EnumMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
@@ -74,8 +77,11 @@ import net.bigtai.store.SnapfloorState;
  * the first read.</p>
  *
  * <p>V-1/V-8: probe successes are cached per (floor checkpoint, chain epoch, slot
- * epoch, slotsPerEpoch, era, confirmed tip hash) and per role; a failure is
- * reused at most once per slot and re-probed on the next slot. One thread
+ * epoch, slotsPerEpoch, era, confirmed tip hash) and per role; W-4 reuses the
+ * proven tip's proof while a new tip strictly extends it in the same epoch,
+ * slot epoch, floor and era, and re-probes fully on a reorg or epoch change.
+ * W-1 bounds live-read failures to three attempts per slot per role, with the
+ * third consuming the slot. One thread
  * probes while the other waits for its result.</p>
  *
  * <p>M-4: a verified {@link SnapshotFloor#FLOOR_SOURCE_LOCAL} floor runs the
@@ -139,9 +145,11 @@ public final class ImportedFloorValidatorGate {
         private final String logKey;
         private final long slot;
         private final DutyRole role;
+        private final boolean retryable;
 
         Decision(Verdict verdict, String reason, int floorSource, long floorCheckpointEpoch,
-                long chainEpoch, long requiredEpoch, String logKey, long slot, DutyRole role) {
+                long chainEpoch, long requiredEpoch, String logKey, long slot, DutyRole role,
+                boolean retryable) {
             this.verdict = verdict;
             this.reason = reason == null ? "" : reason;
             this.floorSource = floorSource;
@@ -151,6 +159,7 @@ public final class ImportedFloorValidatorGate {
             this.logKey = logKey == null ? this.reason : logKey;
             this.slot = slot;
             this.role = role;
+            this.retryable = retryable;
         }
 
         public Verdict verdict() {
@@ -197,12 +206,22 @@ public final class ImportedFloorValidatorGate {
             return role;
         }
 
+        /**
+         * W-1: a live-read refusal that may recover in the same slot, so the
+         * duty path must not consume the slot yet. Young-floor, baseline and
+         * unknown-source refusals stay final for the slot.
+         */
+        public boolean retryable() {
+            return retryable;
+        }
+
         @Override
         public String toString() {
             return "ImportedFloorValidatorGate[" + verdict + " role=" + role + " slot=" + slot
                     + " floorSource=" + floorSource
                     + " floorEpoch=" + floorCheckpointEpoch + " chainEpoch=" + chainEpoch
-                    + " requiredEpoch=" + requiredEpoch + "] " + reason;
+                    + " requiredEpoch=" + requiredEpoch + " retryable=" + retryable + "] "
+                    + reason;
         }
     }
 
@@ -210,10 +229,28 @@ public final class ImportedFloorValidatorGate {
     private final AtomicLong refusalCount = new AtomicLong();
     /** Evaluations that allowed validator duty on this node. */
     private final AtomicLong allowanceCount = new AtomicLong();
-    /** Last outcome, for an operator/status read. */
-    private final AtomicReference<Decision> lastDecision = new AtomicReference<>();
-    /** Last state line logged, so a lasting refusal logs once, not every slot. */
+    /** W-2: last outcome and log state per role, so one role never hides another. */
+    private record RoleState(Decision decision, long sequence) {
+    }
+
+    private final Map<DutyRole, AtomicReference<RoleState>> roleStates =
+            new EnumMap<>(DutyRole.class);
+    private final Map<DutyRole, AtomicReference<String>> roleLoggedStates =
+            new EnumMap<>(DutyRole.class);
+    private final AtomicLong decisionSequence = new AtomicLong();
+    /** Last state line logged overall, for tests and operator tooling. */
     private final AtomicReference<String> lastLoggedState = new AtomicReference<>("");
+
+    /**
+     * W-1: at most this many live-read probe attempts per slot per role. The
+     * third failure is final for the slot, so a node that can never pass is
+     * bounded instead of probing on every tick forever.
+     */
+    static final int MAX_PROBES_PER_SLOT = 3;
+    /** W-4: bounded ancestry walk when checking that a new tip extends a proven one. */
+    private static final int MAX_EXTENSION_WALK = 256;
+    private long probeBudgetSlot = Long.MIN_VALUE;
+    private final Map<DutyRole, Integer> probeBudget = new EnumMap<>(DutyRole.class);
 
     /**
      * V-1/V-8: live-read probe memo. Fold proofs are shared by every role; the
@@ -231,6 +268,9 @@ public final class ImportedFloorValidatorGate {
     /** M-6 verified-floor-baseline memo, keyed by the persisted floor row digests. */
     private final AtomicReference<BaselineMemo> baselineMemo = new AtomicReference<>();
 
+    /** W-4: last confirmed tip whose live folds were proven complete. */
+    private final AtomicReference<ProvenFold> provenFold = new AtomicReference<>();
+
     /** M-2/M-6: the duty path's own confirmed-tip accessor, when installed. */
     private volatile Function<BlockStoreInterface, Block> confirmedTipReader;
     /** M-3: read-only probe of the enforced duty reads, installed by the duty service. */
@@ -243,8 +283,16 @@ public final class ImportedFloorValidatorGate {
     private record ReadKey(FoldKey foldKey, DutyRole role) {
     }
 
+    /** W-4: the proven tip and its chain position, used only for extension reuse. */
+    private record ProvenFold(FoldKey key, long tipChainlength) {
+    }
+
     /** {@code deferral} is {@code null} when the probe succeeded. */
     private record MemoEntry<K>(K key, long slot, String deferral) {
+    }
+
+    /** W-1: a probe deferral and whether the duty path may retry it in this slot. */
+    private record ProbeOutcome(String deferral, boolean retryable) {
     }
 
     /**
@@ -294,6 +342,12 @@ public final class ImportedFloorValidatorGate {
     }
 
     public ImportedFloorValidatorGate() {
+        // W-2: populate every role once so status readers never mutate the map
+        // while duty/builder threads record decisions.
+        for (DutyRole role : DutyRole.values()) {
+            roleStates.put(role, new AtomicReference<>());
+            roleLoggedStates.put(role, new AtomicReference<>(""));
+        }
     }
 
     /**
@@ -324,6 +378,12 @@ public final class ImportedFloorValidatorGate {
         return lastLoggedState.get();
     }
 
+    /** W-2: last state announced for one role. */
+    String lastLoggedState(DutyRole role) {
+        AtomicReference<String> state = roleLoggedStates.get(role);
+        return state == null ? "" : state.get();
+    }
+
     /** Number of evaluations that refused validator duty on this node since start. */
     public long refusalCount() {
         return refusalCount.get();
@@ -334,14 +394,44 @@ public final class ImportedFloorValidatorGate {
         return allowanceCount.get();
     }
 
-    /** Most recent evaluation outcome, or {@code null} before the first call. */
+    /**
+     * W-2: the status decision. If ANY role's latest decision is a refusal, the
+     * most recent such refusal is returned so a proposer "allow" cannot hide an
+     * attestation refusal; otherwise the most recent decision is returned.
+     * {@code null} before the first call.
+     */
     public Decision lastDecision() {
-        return lastDecision.get();
+        Decision latest = null;
+        long latestSeq = Long.MIN_VALUE;
+        Decision latestRefusal = null;
+        long refusalSeq = Long.MIN_VALUE;
+        for (AtomicReference<RoleState> ref : roleStates.values()) {
+            RoleState state = ref.get();
+            if (state == null || state.decision() == null) {
+                continue;
+            }
+            if (state.sequence() > latestSeq) {
+                latestSeq = state.sequence();
+                latest = state.decision();
+            }
+            if (state.decision().refused() && state.sequence() > refusalSeq) {
+                refusalSeq = state.sequence();
+                latestRefusal = state.decision();
+            }
+        }
+        return latestRefusal != null ? latestRefusal : latest;
+    }
+
+    /** W-2: the latest decision for one duty role, or {@code null}. */
+    public Decision lastDecision(DutyRole role) {
+        AtomicReference<RoleState> ref = roleStates.get(role);
+        RoleState state = ref == null ? null : ref.get();
+        return state == null ? null : state.decision();
     }
 
     /** Deterministic reason of the most recent refusal, or empty when the last outcome allowed. */
     public String lastRefusalReason() {
-        Decision last = lastDecision.get();
+        Decision last = lastDecision();
         return last != null && last.refused() ? last.reason() : "";
     }
 
@@ -372,24 +462,26 @@ public final class ImportedFloorValidatorGate {
      * that reaches the probe refuses fail-closed.
      */
     public Decision evaluate(BlockStoreInterface store, long slotsPerEpoch) {
-        return evaluate(store, slotsPerEpoch, null, NO_SLOT, DutyRole.ATTEST);
+        return record(decide(store, slotsPerEpoch, null, NO_SLOT, DutyRole.ATTEST, true, null));
     }
 
     /** Slot-less, era-aware evaluation; see {@link #evaluate(BlockStoreInterface, long)}. */
     public Decision evaluate(BlockStoreInterface store, long slotsPerEpoch, Long expectedEraId) {
-        return evaluate(store, slotsPerEpoch, expectedEraId, NO_SLOT, DutyRole.ATTEST);
+        return record(decide(store, slotsPerEpoch, expectedEraId, NO_SLOT, DutyRole.ATTEST, true,
+                null));
     }
 
     /** Enforcing evaluation for a known duty slot. */
     public Decision evaluate(BlockStoreInterface store, long slotsPerEpoch, Long expectedEraId,
             long slot) {
-        return evaluate(store, slotsPerEpoch, expectedEraId, () -> slot, DutyRole.ATTEST);
+        return record(decide(store, slotsPerEpoch, expectedEraId, () -> slot, DutyRole.ATTEST, true,
+                slot));
     }
 
     /** Enforcing evaluation for a known duty slot and role. */
     public Decision evaluate(BlockStoreInterface store, long slotsPerEpoch, Long expectedEraId,
             long slot, DutyRole role) {
-        return evaluate(store, slotsPerEpoch, expectedEraId, () -> slot, role);
+        return record(decide(store, slotsPerEpoch, expectedEraId, () -> slot, role, true, slot));
     }
 
     /**
@@ -408,13 +500,14 @@ public final class ImportedFloorValidatorGate {
      */
     public Decision evaluate(BlockStoreInterface store, long slotsPerEpoch, Long expectedEraId,
             LongSupplier slotSupplier) {
-        return evaluate(store, slotsPerEpoch, expectedEraId, slotSupplier, DutyRole.ATTEST);
+        return record(decide(store, slotsPerEpoch, expectedEraId, slotSupplier, DutyRole.ATTEST,
+                true, null));
     }
 
     /** Enforcing entry point with an explicit duty role. */
     public Decision evaluate(BlockStoreInterface store, long slotsPerEpoch, Long expectedEraId,
             LongSupplier slotSupplier, DutyRole role) {
-        return record(decide(store, slotsPerEpoch, expectedEraId, slotSupplier, role, true));
+        return record(decide(store, slotsPerEpoch, expectedEraId, slotSupplier, role, true, null));
     }
 
     /**
@@ -424,36 +517,38 @@ public final class ImportedFloorValidatorGate {
      * a read-only HTTP poll.
      */
     public Decision peek(BlockStoreInterface store, long slotsPerEpoch) {
-        return peek(store, slotsPerEpoch, null, NO_SLOT, DutyRole.ATTEST);
+        return decide(store, slotsPerEpoch, null, NO_SLOT, DutyRole.ATTEST, false, null);
     }
 
     /** Era-aware pure diagnostic read; see {@link #peek(BlockStoreInterface, long)}. */
     public Decision peek(BlockStoreInterface store, long slotsPerEpoch, Long expectedEraId) {
-        return peek(store, slotsPerEpoch, expectedEraId, NO_SLOT, DutyRole.ATTEST);
+        return decide(store, slotsPerEpoch, expectedEraId, NO_SLOT, DutyRole.ATTEST, false, null);
     }
 
     /** Diagnostic read for a known slot. */
     public Decision peek(BlockStoreInterface store, long slotsPerEpoch, Long expectedEraId,
             long slot) {
-        return peek(store, slotsPerEpoch, expectedEraId, () -> slot, DutyRole.ATTEST);
+        return decide(store, slotsPerEpoch, expectedEraId, () -> slot, DutyRole.ATTEST, false,
+                slot);
     }
 
     /** Diagnostic read for a known slot and role. */
     public Decision peek(BlockStoreInterface store, long slotsPerEpoch, Long expectedEraId,
             long slot, DutyRole role) {
-        return peek(store, slotsPerEpoch, expectedEraId, () -> slot, role);
+        return decide(store, slotsPerEpoch, expectedEraId, () -> slot, role, false, slot);
     }
 
     /** Slot-aware pure diagnostic read; see {@link #peek(BlockStoreInterface, long)}. */
     public Decision peek(BlockStoreInterface store, long slotsPerEpoch, Long expectedEraId,
             LongSupplier slotSupplier) {
-        return peek(store, slotsPerEpoch, expectedEraId, slotSupplier, DutyRole.ATTEST);
+        return decide(store, slotsPerEpoch, expectedEraId, slotSupplier, DutyRole.ATTEST, false,
+                null);
     }
 
     /** Role-aware pure diagnostic read; see {@link #peek(BlockStoreInterface, long)}. */
     public Decision peek(BlockStoreInterface store, long slotsPerEpoch, Long expectedEraId,
             LongSupplier slotSupplier, DutyRole role) {
-        return decide(store, slotsPerEpoch, expectedEraId, slotSupplier, role, false);
+        return decide(store, slotsPerEpoch, expectedEraId, slotSupplier, role, false, null);
     }
 
     /**
@@ -474,8 +569,28 @@ public final class ImportedFloorValidatorGate {
      *         nothing was published
      */
     public Decision recordEnforcedReadDeferral(String call, Decision decision, Throwable cause) {
+        return recordEnforcedReadDeferral(call, decision, null, cause);
+    }
+
+    /**
+     * W-3: same as {@link #recordEnforcedReadDeferral(String, Decision, Throwable)}
+     * but attributes the refusal to {@code role} when the failing read happened
+     * before that role's own gate evaluation (the attestation schedule read).
+     */
+    public Decision recordEnforcedReadDeferral(String call, Decision decision, DutyRole role,
+            Throwable cause) {
+        return recordEnforcedReadDeferral(call, decision, role, true, cause);
+    }
+
+    /**
+     * W-1: same as {@link #recordEnforcedReadDeferral(String, Decision, DutyRole,
+     * Throwable)} but with an explicit retryability, so the final bounded retry
+     * publishes a terminal refusal that matches the consumed slot.
+     */
+    public Decision recordEnforcedReadDeferral(String call, Decision decision, DutyRole role,
+            boolean retryable, Throwable cause) {
         if (decision == null || !decision.allowed()) {
-            return decision == null ? lastDecision.get() : decision;
+            return decision == null ? lastDecision() : decision;
         }
         int source = decision.floorSource();
         if (source != SnapshotFloor.FLOOR_SOURCE_SNAPSHOT
@@ -489,26 +604,28 @@ public final class ImportedFloorValidatorGate {
         buildReadMemo.clear();
         proposeReadMemo.clear();
         attestReadMemo.clear();
+        provenFold.set(null);
         String causeMessage = message(cause);
         return record(refuse(
                 "the gate allowed validator duty but the enforced duty read " + call
                         + " deferred: " + causeMessage,
                 "live-history-deferral|" + call, source, decision.floorCheckpointEpoch(),
                 decision.chainEpoch(), decision.requiredEpoch(), decision.slot(),
-                decision.role()));
+                role == null ? decision.role() : role, retryable));
     }
 
     private Decision decide(BlockStoreInterface store, long slotsPerEpoch, Long expectedEraId,
-            LongSupplier slotSupplier, DutyRole role, boolean memoize) {
+            LongSupplier slotSupplier, DutyRole role, boolean memoize, Long knownSlot) {
         DutyRole dutyRole = role == null ? DutyRole.ATTEST : role;
+        long earlySlot = knownSlot == null ? UNKNOWN_SLOT : knownSlot;
         if (store == null) {
             return refuse("validator duty store is unavailable",
-                    "store-unavailable", FLOOR_SOURCE_NONE, -1L, -1L, -1L, UNKNOWN_SLOT,
+                    "store-unavailable", FLOOR_SOURCE_NONE, -1L, -1L, -1L, earlySlot,
                     dutyRole);
         }
         if (slotsPerEpoch <= 0L) {
             return refuse("slotsPerEpoch must be positive to judge an imported floor",
-                    "bad-slots", FLOOR_SOURCE_NONE, -1L, -1L, -1L, UNKNOWN_SLOT, dutyRole);
+                    "bad-slots", FLOOR_SOURCE_NONE, -1L, -1L, -1L, earlySlot, dutyRole);
         }
 
         SnapshotFloor floor;
@@ -516,14 +633,14 @@ public final class ImportedFloorValidatorGate {
             floor = PrunedHistoryContract.snapshotFloor(store);
         } catch (UnsupportedOperationException noCapability) {
             return allow("store exposes no snapshot floor state",
-                    "no-capability", FLOOR_SOURCE_NONE, -1L, -1L, -1L, UNKNOWN_SLOT, dutyRole);
+                    "no-capability", FLOOR_SOURCE_NONE, -1L, -1L, -1L, earlySlot, dutyRole);
         } catch (Exception unreadable) {
             return refuse("snapfloor floor is unreadable: " + message(unreadable),
-                    "floor-unreadable", FLOOR_SOURCE_NONE, -1L, -1L, -1L, UNKNOWN_SLOT, dutyRole);
+                    "floor-unreadable", FLOOR_SOURCE_NONE, -1L, -1L, -1L, earlySlot, dutyRole);
         }
         if (floor == null) {
             return allow("no persisted floor", "no-floor", FLOOR_SOURCE_NONE,
-                    -1L, -1L, -1L, UNKNOWN_SLOT, dutyRole);
+                    -1L, -1L, -1L, earlySlot, dutyRole);
         }
 
         // CR-6: any persisted floor is trusted only through the centralized
@@ -538,19 +655,19 @@ public final class ImportedFloorValidatorGate {
         if (outcome.failure() != null) {
             return refuse("persisted floor failed verification: " + message(outcome.failure()),
                     "baseline-unverified|" + floor.checkpointEpoch, floor.floorSource,
-                    floor.checkpointEpoch, -1L, -1L, UNKNOWN_SLOT, dutyRole);
+                    floor.checkpointEpoch, -1L, -1L, earlySlot, dutyRole);
         }
         if (outcome.missing() || outcome.verified() == null) {
             return refuse("persisted floor baseline is unavailable",
                     "baseline-missing|" + floor.checkpointEpoch, floor.floorSource,
-                    floor.checkpointEpoch, -1L, -1L, UNKNOWN_SLOT, dutyRole);
+                    floor.checkpointEpoch, -1L, -1L, earlySlot, dutyRole);
         }
         SnapshotFloor verified = outcome.verified();
         boolean local = verified.floorSource == SnapshotFloor.FLOOR_SOURCE_LOCAL;
         if (!local && verified.floorSource != SnapshotFloor.FLOOR_SOURCE_SNAPSHOT) {
             return refuse("persisted floor has an unknown floorSource " + verified.floorSource,
                     "unknown-floor-source", verified.floorSource, verified.checkpointEpoch,
-                    -1L, -1L, UNKNOWN_SLOT, dutyRole);
+                    -1L, -1L, earlySlot, dutyRole);
         }
 
         long floorEpoch = verified.checkpointEpoch;
@@ -563,7 +680,7 @@ public final class ImportedFloorValidatorGate {
             return refuse("current chain epoch is unreadable for the imported-floor gate: "
                     + message(unreadable), "epoch-unreadable|" + floorEpoch + "|" + requiredEpoch,
                     verified.floorSource, floorEpoch, -1L, local ? -1L : requiredEpoch,
-                    UNKNOWN_SLOT, dutyRole);
+                    earlySlot, dutyRole);
         }
         if (!local && chainEpoch < requiredEpoch) {
             return refuse("snapshot-imported floor epoch " + floorEpoch
@@ -572,17 +689,21 @@ public final class ImportedFloorValidatorGate {
                     + " is " + (requiredEpoch - chainEpoch) + " epochs short (required epoch "
                     + requiredEpoch + ")",
                     "young-floor|" + floorEpoch + "|" + requiredEpoch, verified.floorSource,
-                    floorEpoch, chainEpoch, requiredEpoch, UNKNOWN_SLOT, dutyRole);
+                    floorEpoch, chainEpoch, requiredEpoch, earlySlot, dutyRole);
         }
 
         // CR-5/M-2/M-3: epoch arithmetic alone never opens the gate. Prove the
         // live reads the duty path enforces succeed first, anchored on the slot
         // the duty would act on.
         long slot;
-        try {
-            slot = slotSupplier == null ? UNKNOWN_SLOT : slotSupplier.getAsLong();
-        } catch (Exception unreadable) {
-            slot = UNKNOWN_SLOT;
+        if (knownSlot != null) {
+            slot = knownSlot;
+        } else {
+            try {
+                slot = slotSupplier == null ? UNKNOWN_SLOT : slotSupplier.getAsLong();
+            } catch (Exception unreadable) {
+                slot = UNKNOWN_SLOT;
+            }
         }
         if (slot < 0L) {
             return refuse("the current slot is unavailable, so the "
@@ -593,8 +714,10 @@ public final class ImportedFloorValidatorGate {
                     verified.floorSource, floorEpoch, chainEpoch,
                     local ? -1L : requiredEpoch, UNKNOWN_SLOT, dutyRole);
         }
-        String deferral = liveHistoryDeferral(store, slotsPerEpoch, expectedEraId, verified,
+        ProbeOutcome probeOutcome = liveHistoryDeferral(store, slotsPerEpoch, expectedEraId, verified,
                 chainEpoch, slot, dutyRole, memoize);
+        String deferral = probeOutcome == null ? null : probeOutcome.deferral();
+        boolean retryable = probeOutcome != null && probeOutcome.retryable();
         if (local) {
             // M-4: a locally sourced floor is verified, not trusted on its
             // source flag alone: its store can lack lower history too.
@@ -602,7 +725,7 @@ public final class ImportedFloorValidatorGate {
                 return refuse("verified local floor epoch " + floorEpoch
                         + " cannot be proven live (local-floor-deferral): " + deferral,
                         "local-floor-deferral|" + floorEpoch, verified.floorSource, floorEpoch,
-                        chainEpoch, -1L, slot, dutyRole);
+                        chainEpoch, -1L, slot, dutyRole, retryable);
             }
             return allow("persisted floor is a verified local floor with complete local history",
                     "local-floor", verified.floorSource, verified.checkpointEpoch, -1L, -1L,
@@ -613,7 +736,8 @@ public final class ImportedFloorValidatorGate {
                     + " is " + lookbackEpochs + " epochs old at chain epoch " + chainEpoch
                     + ", but the live history the duty path reads is not usable: " + deferral,
                     "live-history-deferral|" + floorEpoch + "|" + requiredEpoch,
-                    verified.floorSource, floorEpoch, chainEpoch, requiredEpoch, slot, dutyRole);
+                    verified.floorSource, floorEpoch, chainEpoch, requiredEpoch, slot, dutyRole,
+                    retryable);
         }
         return allow("snapshot-imported floor epoch " + floorEpoch
                 + " is " + lookbackEpochs + " epochs old at chain epoch " + chainEpoch
@@ -648,6 +772,7 @@ public final class ImportedFloorValidatorGate {
                 if (memoize) {
                     baselineMemo.set(null);
                 }
+                provenFold.set(null);
                 return new BaselineOutcome(null, true, null);
             }
             SnapshotFloor verified = baseline.baseline().floor;
@@ -659,6 +784,7 @@ public final class ImportedFloorValidatorGate {
             if (memoize) {
                 baselineMemo.set(null);
             }
+            provenFold.set(null);
             return new BaselineOutcome(null, false, unreadable);
         }
     }
@@ -747,7 +873,7 @@ public final class ImportedFloorValidatorGate {
      * it. V-8: the probe runs under one lock so a concurrent builder/duty thread
      * waits for the result instead of probing again.</p>
      */
-    private String liveHistoryDeferral(BlockStoreInterface store, long slotsPerEpoch,
+    private ProbeOutcome liveHistoryDeferral(BlockStoreInterface store, long slotsPerEpoch,
             Long expectedEraId, SnapshotFloor verifiedFloor, long chainEpoch, long slot,
             DutyRole role, boolean memoize) {
         Sha256Hash floorCheckpoint = verifiedFloor.checkpointHash != null
@@ -771,64 +897,146 @@ public final class ImportedFloorValidatorGate {
         FoldKey foldKey = new FoldKey(floorCheckpoint, chainEpoch, slot / slotsPerEpoch,
                 slotsPerEpoch, expectedEraId, tipHash);
         ReadKey readKey = new ReadKey(foldKey, role);
-
-        if (!foldMemo.success(foldKey)) {
-            String cachedFailure = foldMemo.failure(foldKey, slot);
-            if (cachedFailure != null) {
-                return cachedFailure;
-            }
-            if (!memoize) {
-                String deferral = probeFolds(store, slotsPerEpoch, expectedEraId, tipBlock,
-                        tipDeferral, slot);
-                if (deferral != null) {
-                    return deferral;
-                }
-            } else {
-                synchronized (probeLock) {
-                    if (!foldMemo.success(foldKey)) {
-                        String cached = foldMemo.failure(foldKey, slot);
-                        if (cached != null) {
-                            return cached;
-                        }
-                        String deferral = probeFolds(store, slotsPerEpoch, expectedEraId, tipBlock,
-                                tipDeferral, slot);
-                        if (deferral == null) {
-                            foldMemo.storeSuccess(foldKey);
-                        } else {
-                            foldMemo.storeFailure(foldKey, slot, deferral);
-                            return deferral;
-                        }
-                    }
-                }
-            }
-        }
         ProbeMemo<ReadKey> readMemo = readMemo(role);
-        if (!readMemo.success(readKey)) {
-            String cachedFailure = readMemo.failure(readKey, slot);
-            if (cachedFailure != null) {
-                return cachedFailure;
+        if (foldMemo.success(foldKey) && readMemo.success(readKey)) {
+            return null;
+        }
+        if (!memoize) {
+            String foldCached = foldMemo.failure(foldKey, slot);
+            if (foldCached != null) {
+                return new ProbeOutcome(foldCached, false);
             }
-            if (!memoize) {
-                return probeReads(store, slotsPerEpoch, expectedEraId, slot, tipBlock, role);
+            String foldDeferral = probeFolds(store, slotsPerEpoch, expectedEraId, tipBlock,
+                    tipDeferral, slot);
+            if (foldDeferral != null) {
+                return new ProbeOutcome(foldDeferral, false);
             }
-            synchronized (probeLock) {
-                if (!readMemo.success(readKey)) {
-                    String cached = readMemo.failure(readKey, slot);
-                    if (cached != null) {
-                        return cached;
-                    }
-                    String deferral = probeReads(store, slotsPerEpoch, expectedEraId, slot,
-                            tipBlock, role);
-                    if (deferral == null) {
-                        readMemo.storeSuccess(readKey);
-                    } else {
-                        readMemo.storeFailure(readKey, slot, deferral);
-                        return deferral;
-                    }
+            String readCached = readMemo.failure(readKey, slot);
+            if (readCached != null) {
+                return new ProbeOutcome(readCached, false);
+            }
+            String readDeferral = probeReads(store, slotsPerEpoch, expectedEraId, slot, tipBlock,
+                    role);
+            return readDeferral == null ? null : new ProbeOutcome(readDeferral, false);
+        }
+        synchronized (probeLock) {
+            if (foldMemo.success(foldKey) && readMemo.success(readKey)) {
+                return null;
+            }
+            if (!foldMemo.success(foldKey)) {
+                long extensionChainlength = provenExtensionChainlength(store, foldKey);
+                if (extensionChainlength >= 0L) {
+                    // W-4: the new tip is on the proven tip's ancestry in the
+                    // same floor/epoch/slot epoch/era, so its complete-history
+                    // fold and this role's reads are already proven. A reorg or
+                    // epoch change fails the ancestry check and re-probes fully.
+                    foldMemo.storeSuccess(foldKey);
+                    readMemo.storeSuccess(readKey);
+                    provenFold.set(new ProvenFold(foldKey, extensionChainlength));
+                    return null;
                 }
             }
+            int attempts = probeAttempts(slot, role);
+            if (attempts >= MAX_PROBES_PER_SLOT) {
+                String cached = foldMemo.failure(foldKey, slot);
+                if (cached == null) {
+                    cached = readMemo.failure(readKey, slot);
+                }
+                if (cached == null) {
+                    cached = "live-read probe attempt limit reached for slot " + slot;
+                }
+                return new ProbeOutcome(cached, false);
+            }
+            attempts = recordProbeAttempt(slot, role);
+            String deferral = null;
+            if (!foldMemo.success(foldKey)) {
+                deferral = probeFolds(store, slotsPerEpoch, expectedEraId, tipBlock, tipDeferral,
+                        slot);
+                if (deferral == null) {
+                    foldMemo.storeSuccess(foldKey);
+                    long tipChainlength = chainlengthOf(store, tipHash);
+                    if (tipChainlength >= 0L) {
+                        provenFold.set(new ProvenFold(foldKey, tipChainlength));
+                    }
+                } else {
+                    foldMemo.storeFailure(foldKey, slot, deferral);
+                }
+            }
+            if (deferral == null && !readMemo.success(readKey)) {
+                deferral = probeReads(store, slotsPerEpoch, expectedEraId, slot, tipBlock, role);
+                if (deferral == null) {
+                    readMemo.storeSuccess(readKey);
+                } else {
+                    readMemo.storeFailure(readKey, slot, deferral);
+                }
+            }
+            if (deferral == null) {
+                return null;
+            }
+            return new ProbeOutcome(deferral, attempts < MAX_PROBES_PER_SLOT);
         }
-        return null;
+    }
+
+    /**
+     * W-4: returns the new tip's chainlength when it descends from the proven
+     * tip in the same floor/epoch/slot-epoch/era, otherwise {@code -1}.
+     */
+    private long provenExtensionChainlength(BlockStoreInterface store, FoldKey foldKey) {
+        ProvenFold proven = provenFold.get();
+        if (proven == null || foldKey.tipHash() == null) {
+            return -1L;
+        }
+        FoldKey prev = proven.key();
+        if (!Objects.equals(prev.floorCheckpoint(), foldKey.floorCheckpoint())
+                || prev.chainEpoch() != foldKey.chainEpoch()
+                || prev.slotEpoch() != foldKey.slotEpoch()
+                || prev.slotsPerEpoch() != foldKey.slotsPerEpoch()
+                || !Objects.equals(prev.expectedEraId(), foldKey.expectedEraId())
+                || prev.tipHash() == null
+                || prev.tipHash().equals(foldKey.tipHash())) {
+            return -1L;
+        }
+        long tipChainlength = chainlengthOf(store, foldKey.tipHash());
+        if (tipChainlength <= proven.tipChainlength()) {
+            return -1L;
+        }
+        Sha256Hash cursor = foldKey.tipHash();
+        for (int steps = 0; steps < MAX_EXTENSION_WALK; steps++) {
+            if (cursor == null) {
+                return -1L;
+            }
+            BranchFacts.BeaconFact fact;
+            try {
+                fact = BranchFacts.read(cursor, store);
+            } catch (Exception unreadable) {
+                return -1L;
+            }
+            if (fact == null) {
+                return -1L;
+            }
+            if (fact.chainlength() == proven.tipChainlength()) {
+                return cursor.equals(prev.tipHash()) ? tipChainlength : -1L;
+            }
+            if (fact.chainlength() < proven.tipChainlength()) {
+                return -1L;
+            }
+            cursor = fact.prevReward();
+        }
+        return -1L;
+    }
+
+    private int probeAttempts(long slot, DutyRole role) {
+        if (probeBudgetSlot != slot) {
+            probeBudgetSlot = slot;
+            probeBudget.clear();
+        }
+        return probeBudget.getOrDefault(role, 0);
+    }
+
+    private int recordProbeAttempt(long slot, DutyRole role) {
+        int next = probeAttempts(slot, role) + 1;
+        probeBudget.put(role, next);
+        return next;
     }
 
     private ProbeMemo<ReadKey> readMemo(DutyRole role) {
@@ -1000,14 +1208,21 @@ public final class ImportedFloorValidatorGate {
             long floorCheckpointEpoch, long chainEpoch, long requiredEpoch, long slot,
             DutyRole role) {
         return new Decision(Verdict.ALLOW, reason, floorSource, floorCheckpointEpoch, chainEpoch,
-                requiredEpoch, logKey, slot, role);
+                requiredEpoch, logKey, slot, role, false);
     }
 
     private static Decision refuse(String reason, String logKey, int floorSource,
             long floorCheckpointEpoch, long chainEpoch, long requiredEpoch, long slot,
             DutyRole role) {
+        return refuse(reason, logKey, floorSource, floorCheckpointEpoch, chainEpoch, requiredEpoch,
+                slot, role, false);
+    }
+
+    private static Decision refuse(String reason, String logKey, int floorSource,
+            long floorCheckpointEpoch, long chainEpoch, long requiredEpoch, long slot,
+            DutyRole role, boolean retryable) {
         return new Decision(Verdict.REFUSE, reason, floorSource, floorCheckpointEpoch, chainEpoch,
-                requiredEpoch, logKey, slot, role);
+                requiredEpoch, logKey, slot, role, retryable);
     }
 
     /**
@@ -1024,11 +1239,23 @@ public final class ImportedFloorValidatorGate {
         } else {
             refusalCount.incrementAndGet();
         }
-        lastDecision.set(decision);
+        long sequence = decisionSequence.incrementAndGet();
+        AtomicReference<RoleState> roleRef = roleStates.get(decision.role());
+        if (roleRef == null) {
+            roleRef = new AtomicReference<>();
+            roleStates.put(decision.role(), roleRef);
+        }
+        roleRef.set(new RoleState(decision, sequence));
         String state = decision.verdict().name() + "|" + decision.logKey;
-        if (state.equals(lastLoggedState.getAndSet(state))) {
+        AtomicReference<String> roleState = roleLoggedStates.get(decision.role());
+        if (roleState == null) {
+            roleState = new AtomicReference<>("");
+            roleLoggedStates.put(decision.role(), roleState);
+        }
+        if (state.equals(roleState.getAndSet(state))) {
             return decision;
         }
+        lastLoggedState.set(state);
         if (decision.allowed() && decision.floorSource() != SnapshotFloor.FLOOR_SOURCE_SNAPSHOT) {
             return decision;
         }

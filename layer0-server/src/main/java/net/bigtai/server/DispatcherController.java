@@ -909,10 +909,12 @@ public class DispatcherController extends BaseDispatcherController {
 			// validator key is configured or parameters are absent.
 			if (key == null) {
 				result.put("validatorDutyAllowed", false);
+				result.put("validatorDutyGateRole", "not-applicable");
 				result.put("validatorDutyGateReason",
 						"not-applicable: no validator key configured");
 			} else if (networkParameters == null) {
 				result.put("validatorDutyAllowed", false);
+				result.put("validatorDutyGateRole", "unavailable");
 				result.put("validatorDutyGateReason",
 						"network parameters are unavailable for the imported-floor gate");
 			} else {
@@ -924,11 +926,16 @@ public class DispatcherController extends BaseDispatcherController {
 						gate.lastDecision();
 				if (last == null) {
 					result.put("validatorDutyAllowed", false);
+					result.put("validatorDutyGateRole", "not-evaluated");
 					result.put("validatorDutyGateReason",
 							"not-evaluated: the gate has not evaluated validator duty yet");
 					result.put("validatorDutyGateSlot", -1L);
 				} else {
+					// W-2: lastDecision() returns the latest refusal when any
+					// role is refused, so validatorDutyAllowed is false and
+					// the response names the role that is refusing.
 					result.put("validatorDutyAllowed", last.allowed());
+					result.put("validatorDutyGateRole", last.role().name());
 					result.put("validatorDutyGateReason", last.reason());
 					result.put("validatorDutyGateSlot", last.slot());
 				}

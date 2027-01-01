@@ -1,6 +1,8 @@
 package net.bigtai.server.service;
 
+import java.util.EnumMap;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.atomic.AtomicReference;
 
 import org.slf4j.Logger;
@@ -162,6 +164,28 @@ public class ValidatorDutyService {
     private PQKey validatorKey;
 
     private long lastDutySlot = -1;
+
+    /** W-1: bounded per-slot retry budget for enforced reads that defer after an allow. */
+    private long enforcedReadSlot = -1;
+    private final Map<ImportedFloorValidatorGate.DutyRole, Integer> enforcedReadAttempts =
+            new EnumMap<>(ImportedFloorValidatorGate.DutyRole.class);
+
+    /** W-1/W-3: which read phase is active, so a deferral is attributed correctly. */
+    private static final class ReadPhase {
+        boolean active;
+        ImportedFloorValidatorGate.DutyRole role;
+        String call = "performDuty";
+
+        void begin(ImportedFloorValidatorGate.DutyRole role, String call) {
+            this.active = true;
+            this.role = role;
+            this.call = call;
+        }
+
+        void end() {
+            this.active = false;
+        }
+    }
 
     // Slashing-protection state (PERSISTED — survives restarts). A validator
     // that restarts mid-slot must never sign a second, different beacon or
@@ -913,6 +937,9 @@ public class ValidatorDutyService {
             }
             return myPk.equals(minPk);
         } catch (Exception e) {
+            // W-5: every builder failure keeps a trace even when it is not a
+            // publishable floor read refusal.
+            log.debug("isCurrentBlockBuilder failed: {}", e.getMessage());
             // M-3/V-2: a read that deferred after the gate allowed duty publishes
             // a gate refusal state instead of a debug line the operator cannot
             // see; the decision this call received is passed in.
@@ -961,7 +988,7 @@ public class ValidatorDutyService {
         long epoch = slotService.getEpochForSlot(slot);
         AtomicReference<ImportedFloorValidatorGate.Decision> gateDecision =
                 new AtomicReference<>();
-        boolean[] readPhase = new boolean[] { false };
+        ReadPhase readPhase = new ReadPhase();
         try {
             performDutyAtSlot(slot, epoch, gateDecision, readPhase);
         } catch (Exception e) {
@@ -970,18 +997,36 @@ public class ValidatorDutyService {
             // persisted floor, publishes a refusal state. A failure while
             // proposing, signing or publishing leaves the gate state unchanged,
             // and the passed-in decision prevents cross-thread attribution.
-            if (readPhase[0]) {
-                validatorDutyGate.recordEnforcedReadDeferral("performDuty",
-                        gateDecision.get(), e);
+            if (readPhase.active) {
+                ImportedFloorValidatorGate.DutyRole role = readPhase.role == null
+                        ? ImportedFloorValidatorGate.DutyRole.ATTEST : readPhase.role;
+                int attempts = recordEnforcedReadAttempt(slot, role);
+                boolean retryable = attempts < ImportedFloorValidatorGate.MAX_PROBES_PER_SLOT;
+                if (!retryable) {
+                    lastDutySlot = slot;
+                }
+                validatorDutyGate.recordEnforcedReadDeferral(readPhase.call,
+                        gateDecision.get(), readPhase.role, retryable, e);
             }
             throw e;
         }
     }
 
+    private int recordEnforcedReadAttempt(long slot,
+            ImportedFloorValidatorGate.DutyRole role) {
+        if (enforcedReadSlot != slot) {
+            enforcedReadSlot = slot;
+            enforcedReadAttempts.clear();
+        }
+        int next = enforcedReadAttempts.getOrDefault(role, 0) + 1;
+        enforcedReadAttempts.put(role, next);
+        return next;
+    }
+
     /** The duty body for {@code slot}, after the once-per-slot guard. */
     private void performDutyAtSlot(long slot, long epoch,
             AtomicReference<ImportedFloorValidatorGate.Decision> gateDecision,
-            boolean[] readPhase) throws Exception {
+            ReadPhase readPhase) throws Exception {
         boolean isProposer = false;
         BlockStoreInterface store = storeService.getStore();
         try {
@@ -997,11 +1042,13 @@ public class ValidatorDutyService {
                     ImportedFloorValidatorGate.DutyRole.PROPOSE);
             gateDecision.set(decision);
             if (decision.refused()) {
-                lastDutySlot = slot;
+                if (!decision.retryable()) {
+                    lastDutySlot = slot;
+                }
                 return;
             }
             // M-3/V-2: exceptions from the reads below may publish a floor refusal.
-            readPhase[0] = true;
+            readPhase.begin(ImportedFloorValidatorGate.DutyRole.PROPOSE, "performDuty");
             // The proposer index refers to the SELECTION SNAPSHOT list (two epochs
             // back), the same list beacon validation recomputes it from — looking
             // it up in the live set would misidentify the proposer whenever the
@@ -1076,7 +1123,7 @@ public class ValidatorDutyService {
 
         // V-2: proposing, signing and publishing are not reads; a failure there
         // must leave the gate state unchanged.
-        readPhase[0] = false;
+        readPhase.end();
         if (isProposer) {
             store = storeService.getStore();
             try {
@@ -1100,32 +1147,39 @@ public class ValidatorDutyService {
             }
         }
 
-        attest(slot, epoch, gateDecision, readPhase);
-        lastDutySlot = slot;
+        boolean consumed = attest(slot, epoch, gateDecision, readPhase);
+        if (consumed) {
+            lastDutySlot = slot;
+        }
     }
 
-    private void attest(long slot, long epoch,
+    private boolean attest(long slot, long epoch,
             AtomicReference<ImportedFloorValidatorGate.Decision> gateDecision,
-            boolean[] readPhase) throws Exception {
+            ReadPhase readPhase) throws Exception {
         BlockStoreInterface store = storeService.getStore();
         try {
+            // W-3: the schedule read belongs to ATTEST and may defer; attribute
+            // it to that role so the gate publishes the refusal instead of
+            // keeping an earlier PROPOSE allow.
+            readPhase.begin(ImportedFloorValidatorGate.DutyRole.ATTEST,
+                    "AttestationScheduleService.forSlot");
             AttestationScheduleService.View schedule = AttestationScheduleService.forSlot(slot,
                     null, store, networkParameters.getSlotsPerEpoch());
             if (schedule.epoch() != epoch
                     || schedule.assignedSlot(validatorKey.getPubKey()) != slot) {
-                return;
+                return true;
             }
             // V-3: the attestation-only reads (schedule, stake and Casper) are
             // proven only in this validator's assigned slot.
-            readPhase[0] = false;
+            readPhase.end();
             ImportedFloorValidatorGate.Decision attestDecision = validatorDutyGate.evaluate(store,
                     networkParameters.getSlotsPerEpoch(), null, slot,
                     ImportedFloorValidatorGate.DutyRole.ATTEST);
             gateDecision.set(attestDecision);
             if (attestDecision.refused()) {
-                return;
+                return !attestDecision.retryable();
             }
-            readPhase[0] = true;
+            readPhase.begin(ImportedFloorValidatorGate.DutyRole.ATTEST, "performDuty");
             // Do not attest before this validator's deposit is ACTIVE (the
             // MAX_SEED_LOOKAHEAD+1 activation delay): every receiver rejects
             // such votes as non-validator (CasperService.processVote), so
@@ -1133,7 +1187,7 @@ public class ValidatorDutyService {
             // pollutes the attestation stream during bootstrap.
             if (stakeService.getEffectiveStake(validatorKey.getPubKey(), store) <= 0) {
                 log.debug("Abstaining from attestation slot {}: deposit not active yet", slot);
-                return;
+                return true;
             }
             Sha256Hash beaconHead = cacheBlockService.getMaxConfirmedReward(store).getBlockHash();
             if (beaconHead == null) {
@@ -1245,7 +1299,7 @@ public class ValidatorDutyService {
                             + "target epoch {} — waiting for the chain epoch to advance",
                             slot, sourceEpoch, targetEpoch);
                 }
-                return;
+                return true;
             }
 
             // ABSTAIN when the epoch boundary is not yet derivable: the fallback
@@ -1258,16 +1312,16 @@ public class ValidatorDutyService {
                 log.debug("Abstaining from attestation slot {}: epoch-{} boundary not derivable yet "
                         + "(transient target {})", slot, targetEpoch,
                         Utils.HEX.encode(targetCheckpoint.getBytes()));
-                return;
+                return true;
             }
 
             // V-2: signing and publishing a vote are not reads.
-            readPhase[0] = false;
+            readPhase.end();
             // Slashing protection: one attestation per slot; only a
             // byte-identical re-vote is safe after a restart.
             if (!mayAttest(slot, beaconHead, targetCheckpoint)) {
                 log.warn("Slashing protection: refusing to re-attest slot {} with different content", slot);
-                return;
+                return true;
             }
             AttestationData att = new AttestationData();
             att.setSlot(slot);
@@ -1312,11 +1366,11 @@ public class ValidatorDutyService {
                             + "last signed record (regression or boundary/source change by a reorg) — "
                             + "waiting for the chain to advance", slot, att.getSourceEpoch(), att.getTargetEpoch());
                 }
-                return;
+                return true;
             }
 
             if (!reserveAttestation(att, store)) {
-                return;
+                return true;
             }
             recordAttested(slot, beaconHead, targetCheckpoint, store);
 
@@ -1368,6 +1422,7 @@ public class ValidatorDutyService {
                     log.debug("Loopback attestation post failed: {}", e.getMessage());
                 }
             }
+            return true;
         } finally {
             store.close();
         }

@@ -44,6 +44,7 @@ import net.bigtai.core.RewardInfo;
 import net.bigtai.core.Sha256Hash;
 import net.bigtai.core.SlotData;
 import net.bigtai.core.SlotDataCodec;
+import net.bigtai.core.StakeBond;
 import net.bigtai.core.StakeRecord;
 import net.bigtai.core.Transaction;
 import net.bigtai.core.UtilGeneseBlock;
@@ -216,6 +217,15 @@ class SnapshotSyncDbTest {
         populateModuleRows(connSrc, checkpoint.getHash());
         insertSourceOutput(connSrc, checkpoint.getHash());
 
+        buildSourceSnapshot();
+
+        targetImport = new PostgreSQLSnapshotImportStore(targetStore);
+        registerSyntheticDomainWriters();
+        coordinator = new SnapshotImportCoordinator(targetStore, List.of(targetImport), false,
+                SLOTS);
+    }
+
+    private void buildSourceSnapshot() throws Exception {
         sourceResult = SnapshotComputation.compute(sourceStore, params, checkpoint.getHash(), ERA,
                 genesis.getHash().getBytes(), SnapshotFloor.FLOOR_SOURCE_SNAPSHOT,
                 (collector, merged, ignored, chainId, eraId, gen, pd, rv) -> {
@@ -260,11 +270,6 @@ class SnapshotSyncDbTest {
                 ValidatorModule.root(validatorEntries), anchorValidators);
         sourceServing = SnapshotServingSource.fromComputation(sourceResult, manifestBytes, qcBytes);
         builtHolder = new StateSnapshotBuilderHolder(sourceResult.body());
-
-        targetImport = new PostgreSQLSnapshotImportStore(targetStore);
-        registerSyntheticDomainWriters();
-        coordinator = new SnapshotImportCoordinator(targetStore, List.of(targetImport), false,
-                SLOTS);
     }
 
     @AfterEach
@@ -689,6 +694,53 @@ class SnapshotSyncDbTest {
         assertTrue(importedLaterWindow.beacons().stream()
                 .anyMatch(b -> b.chainlength() == floorCl),
                 "post-import windowed fold must include the floor checkpoint");
+    }
+
+    @Test
+    void realPostgresSnapshotSyncPreservesAPreFloorStakeconfRow() throws Exception {
+        // W-6: a pre-floor deposit must export its stakeconf/stakeact rows and
+        // keep them after a real import. The bond row records the deposit
+        // without a lifecycle event, so it does not alter the validator module.
+        Block stakeBlock = beads.get(10L);
+        Block confirmingBeacon = beads.get(11L);
+        String key = stakeBlock.getHash() + ":" + confirmingBeacon.getHash();
+        byte[] confirmation = Long.toString(confirmingBeacon.getHeight())
+                .getBytes(StandardCharsets.UTF_8);
+        byte[] activation = "0".getBytes(StandardCharsets.UTF_8);
+        PQKey preFloorDepositor = PQKey.createNew();
+        sourceStore.saveStakeBond(new StakeBond(stakeBlock.getHash(),
+                Sha256Hash.of(("pre-floor-bond-" + key).getBytes(StandardCharsets.UTF_8)),
+                0, preFloorDepositor.getPubKey(), StakeService.MIN_STAKE, 0L));
+        sourceStore.savePosState(StakeService.STAKE_CONFIRMATION_SERVICE, key, confirmation);
+        sourceStore.savePosState(StakeService.STAKE_ACTIVATION_SERVICE, key, activation);
+
+        buildSourceSnapshot();
+        boolean exported = sourceResult.moduleLeaves().values().stream()
+                .flatMap(List::stream)
+                .anyMatch(leaf -> {
+                    SnapshotServingSource.KeyMaterialParts parts =
+                            SnapshotServingSource.splitKeyMaterial(leaf.keyMaterial());
+                    if (!parts.domainTag()
+                            .equals("pos_state:" + StakeService.STAKE_CONFIRMATION_SERVICE)) {
+                        return false;
+                    }
+                    String exportedKey = new StateCodec.Reader(parts.keyBytes()).str();
+                    return key.equals(exportedKey);
+                });
+        assertTrue(exported, "real snapshot export dropped the pre-floor stakeconf row");
+
+        Wire wire = new Wire(sourceServing);
+        List<SnapshotSyncService.ImportOutcome> outcomes = new ArrayList<>();
+        SnapshotSyncService service = new SnapshotSyncService(wire, defaultConfig(), coordinator,
+                outcomes::add);
+        SnapshotSyncService.Result result = service.sync(currentSlot());
+        assertEquals(SnapshotSyncService.Outcome.IMPORTED, result.outcome(), result.reason());
+        assertArrayEquals(confirmation, targetStore.getPosState(
+                StakeService.STAKE_CONFIRMATION_SERVICE, key),
+                "import dropped the pre-floor stakeconf row");
+        assertArrayEquals(activation, targetStore.getPosState(
+                StakeService.STAKE_ACTIVATION_SERVICE, key),
+                "import dropped the pre-floor stakeact row");
     }
 
     private void persistLaterBlocksOnTarget(long fromCl, long toCl) throws Exception {
