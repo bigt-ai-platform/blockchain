@@ -234,3 +234,77 @@ duty until a complete live fold is proven (rebuild from full history, or the
 unapproved Option A design). Nodes whose persisted floor predates the durable
 completion evidence now fail closed at gate evaluation, consistent with the
 existing U3 compatibility rule.
+
+## Follow-up review of the CR-5 to CR-8 gate fixes (2027-01-01): F-1, F-2
+
+A read-only review of the CR-5 to CR-8 implementation (`9ab0d6396`, record
+above) found two remaining defects in the delivered gate. Both are resolved in
+validation-only, fail-closed code in commit `357dd75ac`
+(`fix(consensus): log every gate refusal and prove the boundary-anchored live fold`);
+the plan record is §16.33 and evidence is in
+`plan/verification/2026-12-31-consensus-reset-review/README.md`
+("F-1 and F-2 verification"). These labels are the hyphenated F-1/F-2 of this
+review; they are unrelated to the earlier era-threading F1/F2 of the
+`ab8560c5e` follow-up. No consensus rule, block acceptance rule, genesis rule,
+activation epoch, fold format, storage schema, production script, image, chain
+reset or L0 deployment behaviour changed, and no production command was run.
+
+| # | Severity | Finding | Status | Resolution |
+|---|---|---|---|---|
+| F-1 | Medium | `ImportedFloorValidatorGate.record` early-returned before any logging whenever `decision.floorSource() != FLOOR_SOURCE_SNAPSHOT`. That filter predated CR-6, so the new fail-closed refusals for an unverifiable *local* floor (`baseline-missing`/`baseline-unverified`, `floor-unreadable`, `unknown-floor-source`) refused `performDuty` every slot with no WARN and no state transition, only a counter bump and the HTTP field: an unlogged validator outage that contradicted the gate's own observability contract. | resolved | The state-change log now covers every refusal whatever source it names: only an *allowed* node without an imported floor stays out of the log, and its state is still recorded so a later refusal of the same floor logs again. A snapshot-floor WARN with an unknown required epoch no longer prints "required epoch -1"; baseline refusal keys carry the floor epoch so a different broken floor logs again. `lastLoggedState()` is package-visible so tests assert the transition. Tests: `tamperedLocalFloorAnnouncesItsRefusalStateChange`, `allowedLocalFloorRecordsItsStateSoALaterRefusalLogsAgain`. |
+| F-2 | Low-Medium | The CR-5 probe walked from the confirmed reward tip, but the gated duty read (`ValidatorDutyService.performDuty` -> `SlotService.selectionValidators` -> `deriveBoundarySnapshot` -> `canonicalSeatCopies` / active-set ancestry) folds from the previous-epoch boundary beacon resolved from that same tip. A proven cumulative fold at the tip satisfied the probe (`usableForLiveConsensus()` short-circuits) while the boundary-anchored walk still descended into the imported floor terminator and threw `TransientCheckException`, reproducing the exact CR-5 symptom the gate exists to prevent. | resolved | The probe now resolves the selection boundary beacon from the same confirmed tip (`RandaoService.boundaryHashAtOrBelowSlotEpoch(tipBlock, chainEpoch - 1, slotsPerEpoch, store)`) and requires *both* the confirmed-tip fold and the boundary-anchored fold to be complete, proof carrying and genesis-anchored; an unresolvable boundary, unreadable boundary block, unknown boundary chain position or boundary deferral refuses with the existing `live-history-deferral` reason naming the cause. The probe stays read-only and memoised per (floor checkpoint, chain epoch, slotsPerEpoch, era). Tests: `provenTipFoldStillRefusesWhenTheSelectionBoundaryWalkDefers` (proven tip fold, boundary walk defers at the imported floor), `provenTipFoldWithoutAStoredTipRefusesBecauseTheBoundaryIsUnprovable`, and the updated `snapshotFloorAtTheDelayAllowsOnlyWithProvenLiveFold` (the tip is a stored beacon whose slot epoch lags its chain position, so the same proven fold covers both anchors). |
+
+**Compatibility / operations (F-1, F-2).** No-floor, no-capability and verified
+local-floor nodes are unchanged, and an allowed node *without* an imported floor
+still logs no INFO line.
+A node whose persisted *local* floor no longer verifies now logs one WARN per
+state change instead of refusing silently. A snapshot-imported node past the
+required epoch is allowed only when both the confirmed-tip fold and the
+boundary-anchored selection fold are complete; otherwise it stays refused with
+an accurate reason. Resuming duty on an imported floor still requires the
+unapproved Option A design (§16.30, §16.32, §16.33).
+
+## Follow-up review of the F-1/F-2 gate fixes (2027-01-01): M-1 to M-7
+
+A read-only review of the delivered gate (`357dd75ac`, record above) found seven
+remaining critics, two of them in the F-2 probe. A second read-only review on
+2027-01-01 (`plan/consensus-review-2027-01-01.md`, V-1 to V-8) reopened M-1 and
+put M-2 to M-6 in review: the claimed delivery was not recorded and the gate
+still had V-1, V-2, V-3, V-6, V-7 and V-8 defects. Those fixes landed and were
+delivered in commit `4050711e1`
+(`fix(consensus): close V-1 to V-8 on the imported-floor duty gate and probe`)
+on top of `357dd75ac`. The verification README now carries "F-1 and F-2
+verification" with commit-bound hashes for `357dd75ac` and `4050711e1` and the
+real PostgreSQL `mvn -B verify` result (45:06, 0 failures), so M-1 to M-6 are
+resolved and delivered. The plan record is §16.34. M-7 is a decision brief
+(§16.34); the operator selected **defer** (Option A direction) on 2027-01-01
+after the V-5 PostgreSQL experiment showed that a missing-`stakeconf` state
+shortens the active set. The M-7 block-acceptance change is **not** implemented:
+it needs the fresh-genesis note and the unapproved authenticated pre-window
+history design (Option A). Commit `4050711e1` changes no consensus rule, block
+acceptance rule, genesis rule, activation epoch, fold format, storage schema,
+production script, image, chain reset or L0 deployment behaviour, and no
+production command was run.
+
+| # | Severity | Finding | Status | Resolution |
+|---|---|---|---|---|
+| M-1 | High (record) | The F-1/F-2 record cited commit `357dd75ac` and a README section ("F-1 and F-2 verification") that did not exist; the docs asserted an unrecorded verification (same class as K6). | resolved | Resolved by delivery commit `4050711e1` and `plan/verification/2026-12-31-consensus-reset-review/README.md` ("F-1 and F-2 verification"): commit-bound hashes for `357dd75ac` and `4050711e1`, real PostgreSQL `mvn -B verify` (45:06, 0 failures), `mvn -q -DskipTests package`, layer-deps and diff-check all exiting 0. No doc cites an absent commit or section. |
+| M-2 | High | The probe resolved the selection boundary with `boundaryHashAtOrBelowSlotEpoch(tipBlock, chainEpoch - 1, ...)` while the gated read (`SlotService.selectionValidators`) resolves it with `boundaryHashForSnapshot(tip, slot, ...)` at `slot / slotsPerEpoch - 1`. With the wall-clock slot epoch ahead of the chain epoch (the normal case) these are different beacons, and the deeper chain-epoch walk cannot resolve on an imported floor; the old fixture hid it by setting tip slot epoch == chain epoch. | resolved | The gate takes the duty slot (`evaluate(..., LongSupplier slotSupplier)`, lazily in `isCurrentBlockBuilder` so a refusal that needs no slot never reads it) and resolves the boundary with the exact call the read makes: `RandaoService.boundaryHashForSnapshot(tipBlock, slot, slotsPerEpoch, store)`. A missing slot refuses fail-closed. Tests: `slotAnchoredBoundaryAllowsWhenTheSlotEpochLeadsTheChainEpoch`, `slotAnchoredBoundaryRefusesWhenThatFoldsHistoryIsUnproven`, `snapshotFloorRefusesWhenTheDutySlotIsUnknown`, `probeReEvaluatesWhenTheSlotEpochAdvances`. |
+| M-3 | High | The probe proved only two `AncestryFold.walk` anchors while the enforced path performs further independent live reads that can defer (`selectionValidators` active-set ancestry fallback, `selectProposer` seed derivation, `AttestationScheduleService.forSlot`, `getEffectiveStake`, `CasperService` checkpoint/ancestry reads, `GhostService` head read); the gate could say allowed while a later read threw, and `isCurrentBlockBuilder` logged only at debug. | resolved | New read-only seam `ValidatorDutyReadProbe` in `bigt-ai-servercore`, installed by `ValidatorDutyService` bound to the same service instances and methods the duty uses. The gate dry-runs, in enforcement order: the confirmed-tip fold, the slot-anchored boundary fold, `SlotService.selectionValidators` (including its active-set fallback), then the seam: `selectProposer`, `AttestationScheduleService.forSlot`, `getEffectiveStake`, `currentChainEpoch`, `getJustifiedCheckpoint`, `highestConfirmableEpoch`, `attestationCheckpoint`, `highestJustifiedEpochOnAncestry`, `boundaryOnAncestry`, `isCanonicalCheckpoint`, `getDagRoot`, `executeGhost`. Every deferral refuses with `live-history-deferral|<cause>` naming the call. Minimum reduction also applied: `recordEnforcedReadDeferral` publishes a counted refusal state (`lastDecision()`, one WARN per state) and drops the probe memo when `performDuty`/`isCurrentBlockBuilder` catch a deferral after an allow. Tests: `deferralInSelectionValidatorsRefusesNamingThatCall`, `deferralInGetEffectiveStakeRefusesNamingThatCall`, `deferralInCasperAttestationReadRefusesNamingThatCall`, `deferralInGhostHeadReadRefusesNamingThatCall`, `deferralAfterTheGateAllowedPublishesARefusalState`. |
+| M-4 | High | A verified `FLOOR_SOURCE_LOCAL` floor was allowed on the source flag alone with no live-read proof, although a local-floor store can legitimately lack lower history (H1 pruning, C3/C4); `performDuty` would then throw every tick, exactly the CR-5 symptom, for the most common floor type. | resolved | A verified local floor runs the same live-read proof and refuses with `local-floor-deferral|<floorEpoch>` (named in the reason) when unproven; the allow path keeps its `local-floor` reason once proven. `no-floor` and `no-capability` unchanged. Tests: `localFloorWithoutProvenLiveHistoryRefusesWithLocalFloorDeferral`, `verifiedLocalFloorAllowsValidatorDutyWithCompleteHistory`, `isCurrentBlockBuilderStillRunsForAProvenLocalFloor`, `allowedLocalFloorRecordsItsStateSoALaterRefusalLogsAgain`. |
+| M-5 | Medium | `LIVE_PROBE`, the counters, `lastDecision()`, `LAST_LOGGED_STATE` and the log state were JVM-static, and the probe memo key had no slot epoch or chain identity; two stores/chains in one JVM shared decisions and an HTTP `peek` could populate the shared memo. | resolved | `ImportedFloorValidatorGate` is a per-node instance (counters, `lastDecision()`, `lastLoggedState()`, both memos). `ValidatorDutyService` owns one (`validatorGate()`, `currentDutySlot()`), and the L0 `getValidatorKey` diagnostic reads that instance through `peek`. Probe memo key is `(floorCheckpoint, chainEpoch, slotEpoch, slotsPerEpoch, era)`; `peek` neither counts, publishes, logs nor populates a memo. Tests: `twoGatesInOneJvmKeepIndependentCountersAndDecisions`, `peekDoesNotCountPublishLogOrPopulateAMemo`, `probeReEvaluatesWhenTheSlotEpochAdvances`, `ValidatorKeyDiagnosticTest` (3). |
+| M-6 | Medium | The probe read the tip with `store.getMaxConfirmedReward()` while the duty path reads `SlotService.confirmedTipBlock`; every `evaluate` re-ran the full fail-closed baseline verification. | resolved | The tip is resolved through the duty path's own accessor (`SlotService.confirmedTipBlock`, installed as the gate's confirmed-tip reader) and the duty service's probe always proves the enforced reads. The verified baseline is memoised per (floor/evidence/membership/terminator/anchor row digests, slotsPerEpoch, era) and the memo is cleared on any verification failure, so repeated evaluations in one slot verify once and a replaced/tampered floor re-verifies. Tests: `repeatedEvaluationsInOneSlotVerifyTheBaselineOnce`, `tamperedFloorReVerifiesAndRefuses`, `peekDoesNotCountPublishLogOrPopulateAMemo`. |
+| M-7 | Decision | The compatibility note says an imported-floor node "still follows the chain", but `ServiceBaseCheck.validatorsForEpoch` -> `activeStakeDepositsAtAnchor` -> `getActiveStakeDepositsOnAncestry` stops at missing pre-floor blocks and drops non-seed candidates instead of deferring, so a snapshot-imported follower can validate against a truncated active set (C1 on the acceptance side). | open (defer selected, implementation pending) | Not implemented. Decision brief in plan §16.34; V-5 real-PostgreSQL experiment showed stakeconf-present below-window stalls, stakeconf-present within-window matches full history, and stakeconf-absent truncates. Because one state truncates, the operator selected **defer** (Option A direction) on 2027-01-01. The block-acceptance change needs the fresh-genesis note and the authenticated pre-window history design; tracked as a separate follow-up. |
+
+**Compatibility / operations (M-1 to M-7).** `no-floor`, `no-capability` and a
+verified local floor *with a proven live history* produce the same verdicts and
+reasons as before; an allowed node without an imported floor still logs no INFO
+line. A verified local floor whose live history is missing now refuses with
+`local-floor-deferral`. A snapshot-imported node past the required epoch is
+still refused until the tip fold, the slot-anchored boundary fold and every
+enforced duty read succeed. Resuming duty on an imported floor still requires
+the unapproved Option A design (§16.30, §16.32, §16.33, §16.34), and M-7 stays
+unimplemented until the operator selects an option in writing. C1 (imported
+low-level stake history) remains open by design: a node holding pre-fix
+shortened or legacy `V|1` `fold_*` rows, or a pre-U3 floor without
+`floorevidence`, must be rebuilt or re-imported before it validates.

@@ -954,3 +954,96 @@ Hashes computed with `git show 9ab0d6396:<file> | sha256sum`.
 The servercore unit total rises from 1941 to 1950 by exactly the 9 new
 `ImportedFloorValidatorGateTest` tests (14 to 23); `ValidatorKeyDiagnosticTest`
 adds 3 layer0-server unit tests.
+
+## F-1 and F-2 verification (commit `357dd75ac`) and V-1 to V-8 follow-up (commit `4050711e1`, 2027-01-01)
+
+This section closes the missing evidence reference in the F-1/F-2 record
+(`plan/consensus-state-snapshot-history-compaction.md` §16.33) from a real
+PostgreSQL-backed run, and records the follow-up fixes for the 2027-01-01
+review (`plan/consensus-review-2027-01-01.md`, V-1 to V-8).
+
+**Commit boundary.** F-1/F-2 were delivered in commit `357dd75ac`
+(`fix(consensus): log every gate refusal and prove the boundary-anchored live
+fold`). The M-1 to M-6 follow-up and the V-1, V-2, V-3, V-6, V-7 and V-8 fixes
+were delivered in commit `4050711e1`
+(`fix(consensus): close V-1 to V-8 on the imported-floor duty gate and probe`)
+on top of `357dd75ac`, after the operator authorised the M-series commit. Every
+hash in the follow-up table below is commit-bound to that delivery commit, and
+M-1 is closed by this section.
+
+### F-1/F-2 commit-bound hashes (`357dd75ac`)
+
+Hashes computed with `git show 357dd75ac:<file> | sha256sum`.
+
+| File | SHA-256 |
+|---|---|
+| `bigt-ai-servercore/src/main/java/net/bigtai/server/service/ImportedFloorValidatorGate.java` | `c39ab193e033ca48091ed1aeea0b107a4d5eaf03fc8287e266a8b4a0fd1ce431` |
+| `bigt-ai-servercore/src/test/java/net/bigtai/server/service/ImportedFloorValidatorGateTest.java` | `7b759c113977d08918c999753bb9a52fd31e7e354f51932bcfc09844b563117f` |
+
+### V-1 to V-8 follow-up files (commit `4050711e1`)
+
+Hashes computed with `git show 4050711e1:<file> | sha256sum`. Every change is
+validator eligibility, read-probe parity, diagnostics or logging; no block
+acceptance rule, consensus rule, genesis rule, activation epoch, fold format,
+storage schema, production script, image, chain reset or L0 deployment
+behaviour was changed, and no production command was run.
+
+| File | SHA-256 |
+|---|---|
+| `bigt-ai-servercore/src/main/java/net/bigtai/server/service/ImportedFloorValidatorGate.java` | `febc7b36f0c82cf9538fa386091edb298775f09bb7a49416ff21727a178a9d87` |
+| `bigt-ai-servercore/src/main/java/net/bigtai/server/service/ValidatorDutyReadProbe.java` (new) | `5377f36a5c92baf0be92c117579399ba8f53bc8e5d6fce1667a2c71c08c4637a` |
+| `bigt-ai-servercore/src/main/java/net/bigtai/server/service/ValidatorDutyService.java` | `93c67a5fd4ef950f645ca74593e64c325c8df5c8427ba5fc4d13111472b2afb7` |
+| `bigt-ai-servercore/src/test/java/net/bigtai/server/service/ImportedFloorValidatorGateTest.java` | `ff8b2ae14c43a7270012cfe83f99de66e4e460d355f3cb6d96e80b2bc2bb4957` |
+| `layer0-server/src/main/java/net/bigtai/server/DispatcherController.java` | `a9f53675d633e250ee18503410566410011c2b581b06e25da565dba3cba054f2` |
+| `layer0-server/src/test/java/net/bigtai/server/ValidatorKeyDiagnosticTest.java` | `91ccbc18a0213906bdbf4e9fc7a57f493403ccaff7e7231b1a390b8615ae9747` |
+
+### Behaviour changed by the follow-up
+
+- V-1: probe successes are cached, failed probes at most once per slot; the
+  memo key includes the confirmed tip hash, so a transient read failure and an
+  in-epoch reorg re-probe.
+- V-2: `recordEnforcedReadDeferral` takes the caller's decision; only a
+  verified persisted floor and a `TransientCheckException` from a read publish
+  a refusal. No-floor nodes publish nothing; proposal/signing/publish failures
+  leave gate state unchanged.
+- V-3: the read probe is role-split (`BUILD`, `PROPOSE`, `ATTEST`); `ATTEST`
+  runs only in this validator's assigned slot and adds schedule/stake/Casper
+  reads; GHOST reads are removed because attest and propose handle that
+  failure per slot. Fold checks stay mandatory for every role.
+- V-6: the baseline memo key digests the sorted membership-image keys and
+  values, so a tampered image re-verifies and refuses.
+- V-7: L0 `getValidatorKey` reports the last enforced decision and its slot,
+  or `not-evaluated`; an HTTP poll never starts a probe.
+- V-8: probes are single-flight per role under `probeLock`, and the gate no
+  longer repeats the installed probe's `selectionValidators` call.
+- V-4: M-1 was reopened in the 2026-12-31 record and §16.34 and M-2 to M-6
+  were put in review; both records and this commit-bound section now close
+  M-1 to M-6 for delivery commit `4050711e1`.
+- V-5/M-7: the PostgreSQL experiment and rewritten decision brief are recorded
+  in §16.34 and the 2027-01-01 review; the recommendation moved from "keep
+  truncation" to "defer" because the missing-`stakeconf` state shortens the
+  active set. The operator selected **defer** (Option A direction) on
+  2027-01-01; no block-acceptance code has been changed yet.
+
+### Commands and results (commit `4050711e1` tree on top of `357dd75ac`)
+
+| Command | Exit | Result |
+|---|---|---|
+| `mvn -q -DskipTests package` | 0 | package succeeded (all modules) |
+| `DB_HOSTNAME=localhost DB_PORT=5432 DB_USERNAME=root DB_PASSWORD=test1234 mvn -B verify` | 0 | `BUILD SUCCESS` (45:06): core 681 (8 skipped); servercore 1976 unit + 16 IT; bridge 294; layer0-server 296 unit (10 skipped) + 98 IT (1 skipped); l1-order-server 274 unit (8 skipped) + 3 IT; l1-payment-server 8; l1-social-server 66; 0 failures, 0 errors |
+| `helper/check-layer-deps.sh` | 0 | `layer-dependency guard: OK` |
+| `git diff --check` | 0 | no whitespace errors |
+
+Per-class counts from the same full run: `ImportedFloorValidatorGateTest` 49
+tests, 0 failures, 0 errors, 0 skipped; `ValidatorKeyDiagnosticTest` 4 tests,
+0 failures, 0 errors, 0 skipped. The servercore unit total rises from 1950 to
+1976 (the 26 new gate tests); layer0-server unit rises from 295 to 296 (the
+new diagnostic test).
+
+The M-7/V-5 PostgreSQL experiment was run separately against the same test
+server (`DB_HOSTNAME=localhost DB_PORT=5432 DB_USERNAME=root
+DB_PASSWORD=test1234`): 4 tests, 0 failures, 0 errors, 0 skipped. It is a
+scratch experiment, not part of this tree; its evidence and the rewritten
+brief are in plan §16.34 ("M-7 decision brief") and the 2027-01-01 review
+(V-5). The operator selected defer on 2027-01-01; implementation of the
+block-acceptance change is a separate follow-up.
