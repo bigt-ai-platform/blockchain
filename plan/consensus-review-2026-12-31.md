@@ -204,3 +204,33 @@ Option B each touch, blast radius, cost and a recommendation) is plan §16.30 in
 `plan/consensus-state-snapshot-history-compaction.md`. The operator selected
 Option B on 2026-12-31; the implemented gate, its observable refusal and its
 tests are recorded in plan §16.31.
+
+## Follow-up review CR-5 to CR-8 (2026-12-31)
+
+A read-only review of the Option B gate implementation (`b4ac673ca`, record
+above) found four remaining critics. All four are resolved in validation-only,
+fail-closed code in commit `9ab0d6396`
+(`fix(consensus): require proven live fold and verified floor for imported-floor duty`);
+the plan record is §16.32 and evidence is in
+`plan/verification/2026-12-31-consensus-reset-review/README.md`
+("CR-5 to CR-8 verification"). No consensus rule, block acceptance rule,
+genesis rule, activation epoch, fold format, storage schema, production script,
+image, chain reset or L0 deployment behaviour changed, and no production
+command was run.
+
+| # | Severity | Finding | Status | Resolution |
+|---|---|---|---|---|
+| CR-5 | Critical | The Option B gate allowed on epoch arithmetic alone while `AncestryFold.checkpointFold` still threw `TransientCheckException` ("snapshot-imported floor has no live stake history ...") for every live walk on a `FLOOR_SOURCE_SNAPSHOT` floor. An "allowed" node logged promised resumption, then threw on every tick inside `performDuty` (`SlotTickService` backed off) and returned `false` in `isCurrentBlockBuilder`. | resolved (fail-closed) | `ImportedFloorValidatorGate` now proves the gated live read before allowing: it resolves the confirmed reward tip and runs `AncestryFold.walk(anchor, tipChainlength, store, params, era)`, requiring `isComplete() && completeHistory() && historyStart() == 0`. Any deferral, incomplete or windowed fold refuses with a stable `live-history-deferral` log key and a reason naming the deferral cause. The probe is read-only and memoised per (floor checkpoint, chain epoch, slotsPerEpoch, era). A refusal WARN says duty resumes only once the floor is past the required epoch AND a complete live fold is proven; the ALLOW log is only reached after that proof. Tests: `snapshotFloorAtTheWithdrawalDelayStillRefusesWithoutProvenLiveFold`, `snapshotFloorAtTheDelayAllowsOnlyWithProvenLiveFold`, `snapshotFloorAtTheDelayStillDefersWhenOnlyAnUnprovenFoldExists`, `performDutyRefusesImportedFloorWhoseLiveFoldStillDefers`. A horizon-bounded or seeded live fold that actually resumes duty on an imported floor is Option A and remains a separate, unapproved consensus change (plan §16.30/§16.32). |
+| CR-6 | High | The gate trusted the raw persisted `floorSource` flag: any value other than `FLOOR_SOURCE_SNAPSHOT` (including `FLOOR_SOURCE_LOCAL` and unknown/corrupt ints) allowed without baseline verification, contradicting the pass-wide rule that a locally persisted floor is trusted only through `VerifiedFloorBaseline`. | resolved | Every persisted floor is loaded and verified through `AncestryCheckpointIndex.loadCurrentFloorBaseline(store, slotsPerEpoch, eraId)` before the source is used; a missing baseline or a verification failure refuses (`baseline-missing` / `baseline-unverified`). Only the verified `floorSource` decides eligibility: verified `FLOOR_SOURCE_LOCAL`, no persisted floor and no snapshot-floor capability allow; any other source refuses (`unknown-floor-source`). Tests: `tamperedLocalFloorRefusesEvenThoughRawFlagSaysLocal`, `persistedUnknownFloorSourceTwoRefusesValidatorDuty`, `persistedFloorSourceNegativeOneRefusesValidatorDuty`, `verifiedLocalFloorAllowsValidatorDutyWithCompleteHistory`, `noPersistedFloorAllowsUnchanged`, `noSnapshotFloorCapabilityAllowsUnchanged`, each asserting zero store writes. |
+| CR-7 | Medium | The gate threshold was `floorEpoch + withdrawalDelayEpochs(slotsPerEpoch)` (`ceil(8192/slotsPerEpoch)`), below the fixed-epoch `StakeWeights.SEAT_LEASE_EPOCHS = 256` when `slotsPerEpoch > 32` (64 slots gave 128 epochs). | resolved | Added `ImportedFloorValidatorGate.requiredLookbackEpochs(slotsPerEpoch) = max(withdrawalDelayEpochs(slots), SEAT_LEASE_EPOCHS)`, documented over the consensus horizons (`ATTESTATION_LOOKBACK_EPOCHS=10`, `INACTIVITY_WINDOW_EPOCHS=8`, `SLASHING_LOOKBACK_EPOCHS=8`, `PRUNE_LOOKBACK_EPOCHS=20`, withdrawal delay, seat lease), and used it for the threshold and reason. Tests: `requiredLookbackIsTheMaximumConsensusLookback` (32, 8 and 64 slots) and `seatLeaseLookbackDominatesAtSixtyFourSlots` (`floorEpoch + 128` refuses short, `floorEpoch + 256` reaches the CR-5 probe). |
+| CR-8 | Medium | The L0 `getValidatorKey` diagnostic called `evaluate(...)`, so a read-only HTTP poll incremented the JVM-global counters, replaced `lastDecision()` and could emit the one-time state-change log; it also dereferenced `networkParameters` without the neighbouring null guard. | resolved | Split `evaluate` (enforcing entry: counters, `lastDecision()`, one state-change log) from `peek` (same private decision method, no counters, no `lastDecision()` replacement, no log). `DispatcherController.getValidatorKey` now null-guards `networkParameters`, skips evaluation and reports `not-applicable` without a validator key, and calls `peek`; the response field names `validatorDutyAllowed`, `validatorDutyGateReason` and `validatorDutyGateRefusalCount` are unchanged. Tests: `peekDoesNotCountOrPublishADecision` and `ValidatorKeyDiagnosticTest` (3). The optional per-slot memo in `isCurrentBlockBuilder` was not added because its only caller (`BlockBatchService.builderGateWithWarmup`) already memoises per slot and moving the slot read would break the "refuses before reading the slot" invariant. |
+
+**Compatibility / operations (CR-5 to CR-8).** No-floor, no-capability and
+verified local-floor nodes are unchanged. A snapshot-imported node past the
+required epoch whose live fold still defers now receives an accurate,
+observable refusal instead of a misleading `validatorDutyAllowed=true` that
+threw on the first read; the node still follows the chain but remains out of
+duty until a complete live fold is proven (rebuild from full history, or the
+unapproved Option A design). Nodes whose persisted floor predates the durable
+completion evidence now fail closed at gate evaluation, consistent with the
+existing U3 compatibility rule.

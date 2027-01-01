@@ -876,3 +876,81 @@ The servercore unit total rose from 1927 to 1941 by exactly the 14 new
   isolation (1 test, 0 failures) and in the final full verify.
 - A server reload orphaned one verify process mid-`layer0-server`; the final
   run above was launched detached and completed with exit 0.
+
+## CR-5 to CR-8 verification (2026-12-31)
+
+Follow-up review of the Option B imported-floor validator gate (`b4ac673ca`)
+found four critics, CR-5 to CR-8 (review record
+`plan/consensus-review-2026-12-31.md`, plan §16.32). Implementation commit:
+`9ab0d6396`
+(`fix(consensus): require proven live fold and verified floor for imported-floor duty`).
+Baseline for this pass: `b7503707d`.
+
+Scope: validator eligibility and read-only diagnostics only. No block
+acceptance rule, consensus rule, genesis rule, activation epoch, fold format,
+storage schema, production script, image, chain reset or deployment was
+changed. No production command was run, and unrelated working-tree changes
+were untouched.
+
+### Files changed (commit `9ab0d6396`)
+
+| File | SHA-256 |
+|---|---|
+| `bigt-ai-servercore/src/main/java/net/bigtai/server/service/ImportedFloorValidatorGate.java` | `3e9fd6493d65991a27b88b194b393366ba7991e252728bb30bef1c98c20dd4eb` |
+| `bigt-ai-servercore/src/test/java/net/bigtai/server/service/ImportedFloorValidatorGateTest.java` | `d0762486e8b5955aaeadca4509b3d2a3a3b4392f624510e4a960878442bb5206` |
+| `layer0-server/src/main/java/net/bigtai/server/DispatcherController.java` | `beaf63d77c7cfeefe31c52063c2c3f7e6c7a27caf5c2eb856a8e19f334df9d31` |
+| `layer0-server/src/test/java/net/bigtai/server/ValidatorKeyDiagnosticTest.java` | `75d07eea964865724a871ee0c36f999200abdc6b832ee5b24fe52065955d7e40` |
+
+Hashes computed with `git show 9ab0d6396:<file> | sha256sum`.
+
+### Behaviour changed
+
+- CR-5: `ImportedFloorValidatorGate.evaluate` no longer allows a
+  `FLOOR_SOURCE_SNAPSHOT` floor on epoch arithmetic alone. After the age check
+  it resolves the confirmed reward tip and runs the same live
+  `AncestryFold.walk(anchor, tipChainlength, store, params, era)` the duty path
+  uses, requiring `isComplete() && completeHistory() && historyStart() == 0`.
+  Any deferral, incomplete or windowed fold refuses with a
+  `live-history-deferral` reason and a stable log key; the probe is read-only
+  and memoised per (floor checkpoint, chain epoch, slotsPerEpoch, era). The
+  WARN/INFO text no longer promises resumption at an epoch unless the proof
+  holds. A horizon-bounded/seeded fold that actually resumes duty remains
+  unapproved Option A.
+- CR-6: any persisted floor is verified through
+  `AncestryCheckpointIndex.loadCurrentFloorBaseline` before its `floorSource`
+  is used. Missing baseline or verification failure refuses
+  (`baseline-missing` / `baseline-unverified`); only the verified source
+  decides; an unknown source refuses (`unknown-floor-source`). Verified
+  `FLOOR_SOURCE_LOCAL`, no persisted floor and no-floor capability still allow.
+- CR-7: `requiredLookbackEpochs(slotsPerEpoch)` returns
+  `max(withdrawalDelayEpochs(slotsPerEpoch), StakeWeights.SEAT_LEASE_EPOCHS)`
+  (256 epochs at 32 slots, 1024 at 8 slots, 256 at 64 slots) and is the single
+  gate threshold.
+- CR-8: `evaluate` is the enforcing entry (counters, `lastDecision()`,
+  one-time state-change log); `peek` shares the private decision method with no
+  side effects or logging. L0 `DispatcherController.getValidatorKey` now
+  null-guards `networkParameters`, reports `not-applicable` and skips
+  evaluation without a validator key, and calls `peek`. Response field names
+  `validatorDutyAllowed`, `validatorDutyGateReason` and
+  `validatorDutyGateRefusalCount` are unchanged.
+- The optional per-slot memo inside `ValidatorDutyService.isCurrentBlockBuilder`
+  was not added: its only caller (`BlockBatchService.builderGateWithWarmup`)
+  already memoises per slot, and reading the slot first would break the
+  "refuses before reading the slot" invariant. The gate's own live-fold probe
+  memo keeps the enforcing path cheap.
+
+### Commands and results
+
+| Command | Tree | Exit | Result |
+|---|---|---|---|
+| `mvn -q -DskipTests package` | `9ab0d6396` | 0 | package succeeded (all modules) |
+| `mvn -B -pl bigt-ai-servercore -am -Dtest=ImportedFloorValidatorGateTest -Dsurefire.failIfNoSpecifiedTests=false test` | `9ab0d6396` | 0 | `BUILD SUCCESS`: 23 tests, 0 failures, 0 errors, 0 skipped |
+| `mvn -B -pl layer0-server -am -Dtest=ValidatorKeyDiagnosticTest -Dsurefire.failIfNoSpecifiedTests=false test` | `9ab0d6396` | 0 | `BUILD SUCCESS`: 3 tests, 0 failures, 0 errors, 0 skipped |
+| `DB_HOSTNAME=localhost DB_PORT=55432 DB_USERNAME=root DB_PASSWORD=test1234 mvn -B -pl bigt-ai-servercore -am -Dtest='ImportedFloorValidatorGateTest,DutySlashingFailClosedTest,DutyStateRetryTest,ValidatorDutyGuardRegressionTest,PosConsensusHardeningTest,DutyRestoredDatabaseReplayDbTest,AncestryCheckpointIndexFloorTest,AncestryFoldFloorHistoryTest,SnapshotRuntimeBootstrapTest,SnapshotRuntimeCoordinatorTest' -Dsurefire.failIfNoSpecifiedTests=false test` | `9ab0d6396` | 0 | `BUILD SUCCESS`: 144 tests, 0 failures, 0 errors, 0 skipped (ImportedFloorValidatorGate 23, PosConsensusHardening 49, AncestryCheckpointIndexFloor 15, SnapshotRuntimeBootstrap 15, AncestryFoldFloorHistory 14, SnapshotRuntimeCoordinator 13, DutyRestoredDatabaseReplayDb 7, ValidatorDutyGuardRegression 4, DutySlashingFailClosed 2, DutyStateRetry 2) |
+| `helper/check-layer-deps.sh` | `9ab0d6396` | 0 | `layer-dependency guard: OK` |
+| `git diff --check` | `9ab0d6396` + docs | 0 | no whitespace errors |
+| `DB_HOSTNAME=localhost DB_PORT=55432 DB_USERNAME=root DB_PASSWORD=test1234 mvn -B verify` | `9ab0d6396` | 0 | `BUILD SUCCESS` (30:42): core 681 (8 skipped); servercore 1950 unit + 16 IT; bridge 294; layer0-server 295 unit (9 skipped) + 98 IT (1 skipped); l1-order-server 274 unit (8 skipped) + 3 IT; l1-payment-server 8; l1-social-server 66; 0 failures, 0 errors |
+
+The servercore unit total rises from 1941 to 1950 by exactly the 9 new
+`ImportedFloorValidatorGateTest` tests (14 to 23); `ValidatorKeyDiagnosticTest`
+adds 3 layer0-server unit tests.
