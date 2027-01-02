@@ -234,14 +234,26 @@ Running against prod on 2027-01-02 (`s2001.bigt.ai`) produces two results.
   `generation-mismatch`, `final_result=MISMATCH` (exit 1).
 
 **Which L1 chains record the L0 reference:** only ORDER. Pointing the
-simulation at L1 SOCIAL (`RESETSIMU_L1_DB=social`, 2027-01-02) exports 404,203
-reward blocks and 50,525 epoch beacons, simulates 50,525 steps all `ok`, and
-reads **0** `bridge_light_client` rows: SOCIAL has no bridge light client
-service, so there is no stored L0 checkpoint to compare with. That run ends
-`NO-OVERLAP` (exit 2), `generation=UNKNOWN`, `final_result=UNAVAILABLE` —
-nothing is verified, and nothing is reported as a mismatch. Verifying SOCIAL's
-L0 history would first need the light client (or another recorded L0 checkpoint
+simulation at L1 SOCIAL (`RESETSIMU_L1_DB=social`, 2027-01-02) exports the L0
+reward chain and epoch beacons, simulates every step `ok`, and reads **0**
+`bridge_light_client` rows: SOCIAL has no bridge light client service, so there
+is no stored L0 checkpoint to compare with. That run ends `NO-OVERLAP`
+(`generation=UNKNOWN`, `final_result=UNAVAILABLE`, `matched=0`), i.e. nothing
+is verified and nothing is reported as a mismatch. Verifying SOCIAL's L0
+history would first need the light client (or another recorded L0 checkpoint
 source) on that chain.
+
+| L1 SOCIAL run (2027-01-02) | Value |
+|---|---|
+| reward blocks synced | 404,757 (`l0_max_chainlength`) |
+| epoch beacons / simulated steps | 50,594 (`local_ok=50594`, `local_deferred=0`) |
+| local head | epoch 50,594, checkpoint `2b67e5b0…`, validator digest `a0c6fe4d…` |
+| history digest | `6cbd3757…` |
+| reference rows read from prod `l0-pg/social` | 0 (`bridge_light_client` empty) |
+| verdict | `NO-OVERLAP` (exit 0 with `--allow-no-overlap`, else 2) |
+
+The numbers grow with the live L0 chain; an earlier run the same day reported
+404,203 blocks / 50,525 steps.
 
 SOCIAL's own group state is chain-derived (plan R6a, §16.35, 2027-01-02):
 `social_group_ops` is an Include/full-state log of the accepted `social.group*`
@@ -256,6 +268,42 @@ still does not simulate group state (it rebuilds the reward chain only);
 servercore `BlockConfirmationExtensionDispatchTest` (3 tests) pin the
 classification, the collected log, the import + rebuild round trip and the
 confirmation semantics.
+
+### Pruned ratio (measured 2027-01-02)
+
+How much of each chain the reset's pruning window removes, measured read-only
+on prod (`pg_database_size`, `pg_total_relation_size`, `sum(octet_length(block))`,
+`avg(pg_column_size(blocks) - pg_column_size(block))`, `txreward` rows):
+
+| Metric | L1 SOCIAL (`l0-pg/social`) | L0 (`l0eu-pg/layer0`) |
+|---|---|---|
+| database total | 3,317 MiB (3,478,060,055 B) | 3,439 MiB (3,606,281,239 B) |
+| `blocks` (total / table / index) | 3,156 / 3,030 / 126 MiB | 3,253 / 3,102 / 151 MiB |
+| `blocks` rows | 401,509 | 414,414 |
+| block **bodies** | 2,648 MiB = **79.8%** of the DB | 2,697 MiB = **78.4%** of the DB |
+| prunable bodies (`BLOCKTYPE_BEACON` + `TRANSFER`, what `pruneBlockBytes` blanks) | 2,648.3 MiB = **99.998%** of body bytes | 2,697.3 MiB = **99.978%** |
+| already blanked today | **0** rows (prod runs `full`, not `fullpruned`) | **0** rows |
+| mean beacon body / row without body | 6,904 B / 199 B | 6,826 B / 199 B |
+| `txreward` | 150 MiB / 401,281 rows (391 B/row) | 166 MiB / 410,558 rows (424 B/row) |
+| chainlengths (span) | 401,280 (62.60 days) | 404,760 (62.64 days) |
+| chainlength rate | **6,410 / day** | **6,462 / day** |
+| R15 window keep (`W_CONFIRMED` 4,688 + 1,024 cadence slack = 5,712) | **1.42%** of chainlengths | **1.41%** |
+| pruned at steady state (rows = body bytes) | **98.58%** | **98.59%** |
+| retained bodies / retained `txreward` | 38.7 MiB / 2.1 MiB | 39.4 MiB / 2.4 MiB |
+| **pruned ratio of the whole DB** (steady state ~58 MiB vs 3,317 MiB) | **~98.3%** (57x smaller) | **~98.3%** (59x smaller) |
+| retained window covers | 21.4 h (`W_CONFIRMED` alone: 17.6 h) | 21.2 h (17.4 h) |
+
+So today's pruned ratio is **0%** (nothing is blanked in prod: `pruneBlockBytes`
+only runs in `fullpruned` server mode and only for confirmed
+`BLOCKTYPE_BEACON`/`BLOCKTYPE_TRANSFER` bodies, and pruning bodies without the
+snapshot mechanism would break validation/sync). At the reset's steady state
+the same numbers mean **98.6% of chainlengths and 98.6% of block-body bytes are
+gone, and the database drops from ~3.3 GiB to ~58 MiB**; the retained ~5,712
+chainlengths are the R15 window plus one snapshot interval, and pre-window
+`blocks` header rows and `txreward` rows are deleted (R20/B23) rather than
+blanked. Steady-state sum for SOCIAL: 38.7 MiB bodies + 1.8 MiB `blocks` index +
+2.1 MiB `txreward` + ~12 MiB snapshot artifact + ~2.4 MiB other `pos_state`
+state.
 
 **The generation L1 actually tracks (genesis `f404fc2e…`, snapshot
 `/root/backups/layer0-fresh-s2001-20261226T101439Z.sql.gz`, chainlength

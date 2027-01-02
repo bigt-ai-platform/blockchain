@@ -1406,13 +1406,23 @@ genesis):
 | chainlength rate | 6,461 confirmed blocks/day | 404,051 in 62.5 days (~1 block/slot) |
 | R15 header window (4,688 chainlengths) | 4,688 rows / 30 MB bodies | what cleanup keeps |
 | unpruned growth | ~53 MB/day, ~1.6 GB/month | bodies + `txreward` |
+| **pruned ratio today** | **0%** | nothing is blanked: prod runs `full` mode, `pruneBlockBytes` only runs in `fullpruned` and only for confirmed BEACON/TRANSFER bodies; 0 blanked rows in `blocks` on both L0 and L1 SOCIAL |
+| **pruned ratio at steady state** | **98.6%** of chainlengths and **98.6%** of block-body bytes; DB ~3.4 GB -> **~58 MB** (~59x) | measured 2027-01-02 on L0 and L1 SOCIAL: window 4,688 + 1,024 cadence = 5,712 of 404,760 = 1.41% kept; L1 SOCIAL 5,712 of 401,280 = 1.42% (both 6,410-6,462 chainlengths/day, so the window covers ~21 h) |
 
 Derived from the baseline:
 
 - **Pruned steady state** (floor = latest snapshot `C`): 30 MB `blocks` + ~2 MB
   `txreward` + ~12 MB full-state ~= **45-60 MB**, ~60x smaller than today, so
   the 4,096-step ancestry/finality walks stop being random I/O on an 8 KB/row
-  table.
+  table. Re-measured 2027-01-02 on both chains (bodies 79.8% of the DB on L1
+  SOCIAL, 78.4% on L0; 99.998% / 99.978% of body bytes are BEACON+TRANSFER and
+  prunable; mean beacon body 6.9 kB, row without body 199 B): the retained
+  window is 38.7 MiB of bodies + 1.8 MiB index + 2.1 MiB `txreward` + ~12 MiB
+  snapshot + ~2.4 MiB other `pos_state` ~= **58 MB**, i.e. **98.3% of the
+  database dropped** and 98.6% of rows/bodies pruned. Bodies are blanked
+  (`pruneBlockBytes`, fullpruned), pre-window `blocks` headers and `txreward`
+  rows are deleted (R20/B23). The exact query set and the per-chain table are in
+  `helper/prod/resetsimu.md`.
 - **Snapshot artifact**: state-at-C ~= 12 MB today (~13 x 1 MiB leaf chunks,
   4,096 leaves per chunk; body <= 1 MiB, QC <= 8 MiB per R26). Retaining 8
   costs ~100 MB per node/seeder, ~30 h of re-import choices.
