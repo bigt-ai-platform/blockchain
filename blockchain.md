@@ -302,6 +302,7 @@ and are bounded by mempool admission.
 | **Single node, Aliyun `g8i.16xlarge` (64 vCPU)** | **200,000 tx, 1 s slots** | **13,880 tx/s** | **2,756.5 tx/s** |
 | Single node, 8-core, tuned | 60,000–100,000 tx, 500 tx/block, 4 s slots | 1,511 tx/s | **726.8 tx/s sustained** (749.6 tx/s peak) |
 | Multi-node mesh, 1/3/5 nodes | HTTP load through `MeshBench` | 400–650 tx/s offered | ~500 tx/s peak confirm slope |
+| **100-node mesh, 8-core hosts** (estimate, scaled from the 1/3/5-node runs) | 500 tx/block, 4 s slots | ~1,500 tx/s offered | **~500 tx/s sustained** (~600 tx/s peak slope) |
 
 What the numbers show:
 
@@ -312,6 +313,14 @@ What the numbers show:
 - **More nodes add resilience, not slot throughput.** The 1-, 3- and 5-node
   mesh all confirmed at roughly the same ~500 tx/s; consensus does not get
   faster just by adding replicas.
+- **100 nodes on 8-core hosts stay in that band (estimate).** Because confirm
+  capacity is ~constant in node count, a 100-node mesh is expected to confirm
+  at ~450–600 tx/s sustained (~600 tx/s peak slope), with the tuned 8-core
+  single-node ceiling of ~727 tx/s as the upper bound when every node runs its
+  own database. What grows with 100 nodes is relay cost, not CPU: a 500-tx
+  block is ~3–4 MB with ML-DSA-87 signatures (~4.6 KB per transaction), so at
+  4 s slots each node relays ~1 MB per link per second and aggregate cluster
+  traffic scales with peer fan-out.
 - **PostgreSQL was not the bottleneck** in these runs (peaked around 26 %
   CPU); host CPU and per-beacon connect cost were.
 - Numbers are sensitive to host size, slot cadence, backlog depth and database
@@ -320,18 +329,15 @@ What the numbers show:
 
 ## Comparison
 
-| Metric             | Bigt-ai          | Solana              | Ethereum L1    | Visa        |
-| ------------------ | ------------------ | ------------------- | -------------- | ----------- |
-| Ledger             | DAG + beacon chain | Single chain        | Single chain   | Centralized |
-| Consensus          | GHOST + Casper FFG | PoH + Tower BFT     | Gasper         | Authority   |
-| Slot time          | 12s                | 400ms               | 12s            | —           |
-| Finality           | ~3.2 min\*\*       | ~12.8s              | ~6.4 min       | Instant     |
-| Peak submitted tx/s | 13,880 measured (100,000 target) | ~50,000\* | ~30 | 24,000 |
-| Peak confirmed tx/s | 2,756.5 measured; ~727 stable on 8 cores | ~2,000–3,000 | ~15–30 | ~1,700 |
-| Parallel execution | DAG-native         | Sealevel (analysis) | Sequential EVM | Sharded DB  |
-
-\*Vendor-reported laboratory peak; observed mainnet throughput is
-significantly lower.
+| Metric             | Bigt-ai          | Ethereum L1    | Visa        |
+| ------------------ | ------------------ | -------------- | ----------- |
+| Ledger             | DAG + beacon chain | Single chain   | Centralized |
+| Consensus          | GHOST + Casper FFG | Gasper         | Authority   |
+| Slot time          | 12s                | 12s            | —           |
+| Finality           | ~3.2 min\*\*       | ~6.4 min       | Instant     |
+| Peak submitted tx/s | 13,880 measured on 64 vCPU (~1,500 per 8-core node) | ~30 | 24,000 |
+| Peak confirmed tx/s | 2,756.5 measured on 64 vCPU; ~727 stable on 8 cores; ~500 on a 100-node mesh of 8-core hosts (estimate) | ~15–30 | ~1,700 |
+| Parallel execution | DAG-native         | Sequential EVM | Sharded DB  |
 
 \*\*Casper FFG finality (2 epochs). Beacon block confirmation ~24s (2 slots).
 

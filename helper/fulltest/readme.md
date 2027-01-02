@@ -415,7 +415,7 @@ docker logs l0-svr-0 | tail -20
 
 ## References
 
-- [blockchain.md](../../blockchain.md) — PoS consensus architecture (GHOST + Casper FFG), comparison vs Solana, Ethereum PoS, Visa
+- [blockchain.md](../../blockchain.md) — PoS consensus architecture (GHOST + Casper FFG), measured performance with an 8-core/100-node estimate, comparison vs Ethereum PoS and Visa
 - `layer0-server/src/main/resources/application.yml` — all config options
 - `bigt-ai-servercore/src/test/java/net/bigtai/server/service/PosConsensusHardeningTest.java` — PoS consensus/hardening suite
 - `/home/jcui/git/blockchain/helper/testall.sh` — PoS-era test runner (core + servercore, no Docker)
