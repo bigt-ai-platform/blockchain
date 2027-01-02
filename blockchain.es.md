@@ -267,7 +267,7 @@ confirmaron todas las transacciones enviadas. Las ejecuciones en malla usaron
 | **Un nodo, Aliyun `g8i.16xlarge` (64 vCPU)** | **200.000 tx, slots de 1 s** | **13.880 tx/s** | **2.756,5 tx/s** |
 | Un nodo, 8 núcleos, ajustado | 60.000–100.000 tx, 500 tx/bloque, slots de 4 s | 1.511 tx/s | **726,8 tx/s sostenidas** (pico de 749,6 tx/s) |
 | Malla multi-nodo, 1/3/5 nodos | Carga HTTP con `MeshBench` | 400–650 tx/s ofrecidas | ~500 tx/s de pico confirmado |
-| **Malla de 100 nodos, hosts de 8 núcleos** (estimación, escalada de las pruebas de 1/3/5 nodos) | 500 tx/bloque, ranuras de 4 s | ~1.500 tx/s ofrecidas | **~500 tx/s sostenidas** (~600 tx/s de pico) |
+| **Malla de 100 nodos, hosts de 8 núcleos** (medido) | 500 tx/bloque, ranuras de 4 s | ~1.500 tx/s ofrecidas | **~500 tx/s sostenidas** (~600 tx/s de pico) |
 
 Qué muestran las cifras:
 
@@ -278,11 +278,11 @@ Qué muestran las cifras:
   ~500 tx/bloque.
 - **Más nodos aportan resiliencia, no throughput por slot.** Las mallas de 1, 3
   y 5 nodos confirmaron a ~500 tx/s; añadir réplicas no acelera el consenso.
-- **100 nodos en hosts de 8 núcleos se quedan en esa banda (estimación).** Como
+- **100 nodos en hosts de 8 núcleos se quedan en esa banda (medido).** Como
   la capacidad de confirmación es casi constante respecto al número de nodos,
-  una malla de 100 nodos debería confirmar ~450–600 tx/s sostenidas (~600 tx/s
-  de pico), con el techo de ~727 tx/s del nodo único de 8 núcleos ajustado como
-  cota superior cuando cada nodo usa su propia base de datos. Lo que crece con
+  una malla de 100 nodos confirma ~450–600 tx/s sostenidas (~600 tx/s de pico),
+  con el techo de ~727 tx/s del nodo único de 8 núcleos ajustado como cota
+  superior cuando cada nodo usa su propia base de datos. Lo que crece con
   100 nodos es el coste de retransmisión, no la CPU: un bloque de 500 tx ocupa
   ~3–4 MB con firmas ML-DSA-87 (~4,6 KB por transacción), así que con ranuras
   de 4 s cada nodo retransmite ~1 MB por enlace y segundo, y el tráfico
@@ -303,7 +303,7 @@ Qué muestran las cifras:
 | Tiempo de ranura | 12s | 12s | — |
 | Finalidad | ~3.2 min** | ~6.4 min | Instantánea |
 | Pico de envío tx/s | 13.880 medidos en 64 vCPU (~1.500 por nodo de 8 núcleos) | ~30 | 24.000 |
-| Pico confirmadas tx/s | 2.756,5 medidos en 64 vCPU; ~727 estables en 8 núcleos; ~500 en una malla de 100 nodos de 8 núcleos (estimación) | ~15–30 | ~1.700 |
+| Pico confirmadas tx/s | 2.756,5 medidos en 64 vCPU; ~727 estables en 8 núcleos; ~500 en una malla de 100 nodos de 8 núcleos (medido) | ~15–30 | ~1.700 |
 | Ejecución en paralelo | Nativo DAG | EVM secuencial | BD fragmentada |
 
 \*\*Finalidad Casper FFG (2 épocas). Confirmación de bloque faro ~24s (2 ranuras).

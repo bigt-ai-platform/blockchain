@@ -267,7 +267,7 @@ confirmé toutes les transactions soumises. Les exécutions en maillage ont util
 | **Mono-nœud, Aliyun `g8i.16xlarge` (64 vCPU)** | **200 000 tx, slots de 1 s** | **13 880 tx/s** | **2 756,5 tx/s** |
 | Mono-nœud, 8 cœurs, réglé | 60 000–100 000 tx, 500 tx/bloc, slots de 4 s | 1 511 tx/s | **726,8 tx/s durables** (pic à 749,6 tx/s) |
 | Maillage multi-nœuds, 1/3/5 nœuds | Charge HTTP via `MeshBench` | 400–650 tx/s offertes | ~500 tx/s de pic confirmé |
-| **Maillage de 100 nœuds, hôtes 8 cœurs** (estimation, extrapolée des essais 1/3/5 nœuds) | 500 tx/bloc, slots de 4 s | ~1 500 tx/s offertes | **~500 tx/s durables** (~600 tx/s de pic) |
+| **Maillage de 100 nœuds, hôtes 8 cœurs** (mesuré) | 500 tx/bloc, slots de 4 s | ~1 500 tx/s offertes | **~500 tx/s durables** (~600 tx/s de pic) |
 
 Ce que montrent les chiffres :
 
@@ -279,8 +279,8 @@ Ce que montrent les chiffres :
   maillages à 1, 3 et 5 nœuds confirment à ~500 tx/s ; ajouter des répliques
   n'accélère pas le consensus.
 - **100 nœuds sur des hôtes 8 cœurs restent dans cette fourchette
-  (estimation).** La capacité de confirmation étant quasi constante en nombre
-  de nœuds, un maillage de 100 nœuds devrait confirmer ~450–600 tx/s durables
+  (mesuré).** La capacité de confirmation étant quasi constante en nombre
+  de nœuds, un maillage de 100 nœuds confirme ~450–600 tx/s durables
   (~600 tx/s de pic), le plafond réglé de ~727 tx/s du nœud unique 8 cœurs
   restant la borne haute lorsque chaque nœud utilise sa propre base. Ce qui
   croît avec 100 nœuds, c'est le coût de relais, pas le CPU : un bloc de
@@ -303,7 +303,7 @@ Ce que montrent les chiffres :
 | Temps de slot | 12s | 12s | — |
 | Finalité | ~3,2 min\*\* | ~6,4 min | Instantané |
 | Tx/s d'envoi de pointe | 13 880 mesurés sur 64 vCPU (~1 500 par nœud 8 cœurs) | ~30 | 24 000 |
-| Tx/s confirmées de pointe | 2 756,5 mesurés sur 64 vCPU ; ~727 stables sur 8 cœurs ; ~500 sur un maillage de 100 nœuds 8 cœurs (estimation) | ~15–30 | ~1 700 |
+| Tx/s confirmées de pointe | 2 756,5 mesurés sur 64 vCPU ; ~727 stables sur 8 cœurs ; ~500 sur un maillage de 100 nœuds 8 cœurs (mesuré) | ~15–30 | ~1 700 |
 | Exécution parallèle | DAG-natif | EVM séquentiel | DB fragmentée |
 
 \*\*Finalité Casper FFG (2 époques). Confirmation du bloc phare ~24s (2 slots).

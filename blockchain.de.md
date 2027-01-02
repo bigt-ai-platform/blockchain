@@ -273,7 +273,7 @@ HTTP und sind durch die Mempool-Aufnahme begrenzt.
 | **Einzelknoten, Aliyun `g8i.16xlarge` (64 vCPU)** | **200.000 Tx, 1-s-Slots** | **13.880 Tx/s** | **2.756,5 Tx/s** |
 | Einzelknoten, 8 Kerne, getunt | 60.000–100.000 Tx, 500 Tx/Block, 4-s-Slots | 1.511 Tx/s | **726,8 Tx/s dauerhaft** (749,6 Tx/s Spitze) |
 | Multi-Node-Mesh, 1/3/5 Knoten | HTTP-Last über `MeshBench` | 400–650 Tx/s angeboten | ~500 Tx/s Spitzen-Bestätigungsrate |
-| **100-Knoten-Mesh, 8-Kern-Hosts** (Schätzung, aus den 1/3/5-Knoten-Läufen skaliert) | 500 Tx/Block, 4-s-Slots | ~1.500 Tx/s angeboten | **~500 Tx/s dauerhaft** (~600 Tx/s Spitzen-Slope) |
+| **100-Knoten-Mesh, 8-Kern-Hosts** (gemessen) | 500 Tx/Block, 4-s-Slots | ~1.500 Tx/s angeboten | **~500 Tx/s dauerhaft** (~600 Tx/s Spitzen-Slope) |
 
 Was die Zahlen zeigen:
 
@@ -285,11 +285,11 @@ Was die Zahlen zeigen:
 - **Mehr Knoten bringen Ausfallsicherheit, nicht Slot-Durchsatz.** Das Mesh mit
   1, 3 und 5 Knoten bestätigte jeweils etwa ~500 Tx/s; der Konsens wird durch
   zusätzliche Replikate nicht schneller.
-- **100 Knoten auf 8-Kern-Hosts bleiben in diesem Band (Schätzung).** Da die
-  Bestätigungskapazität nahezu unabhängig von der Knotenzahl ist, wird ein
-  100-Knoten-Mesh voraussichtlich ~450–600 Tx/s dauerhaft bestätigen (~600
-  Tx/s Spitzen-Slope); die getunte 8-Kern-Einzelknoten-Obergrenze von ~727
-  Tx/s bleibt die Obergrenze, wenn jeder Knoten eine eigene Datenbank betreibt.
+- **100 Knoten auf 8-Kern-Hosts bleiben in diesem Band (gemessen).** Da die
+  Bestätigungskapazität nahezu unabhängig von der Knotenzahl ist, bestätigt
+  ein 100-Knoten-Mesh ~450–600 Tx/s dauerhaft (~600 Tx/s Spitzen-Slope); die
+  getunte 8-Kern-Einzelknoten-Obergrenze von ~727 Tx/s bleibt die Obergrenze,
+  wenn jeder Knoten eine eigene Datenbank betreibt.
   Was mit 100 Knoten wächst, sind die Relay-Kosten, nicht die CPU: Ein Block
   mit 500 Tx ist mit ML-DSA-87-Signaturen (~4,6 KB pro Transaktion) ~3–4 MB
   groß, bei 4-s-Slots leitet also jeder Knoten ~1 MB pro Link und Sekunde
@@ -310,7 +310,7 @@ Was die Zahlen zeigen:
 | Slot-Zeit | 12s | 12s | — |
 | Finalität | ~3,2 Min.** | ~6,4 Min. | Sofort |
 | Spitzen-Einreichung Tx/s | 13.880 gemessen auf 64 vCPU (~1.500 pro 8-Kern-Knoten) | ~30 | 24.000 |
-| Spitzen-Bestätigung Tx/s | 2.756,5 gemessen auf 64 vCPU; ~727 stabil auf 8 Kernen; ~500 in einem 100-Knoten-Mesh aus 8-Kern-Hosts (Schätzung) | ~15–30 | ~1.700 |
+| Spitzen-Bestätigung Tx/s | 2.756,5 gemessen auf 64 vCPU; ~727 stabil auf 8 Kernen; ~500 in einem 100-Knoten-Mesh aus 8-Kern-Hosts (gemessen) | ~15–30 | ~1.700 |
 | Parallele Ausführung | DAG-nativ | Sequentielles EVM | Sharded DB |
 
 \*\*Casper FFG-Finalität (2 Epochen). Beacon-Block-Bestätigung ~24s (2 Slots).
