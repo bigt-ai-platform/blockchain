@@ -274,6 +274,55 @@ class SnapshotStateCollectorDbTest {
         assertThrows(RowSourceException.class, () -> source.tablePresent("settings"));
     }
 
+    /**
+     * L0 ({@code CORE}) provisions no order module: its collection completes with
+     * the order-book tables recorded as dropped and {@code orderresult} absent,
+     * instead of failing closed on the partial {@code orders} module.
+     */
+    @Test
+    void coreDomainCollectorCompletesWithoutTheOrderModule() throws Exception {
+        Sha256Hash c = hash(10);
+        Sha256Hash genesis = hash(11);
+        insertBlock(c, 100L, "BLOCKTYPE_BEACON", 0L, genesis);
+        insertBlock(genesis, 0L, "BLOCKTYPE_BLOCK", -1L, Sha256Hash.ZERO_HASH);
+        insertAnchor(c);
+        insertOutput(hash(12), 0L, c);
+
+        BlockStoreInterface storeMock = mock(BlockStoreInterface.class);
+        Map<Sha256Hash, Long> cl = Map.of(c, 100L, genesis, 0L);
+        Map<Sha256Hash, Sha256Hash> prev = Map.of(c, genesis);
+        when(storeMock.getRewardChainLength(any(Sha256Hash.class)))
+                .thenAnswer(inv -> cl.getOrDefault((Sha256Hash) inv.getArgument(0), -1L));
+        when(storeMock.getRewardPrevBlockHash(any(Sha256Hash.class)))
+                .thenAnswer(inv -> prev.get((Sha256Hash) inv.getArgument(0)));
+        when(storeMock.getBlockSlot(any(Sha256Hash.class)))
+                .thenAnswer(inv -> ((Sha256Hash) inv.getArgument(0)).equals(c) ? 0L : -1L);
+        when(storeMock.getPosState(any(String.class), any(String.class))).thenReturn(null);
+        when(storeMock.isBlockPruned(any(Sha256Hash.class))).thenReturn(false);
+
+        Set<String> selected = SnapshotStateCollector.provisionedModules(source,
+                BlockStoreInterface.StoreDomain.CORE);
+        assertTrue(selected.contains("payment"));
+        assertFalse(selected.contains("orders"), "L0 has no order module");
+
+        TestParams params = new TestParams();
+        params.setSlotsPerEpoch(8L);
+        SnapshotStateCollector collector = new SnapshotStateCollector(storeMock, source, params,
+                selected);
+        SnapshotStateCollector.Result result = collector.collect(c);
+
+        assertEquals(1L, result.rowCounts().get("anchor"));
+        assertEquals(1L, result.rowCounts().get("outputs"));
+        assertFalse(result.moduleLeaves().containsKey("orders"));
+        assertTrue(result.missing().stream().anyMatch(m -> m.startsWith("dropped:orders ")),
+                "the order-book tables are dropped on L0: " + result.missing());
+        assertTrue(result.missing().stream().anyMatch(m -> m.startsWith("dropped:matching ")),
+                "the order-book tables are dropped on L0: " + result.missing());
+        assertTrue(result.missing().stream()
+                        .anyMatch(m -> m.startsWith("absent:orderresult ")),
+                "orderresult stays absent on L0: " + result.missing());
+    }
+
     @Test
     void collectorReadsInsertedRowsThroughPostgresSource() throws Exception {
         Sha256Hash c = hash(10);

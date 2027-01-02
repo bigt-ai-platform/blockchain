@@ -132,6 +132,24 @@ public final class SnapshotStateCollector {
     }
 
     /**
+     * A.8 modules whose tables are provisioned by a specific {@link
+     * BlockStoreInterface.StoreDomain} rather than by the core DDL. A store in
+     * another domain does not provision the module even when some of its tables
+     * exist (L0 creates {@code orders}/{@code matching}/{@code ordercancel} for
+     * the reward pipeline's order-book read, but carries no order module state).
+     */
+    private static final Map<String, Set<BlockStoreInterface.StoreDomain>> MODULE_DOMAINS =
+            Map.of(
+                    "orders", Set.of(BlockStoreInterface.StoreDomain.ORDER,
+                            BlockStoreInterface.StoreDomain.ALL),
+                    "contract", Set.of(BlockStoreInterface.StoreDomain.ORDER,
+                            BlockStoreInterface.StoreDomain.CONTRACT,
+                            BlockStoreInterface.StoreDomain.ALL),
+                    "security", Set.of(BlockStoreInterface.StoreDomain.ORDER,
+                            BlockStoreInterface.StoreDomain.CONTRACT,
+                            BlockStoreInterface.StoreDomain.ALL));
+
+    /**
      * The modules a concrete chain actually provisions: a module is selected
      * when at least one of its A.8 Include/Mixed tables exists in this store.
      *
@@ -151,13 +169,27 @@ public final class SnapshotStateCollector {
      */
     public static Set<String> provisionedModules(SnapshotStateRowSource rowSource)
             throws BlockStoreException {
+        return provisionedModules(rowSource, BlockStoreInterface.StoreDomain.ALL);
+    }
+
+    /**
+     * Provisioned modules for a concrete store domain. A module listed in
+     * {@link #MODULE_DOMAINS} is only selected on a store of that domain, so L0
+     * ({@code CORE}) carries no {@code orders}/{@code contract}/{@code security}
+     * module even though the core DDL creates the order-book tables the reward
+     * pipeline reads.
+     */
+    public static Set<String> provisionedModules(SnapshotStateRowSource rowSource,
+            BlockStoreInterface.StoreDomain domain) throws BlockStoreException {
         if (rowSource == null) {
             throw new IllegalArgumentException("row source is required");
         }
+        BlockStoreInterface.StoreDomain effective =
+                domain == null ? BlockStoreInterface.StoreDomain.ALL : domain;
         Set<String> out = new TreeSet<>(BUILT_IN_MODULES);
         Map<String, Boolean> present = new TreeMap<>();
         for (CoverageEntry e : INCLUDE_TABLE_ENTRIES.values()) {
-            if (BUILT_IN_MODULES.contains(e.module())) {
+            if (BUILT_IN_MODULES.contains(e.module()) || !domainAllowsModule(e.module(), effective)) {
                 continue;
             }
             // Probe each module's tables until the first one answers present.
@@ -174,6 +206,13 @@ public final class SnapshotStateCollector {
             }
         }
         return Set.copyOf(out);
+    }
+
+    /** A module without a domain requirement is provisioned by the core DDL. */
+    private static boolean domainAllowsModule(String module,
+            BlockStoreInterface.StoreDomain domain) {
+        Set<BlockStoreInterface.StoreDomain> allowed = MODULE_DOMAINS.get(module);
+        return allowed == null || allowed.contains(domain);
     }
 
     private static Map<String, CoverageEntry> includeTableEntries() {

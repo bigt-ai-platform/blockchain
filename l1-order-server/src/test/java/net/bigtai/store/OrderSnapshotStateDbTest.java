@@ -224,7 +224,8 @@ class OrderSnapshotStateDbTest {
             throws Exception {
         SnapshotStateCollector collector = new SnapshotStateCollector(
                 mockStore(checkpoint, genesis), source, params,
-                SnapshotStateCollector.provisionedModules(source));
+                SnapshotStateCollector.provisionedModules(source,
+                        BlockStoreInterface.StoreDomain.ORDER));
         return collector.collect(checkpoint);
     }
 
@@ -272,11 +273,19 @@ class OrderSnapshotStateDbTest {
                 "an L1 order database carries no social op log");
         assertFalse(source.tablePresent("social_group_ops"));
 
-        Set<String> selected = SnapshotStateCollector.provisionedModules(source);
+        Set<String> selected = SnapshotStateCollector.provisionedModules(source,
+                BlockStoreInterface.StoreDomain.ORDER);
         Set<String> want = new TreeSet<>(SnapshotStateCollector.BUILT_IN_MODULES);
         want.addAll(Set.of("orders", "contract", "payment", "security"));
         assertEquals(want, selected, "modules selected for the order schema");
         assertFalse(selected.contains("social"));
+        // The same schema under the L0 core domain carries no order module at all.
+        Set<String> core = SnapshotStateCollector.provisionedModules(source,
+                BlockStoreInterface.StoreDomain.CORE);
+        assertFalse(core.contains("orders"), "L0 no orders");
+        assertFalse(core.contains("contract"));
+        assertFalse(core.contains("security"));
+        assertTrue(core.contains("payment"));
     }
 
     private static Set<String> socialIncludeTables() {

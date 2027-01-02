@@ -125,6 +125,42 @@ class SnapshotStateCollectorProvisionedModulesTest {
     }
 
     /**
+     * L0 (store domain {@code CORE}) carries no order module: the core DDL creates
+     * the order-book tables the reward pipeline reads, but L0 writes no order
+     * state, so {@code orders}/{@code matching}/{@code ordercancel} and the
+     * absent {@code orderresult} must not fail an L0 collection closed.
+     */
+    @Test
+    void l0CoreDomainCarriesNoOrderModule() throws Exception {
+        PresenceSource l0 = new PresenceSource()
+                .with("blocks", "txreward", "outputs", "pos_state", "spend_index")
+                .with("anchor", "vault")
+                .with("tokens")
+                .with("stake_deposits", "stake_bonds", "stake_bond_burns")
+                .with("multisign", "multisignaddress", "outputsmulti", "paymultisign",
+                        "paymultisignaddress", "userdata")
+                .with("orders", "matching", "ordercancel");
+
+        Set<String> core = SnapshotStateCollector.provisionedModules(l0,
+                BlockStoreInterface.StoreDomain.CORE);
+        assertEquals(builtInsAnd("payment"), core);
+        assertFalse(core.contains("orders"), "L0 has no order module state");
+        assertFalse(core.contains("contract"));
+        assertFalse(core.contains("security"));
+
+        // The same schema on an order node is a partially provisioned order module
+        // (no orderresult) and therefore stays selected, failing closed.
+        Set<String> order = SnapshotStateCollector.provisionedModules(l0,
+                BlockStoreInterface.StoreDomain.ORDER);
+        assertEquals(builtInsAnd("orders", "payment"), order);
+        assertFalse(sourceHas(l0, "orderresult"));
+    }
+
+    private static boolean sourceHas(PresenceSource src, String table) {
+        return src.present.contains(table);
+    }
+
+    /**
      * A partially provisioned module stays selected so the missing table fails
      * closed instead of being silently dropped from the state root.
      */
@@ -161,5 +197,19 @@ class SnapshotStateCollectorProvisionedModulesTest {
     void nullRowSourceIsRejected() {
         assertThrows(IllegalArgumentException.class,
                 () -> SnapshotStateCollector.provisionedModules(null));
+        assertThrows(IllegalArgumentException.class,
+                () -> SnapshotStateCollector.provisionedModules(null,
+                        BlockStoreInterface.StoreDomain.CORE));
+    }
+
+    /** A null domain falls back to {@code ALL} (every module the schema provisions). */
+    @Test
+    void nullDomainFallsBackToAll() throws Exception {
+        PresenceSource src = new PresenceSource().with("orders", "matching", "orderresult");
+        assertEquals(builtInsAnd("orders"),
+                SnapshotStateCollector.provisionedModules(src, null));
+        assertEquals(builtInsAnd("orders"),
+                SnapshotStateCollector.provisionedModules(src,
+                        BlockStoreInterface.StoreDomain.ALL));
     }
 }
