@@ -1086,6 +1086,17 @@ Sync procedure:
    `snapfloor/floor` record and floor membership index as the R21 source for
    full-state rows below `C`; keep the canonical A.9 `lookback` entries and
    the `hdrchain_anchor` pre-window header commitment (R20).
+
+   **Implementation status (2027-01-02).** `PostgreSQLSnapshotImportStore.swapStaged`
+   today replaces only the Include/Mixed domains (tables plus Include/Mixed
+   `pos_state` services) and writes the applied marker; it does not yet clear
+   Node-local tables or services (`social_groups`/`social_group_members`,
+   `attestation_votes`, `subtangle_permission`, `casper`/`attestation`/`duty`),
+   seed `floor_<C>`, or rebuild the derived `casper` caches. Node-local rows
+   therefore survive an import unchanged. `l1-social-server`
+   `SocialSnapshotNodeLocalDbTest` pins the current behaviour (classification,
+   root independence, untouched cache) so that landing the reset step is a
+   deliberate change that flips that test.
 5. Remain read-only and accept no validator duty until state is verified and
    the node has caught up to the live tip. Start block sync at
    `checkpointChainlength + 1`; reject peer ranges below the retained floor
