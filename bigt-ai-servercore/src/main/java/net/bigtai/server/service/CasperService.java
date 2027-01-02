@@ -5478,6 +5478,16 @@ public class CasperService {
                     justified.add(e);
                 }
             }
+            // A frozen seed for a mature epoch that has justified NOTHING
+            // beyond genesis is degenerate evidence, not a usable fold start:
+            // reading it discards every earlier justified epoch and changes the
+            // vote/seed folds on this node only. Observed on hk1004 as a
+            // 66-byte jstate_3651 row ({0}) that pushed election onto the
+            // fallback seed and stalled block 29300. Fall back to an older
+            // usable row/chain derivation instead of trusting it.
+            if (row.epoch > 0 && justified.size() <= 1) {
+                continue;
+            }
             return new JustificationSeed(row.epoch, justified);
         }
         return JustificationSeed.EMPTY;
