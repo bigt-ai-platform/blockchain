@@ -283,6 +283,23 @@ IMAGE_TAG=<tag> helper/prod/prod-social.sh reset --yes
 - L1 seed validators also start with configured stake only. Bond each one with
   `stakeDeposit` on its own node, as in step 3, using its
   `L1_BOOTSTRAP_PUBKEYS` output.
+- **Off-chain app data is not carried across the SOCIAL cut.** The IDIF backend
+  (`../idif-mobile-app/idif-backend`) owns the authoritative record store and
+  publishes a subset to L1-SOCIAL: `social.group-create`, `social.ip-register`,
+  `social.campaign*` and public `social.project` records verbatim, every other
+  type as a `social.anchor` commitment envelope, anonymous pledges not at all
+  (`idif-backend/src/anchor.ts`). The reset drops the `social` database and
+  purges its Kafka topics, so the new chain holds none of it, and the new image
+  derives group state only from confirmed blocks of the new chain: the
+  `social_group_ops` log (R6a) starts empty, and the live image never wrote it.
+  `anchorPending` republishes only rows with `chain_txid IS NULL`, so already
+  anchored rows stay skipped; re-anchor deliberately by clearing
+  `chain_txid`/`chain_anchored_at`/`chain_confirmed_at` on those rows in
+  `idif_records` and letting the worker publish them. Order matters:
+  `social.group-create` before a group's invites, because a
+  `social.group-invite` for a group the empty projection does not know is
+  vetoed at confirmation (`SocialGroupConfirmation.checkPreConfirm`), which
+  costs the whole block.
 - After every L1 validator has signed (§3b), remove the duty-migration
   properties explicitly on the next start:
 
@@ -710,6 +727,9 @@ Never run the payout against a chain whose genesis you have not verified.
 - [ ] Every L1 seed validator has a real confirmed bond.
 - [ ] Duty-migration properties are gone from every L1 container (§3b).
 - [ ] Required ORDER tokens are recreated and verified (§5).
+- [ ] If the app is expected to show on-chain social state, the IDIF records
+      were re-anchored after the cut (Step 4) and `social_groups` /
+      `social_group_members` on SOCIAL match the backend's groups.
 
 **Bridge — common checks**
 - [ ] `BRIDGE_BOOTSTRAP_STATES` is identical on all nodes of each chain, and
