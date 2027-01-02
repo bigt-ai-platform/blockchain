@@ -3491,6 +3491,21 @@ and rows 10-11 are pinned by tests (`SnapshotNodeLocalResetDbTest`,
 `OrderSnapshotImportRoundTripDbTest`). The only thing left to the operator is
 the decision in row 8: whether the cut serves/imports a state snapshot at all.
 
+**`resetsimu` for L1 ORDER (2027-01-02).** The reset-snapshot rehearsal run
+against L1 ORDER (`helper/prod/resetsimu.md`, "L1 ORDER run (2027-01-02)") says
+the same thing from the L0-history side: against live L0 (genesis `6cbfd401…`)
+the simulation syncs 405,674 reward blocks and completes 50,709 steps, all `ok`,
+`local_deferred=0`, then reports `generation=MISMATCH` / `final_result=MISMATCH`
+(exit 1) because ORDER's light client (`current:L0` epoch 22, checkpoint
+`8b1df148…`) was never re-bootstrapped on the current L0 generation; against
+ORDER's own generation (`--l0-dump` of the pre-reset L0 snapshot, 22 steps) it
+reproduces the stored reference with `matched=5 mismatched=0`,
+`final_result=MATCH` (exit 0). So the ORDER snapshot path is a code/procedure
+gap that is now closed (§16.36, §16.37), while the remaining failure in
+production is a **state** gap closed by the `helper/prod/reset-order.md`
+re-cut/re-bootstrap, not by a snapshot change. Running against L1 SOCIAL emits
+`NO-OVERLAP` (no light client on that chain), as documented there.
+
 ## Appendix A. Complete state coverage manifest
 
 Generated from every `CREATE TABLE`/`ALTER TABLE ADD COLUMN` in the store
