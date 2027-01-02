@@ -1621,6 +1621,20 @@ cmd_selftest() {
     [ "$rc" = "2" ] || die "selftest expected exit 2 (no overlap), got ${rc}"
     grep -q '^verdict=NO-OVERLAP$' "$tmp/pos/summary.txt" || die "selftest verdict is not NO-OVERLAP"
     log "selftest: no-overlap case PASS"
+
+    log "selftest: two independent simulations must be byte-identical (determinism)"
+    local i
+    for i in 1 2; do
+        run_python selftest-make "$tmp/det${i}" || die "cannot build determinism export ${i}"
+        run_python simulate "$tmp/det${i}" "" "" "" >/dev/null || die "determinism simulate ${i} failed"
+    done
+    cmp -s "$tmp/det1/history.tsv" "$tmp/det2/history.tsv" \
+        || die "history.tsv differs between two independent simulations"
+    cmp -s "$tmp/det1/history_sets.tsv" "$tmp/det2/history_sets.tsv" \
+        || die "history_sets.tsv differs between two independent simulations"
+    cmp -s "$tmp/det1/history.jsonl" "$tmp/det2/history.jsonl" \
+        || die "history.jsonl differs between two independent simulations"
+    log "selftest: determinism case PASS (identical history.tsv, history.jsonl, history_sets.tsv)"
     log "selftest: ALL PASS"
 }
 

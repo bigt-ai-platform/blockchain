@@ -164,9 +164,43 @@ local head lands on the epoch L1 last recorded.
 `helper/prod/resetsimu.sh selftest` builds a synthetic export and verifies:
 the positive case (3 steps, MATCH, with epoch 3 forced onto the
 stake-derived validator-set path and a post-epoch leak delta that must be
-rolled back), a tampered L1 validator set (MISMATCH, exit 1) and a reference
-from another generation (NO-OVERLAP, exit 2). It needs neither prod nor docker
-and is the regression gate for the script.
+rolled back), a tampered L1 validator set (MISMATCH, exit 1), a reference
+from another generation (NO-OVERLAP, exit 2) and determinism (two independent
+simulations of the same export must produce byte-identical `history.tsv`,
+`history.jsonl` and `history_sets.tsv`). It needs neither prod nor docker and
+is the regression gate for the script.
+
+## Multi-node determinism drill
+
+The simulator is offline: it has no P2P, no votes and no live finality, so a
+"5-node" run only tests **determinism across independent nodes**, not
+consensus. It is still worth running after a change to the step or validator
+set rules, because it is the reset-history form of the plan's "identical root
+on two independent stores" criterion:
+
+```bash
+# 5 independent workspaces (hard-linked export, no prod access) and 5
+# independent local databases
+SRC=helper/prod/reset-sim/<export>
+for i in 1 2 3 4 5; do
+  mkdir -p helper/prod/reset-sim/nodes5/node$i
+  cp -al $SRC/l0 $SRC/l1 $SRC/MANIFEST.sha256 helper/prod/reset-sim/nodes5/node$i/
+  RESETSIMU_LOCAL_DB=resetsimu_node$i helper/prod/resetsimu.sh simulate \
+      --dir helper/prod/reset-sim/nodes5/node$i
+done
+```
+
+Result on 2027-01-02 (export `20270102T092952Z`, prod L0 chainlength 403,987):
+all five nodes produced 50,498 steps, all `ok`, identical `history.tsv`
+(`5e91eae9…`), identical `history_sets.tsv` (`99d501c9…`), identical head
+epoch 50498 and identical chained head digest `b2b92d25…`; the five local
+databases `resetsimu_node1..5` agreed on row count (50,498) and head digest.
+
+What this drill does **not** cover: peer gossip, fork choice, epoch/election,
+snapshot vote collection and QC, floor-advance races, Kafka fan-out and DB
+contention. Those need the live 5-node mesh (`helper/fulltest/testnodes.sh`)
+and the prod drills (`helper/fulltest/fault-drill-5.sh`,
+`seed-outage-drill.sh`, `leak-drill-5.sh`).
 
 ## Current production observation (2027-01-02)
 
