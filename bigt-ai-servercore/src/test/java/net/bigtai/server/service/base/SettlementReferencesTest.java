@@ -6,6 +6,8 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import java.nio.charset.StandardCharsets;
@@ -131,6 +133,64 @@ class SettlementReferencesTest {
 
         assertTrue(SettlementReferences.confirmedOnAncestry(candidate, anchor, store),
                 "two canonical rows prove the ancestry in O(1)");
+    }
+
+    /**
+     * Inactivity-leak boundaries are confirmed beacons on the canonical chain.
+     * Checking them through the confirmed-at-height rows must not walk the full
+     * reward ancestry (nine boundaries did this on every active-set read).
+     */
+    @Test
+    void aCanonicalLeakBoundaryIsAnsweredWithoutWalkingTheWholeAncestry() throws Exception {
+        Sha256Hash boundary = Sha256Hash.of("leak-boundary".getBytes());
+        Sha256Hash anchor = Sha256Hash.of("leak-anchor".getBytes());
+        BlockStoreInterface store = mock(BlockStoreInterface.class);
+        when(store.get(boundary)).thenReturn(null);
+        when(store.get(anchor)).thenReturn(null);
+        when(store.getRewardChainLength(boundary)).thenReturn(2_312L);
+        when(store.getRewardChainLength(anchor)).thenReturn(29_274L);
+        when(store.getRewardConfirmedAtHeight(2_312L)).thenReturn(
+                new net.bigtai.core.TXReward(boundary, true, false, Sha256Hash.ZERO_HASH, null, 2_312L));
+        when(store.getRewardConfirmedAtHeight(29_274L)).thenReturn(
+                new net.bigtai.core.TXReward(anchor, true, false, Sha256Hash.ZERO_HASH, null, 29_274L));
+
+        assertTrue(SettlementReferences.beaconConfirmedOnAncestryAtOrBelow(boundary, anchor, -1L, store),
+                "canonical boundary and canonical anchor prove ancestry in O(1)");
+        verify(store, never()).getRewardPrevBlockHash(any());
+    }
+
+    /**
+     * Validation prewarms a brand-new beacon whose parent is the confirmed head.
+     * The anchor has no confirmed row of its own yet, but one step back reaches
+     * the confirmed chain, so a canonical leak boundary is still answered
+     * without walking the whole reward ancestry for every boundary.
+     */
+    @Test
+    void aCanonicalBoundaryUnderAnUnconfirmedBeaconIsAnsweredWithoutTheFullWalk()
+            throws Exception {
+        SettlementReferences.clearRewardStepCacheForTest();
+        Sha256Hash boundary = Sha256Hash.of("unconfirmed-anchor-boundary".getBytes());
+        Sha256Hash anchor = Sha256Hash.of("unconfirmed-anchor".getBytes());
+        Sha256Hash parent = Sha256Hash.of("unconfirmed-anchor-parent".getBytes());
+        BlockStoreInterface store = mock(BlockStoreInterface.class);
+        when(store.get(boundary)).thenReturn(null);
+        when(store.get(anchor)).thenReturn(null);
+        when(store.get(parent)).thenReturn(null);
+        when(store.getRewardChainLength(boundary)).thenReturn(2_312L);
+        when(store.getRewardChainLength(anchor)).thenReturn(29_298L);
+        when(store.getRewardPrevBlockHash(anchor)).thenReturn(parent);
+        when(store.getRewardChainLength(parent)).thenReturn(29_297L);
+        when(store.getRewardConfirmedAtHeight(2_312L)).thenReturn(
+                new net.bigtai.core.TXReward(boundary, true, false, Sha256Hash.ZERO_HASH, null,
+                        2_312L));
+        when(store.getRewardConfirmedAtHeight(29_298L)).thenReturn(null);
+        when(store.getRewardConfirmedAtHeight(29_297L)).thenReturn(
+                new net.bigtai.core.TXReward(parent, true, false, Sha256Hash.ZERO_HASH, null,
+                        29_297L));
+
+        assertTrue(SettlementReferences.beaconConfirmedOnAncestryAtOrBelow(boundary, anchor, -1L,
+                store), "unconfirmed anchor one step above the confirmed head proves ancestry");
+        verify(store, never()).getRewardPrevBlockHash(parent);
     }
 
     @Test

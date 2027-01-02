@@ -619,12 +619,150 @@ public final class SettlementReferences {
         if (beaconHash == null || anchorHash == null || store == null) {
             return false;
         }
-        long beaconChainlength = beaconRewardChainlength(beaconHash, store);
+        long beaconChainlength = cachedRewardChainlength(beaconHash, store);
         if (positionBound >= 0 && beaconChainlength > positionBound) {
             return false;
         }
+        // Canonical fast path: the hash that is the confirmed beacon at its own
+        // chainlength is on the confirmed chain, so when the anchor is also the
+        // confirmed beacon at its chainlength the ancestry question is answered
+        // by two indexed rows. Without this, every inactivity-leak boundary
+        // re-walked the full reward chain from the anchor (thousands of steps
+        // per boundary, from several hot threads at once).
+        if (canonicalBeaconAncestry(beaconHash, beaconChainlength, anchorHash, store)) {
+            return true;
+        }
         return beaconOnAncestry(beaconHash, anchorHash, beaconChainlength, store);
     }
+
+    /**
+     * R-6: true only when both hashes are the confirmed beacon at their own
+     * reward chainlength. The check is conservative: any missing row or
+     * non-canonical hash falls back to the full walk, which produces the real
+     * dependency error. The confirmed row is looked up for a given height, so
+     * this never invents ancestry between two branches.
+     */
+    private static boolean canonicalBeaconAncestry(Sha256Hash candidateBeacon, long candidateChainlength,
+            Sha256Hash anchorHash, BlockStoreInterface store) throws BlockStoreException {
+        if (candidateBeacon == null || anchorHash == null || candidateChainlength < 0) {
+            return false;
+        }
+        if (candidateBeacon.equals(anchorHash)) {
+            return true;
+        }
+        AncestryProof proof = new AncestryProof(candidateBeacon, anchorHash);
+        if (CANONICAL_ANCESTRY_CACHE.contains(proof)) {
+            return true;
+        }
+        long anchorChainlength = cachedRewardChainlength(anchorHash, store);
+        if (anchorChainlength < candidateChainlength) {
+            return false;
+        }
+        // The anchor being validated is usually a NEW beacon whose reward parent
+        // is the canonical head, so it has no confirmed row of its own yet. Walk
+        // its reward links back only until they meet the confirmed canonical
+        // chain; every candidate canonical beacon at or below that height is an
+        // ancestor. Cache that meeting height per anchor: validation reads the
+        // leak boundaries repeatedly from several prewarm threads.
+        long canonicalAnchorHeight = canonicalAnchorConfirmedHeight(anchorHash, anchorChainlength, store);
+        if (canonicalAnchorHeight < candidateChainlength) {
+            return false;
+        }
+        net.bigtai.core.TXReward candidateRow = store
+                .getRewardConfirmedAtHeight(candidateChainlength);
+        boolean proven = candidateRow != null
+                && candidateBeacon.equals(candidateRow.getBlockHash());
+        if (proven) {
+            // Ancestry is a pure chain-content fact: the reward links between
+            // two blocks never change, so a proven pair stays proven even if a
+            // later reorg replaces the canonical beacon at either height.
+            if (CANONICAL_ANCESTRY_CACHE.size() >= CANONICAL_ANCESTRY_CACHE_MAX) {
+                CANONICAL_ANCESTRY_CACHE.clear();
+            }
+            CANONICAL_ANCESTRY_CACHE.add(proof);
+        }
+        return proven;
+    }
+
+    /**
+     * Highest reward height on {@code anchorHash}'s own ancestry whose block is
+     * still the confirmed beacon at that height. A confirmed anchor answers with
+     * its own height; an unconfirmed beacon (the candidate block being validated,
+     * or a prefetched descendant of the confirmed head) walks back through its
+     * reward links only a bounded number of steps until it reaches the confirmed
+     * chain. Returns -1 when no such ancestor is provable, leaving the caller to
+     * fall back to the full walk.
+     */
+    private static long canonicalAnchorConfirmedHeight(Sha256Hash anchorHash, long anchorChainlength,
+            BlockStoreInterface store) throws BlockStoreException {
+        Long cached = CANONICAL_ANCHOR_HEIGHT_CACHE.get(anchorHash);
+        if (cached != null) {
+            return cached;
+        }
+        Sha256Hash cursor = anchorHash;
+        long cursorChainlength = anchorChainlength;
+        for (int steps = 0; steps < MAX_CANONICAL_ANCHOR_BACKTRACK
+                && cursor != null && cursorChainlength >= 0; steps++) {
+            net.bigtai.core.TXReward row = store.getRewardConfirmedAtHeight(cursorChainlength);
+            if (row != null && cursor.equals(row.getBlockHash())) {
+                if (CANONICAL_ANCHOR_HEIGHT_CACHE.size() >= CANONICAL_ANCESTRY_CACHE_MAX) {
+                    CANONICAL_ANCHOR_HEIGHT_CACHE.clear();
+                }
+                CANONICAL_ANCHOR_HEIGHT_CACHE.putIfAbsent(anchorHash, cursorChainlength);
+                return cursorChainlength;
+            }
+            try {
+                RewardStep step = rewardStep(cursor, store);
+                if (step.terminal()) {
+                    return -1L;
+                }
+                cursor = step.prevRewardHash();
+                if (cursor == null || Sha256Hash.ZERO_HASH.equals(cursor)) {
+                    return -1L;
+                }
+                cursorChainlength = cachedRewardChainlength(cursor, store);
+            } catch (BlockStoreException | VerificationException e) {
+                // Let the full walk raise the real missing-dependency error.
+                return -1L;
+            }
+        }
+        return -1L;
+    }
+
+    private record AncestryProof(Sha256Hash candidate, Sha256Hash anchor) {
+    }
+
+    private static final Set<AncestryProof> CANONICAL_ANCESTRY_CACHE =
+            ConcurrentHashMap.newKeySet();
+    private static final ConcurrentHashMap<Sha256Hash, Long> CANONICAL_ANCHOR_HEIGHT_CACHE =
+            new ConcurrentHashMap<>();
+    private static final int MAX_CANONICAL_ANCHOR_BACKTRACK = 4_096;
+    private static final int CANONICAL_ANCESTRY_CACHE_MAX = 50_000;
+
+    /** Reward chainlength using the memoized step when already resolved. */
+    private static long cachedRewardChainlength(Sha256Hash beaconHash, BlockStoreInterface store)
+            throws BlockStoreException {
+        RewardStep cached = REWARD_STEP_CACHE.get(beaconHash);
+        if (cached != null && !cached.terminal()) {
+            return cached.chainlength();
+        }
+        Long fast = FAST_REWARD_LENGTH_CACHE.get(beaconHash);
+        if (fast != null) {
+            return fast;
+        }
+        long resolved = beaconRewardChainlength(beaconHash, store);
+        if (resolved >= 0) {
+            // Reward chainlength of a beacon is immutable once assigned.
+            if (FAST_REWARD_LENGTH_CACHE.size() >= CANONICAL_ANCESTRY_CACHE_MAX) {
+                FAST_REWARD_LENGTH_CACHE.clear();
+            }
+            FAST_REWARD_LENGTH_CACHE.putIfAbsent(beaconHash, resolved);
+        }
+        return resolved;
+    }
+
+    private static final ConcurrentHashMap<Sha256Hash, Long> FAST_REWARD_LENGTH_CACHE =
+            new ConcurrentHashMap<>();
 
     /** The beacon's own reward-chainlength, from its header or the txreward row. */
     private static long beaconRewardChainlength(Sha256Hash beaconHash, BlockStoreInterface store)
@@ -882,6 +1020,22 @@ public final class SettlementReferences {
         if (candidateBeacon == null || anchor == null) {
             return false;
         }
+        if (candidateBeacon.equals(anchor)) {
+            return true;
+        }
+        // R-6 canonical fast path (see canonicalBeaconAncestry). A stop bound
+        // at or below the candidate's chainlength still admits the candidate;
+        // a higher bound must keep the bounded walk's early-exit semantics.
+        try {
+            long candidateChainlength = cachedRewardChainlength(candidateBeacon, store);
+            if (stopBelowChainlength < 0 || candidateChainlength + 1 >= stopBelowChainlength) {
+                if (canonicalBeaconAncestry(candidateBeacon, candidateChainlength, anchor, store)) {
+                    return true;
+                }
+            }
+        } catch (BlockStoreException | VerificationException e) {
+            // Fall through to the full walk, which raises the real dependency.
+        }
         Sha256Hash cursor = anchor;
         Set<Sha256Hash> visited = new LinkedHashSet<>();
         while (cursor != null && visited.add(cursor)) {
@@ -926,6 +1080,9 @@ public final class SettlementReferences {
     /** Clears the memoized reward-chain steps. Test isolation only. */
     public static void clearRewardStepCacheForTest() {
         REWARD_STEP_CACHE.clear();
+        CANONICAL_ANCESTRY_CACHE.clear();
+        CANONICAL_ANCHOR_HEIGHT_CACHE.clear();
+        FAST_REWARD_LENGTH_CACHE.clear();
     }
 
     /**
