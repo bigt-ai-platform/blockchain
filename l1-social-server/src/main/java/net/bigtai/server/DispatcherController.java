@@ -68,8 +68,13 @@ public class DispatcherController extends BaseDispatcherController {
 	 * Social-record ingestion: submitted transactions carrying a social.v1
 	 * MemoInfo payload are validated (schema v2) and converted to typed
 	 * UserData transactions (dataclassname="social.v1", data=record JSON).
-	 * This is the consensus-side gate; group membership state checks belong
-	 * in the confirmation handler as the social store matures.
+	 *
+	 * Group membership checks here are an <b>admission prefilter only</b>: they
+	 * read the confirmed group state and leave it untouched. The authoritative
+	 * transition happens when the block carrying the record is confirmed, on
+	 * every node, in {@link net.bigtai.l1.social.SocialGroupConfirmation} (which
+	 * vetoes the block when an op is not allowed by the state at that point of
+	 * the chain).
 	 */
 	private void promoteSocialRecord(Transaction tx, BlockStoreInterface store) throws Exception {
 		String recordJson;
@@ -99,12 +104,13 @@ public class DispatcherController extends BaseDispatcherController {
 				throw new IllegalArgumentException("unknown social type");
 			if (rec.get("from") == null || rec.get("to") == null)
 				throw new IllegalArgumentException("from/to required");
-			// consensus-side group membership state machine: unauthorized
-			// ops (non-admin kick, invite-only join, last-admin leave, ...)
-			// are rejected here — they never reach the mempool.
+			// group membership admission prefilter: unauthorized ops (non-admin
+			// kick, invite-only join, last-admin leave, ...) are rejected here so
+			// they never reach the mempool; the confirmed block re-validates them
+			// and moves the state.
 			String type = String.valueOf(rec.get("type"));
 			if (type.startsWith("social.group")) {
-				String err = socialGroupStore.apply(type,
+				String err = socialGroupStore.validate(type,
 						String.valueOf(rec.get("from")),
 						String.valueOf(rec.get("to")),
 						(String) rec.get("groupId"),

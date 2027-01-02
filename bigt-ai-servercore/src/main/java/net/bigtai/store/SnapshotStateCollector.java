@@ -87,8 +87,8 @@ public final class SnapshotStateCollector {
             "contractevent", "contracteventcancel", "contractresult", "evm_receipt",
             "matching", "multisign", "multisignaddress", "ordercancel", "orderresult",
             "paymultisign", "paymultisignaddress", "security_snapshot",
-            "security_entitlement", "spend_index", "stake_bond_burns", "stake_bonds",
-            "stake_deposits", "tokens", "userdata", "vault", "pos_state");
+            "security_entitlement", "social_group_ops", "spend_index", "stake_bond_burns",
+            "stake_bonds", "stake_deposits", "tokens", "userdata", "vault", "pos_state");
 
     private final BlockStoreInterface store;
     private final SnapshotStateRowSource rowSource;
@@ -557,6 +557,7 @@ public final class SnapshotStateCollector {
                 case "paymultisignaddress" -> decision = paymultisignaddressPredicate(ctx, rv);
                 case "security_snapshot" -> decision = securitySnapshotPredicate(ctx, rv);
                 case "security_entitlement" -> decision = securityEntitlementPredicate(ctx, rv);
+                case "social_group_ops" -> decision = ownerPredicate(ctx, rv.key("blockhash"));
                 case "spend_index" -> decision = spendIndexPredicate(ctx, rv);
                 case "stake_bond_burns" -> decision = stakeBondBurnsPredicate(ctx, rv);
                 case "stake_bonds" -> decision = stakeBondsPredicate(ctx, rv);

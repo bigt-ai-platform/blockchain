@@ -11,6 +11,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 import java.lang.reflect.Field;
+import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.PreparedStatement;
@@ -30,8 +31,13 @@ import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
 import org.postgresql.ds.PGSimpleDataSource;
 
+import net.bigtai.core.Block;
+import net.bigtai.core.BlockEvaluation;
+import net.bigtai.core.BlockType;
 import net.bigtai.core.Sha256Hash;
+import net.bigtai.core.Transaction;
 import net.bigtai.params.TestParams;
+import net.bigtai.server.core.BlockWrap;
 import net.bigtai.server.service.SnapshotServingSource;
 import net.bigtai.state.CoverageEntries;
 import net.bigtai.state.CoverageEntry;
@@ -46,41 +52,24 @@ import net.bigtai.store.SnapshotStateCollector;
 /**
  * L1 SOCIAL group state on the reset-snapshot path.
  *
- * The social chain keeps its group/membership state in {@code social_groups} /
- * {@code social_group_members} ({@link SocialGroupStore}), which the A.8
- * manifest classifies as <b>Node-local, not-in-root</b>
- * ({@code CLASS_NODE_LOCAL} / {@code WINDOW_NOT_IN_ROOT}). That matches the
- * code: the state machine runs at submission time
- * ({@code DispatcherController.promoteSocialRecord -> SocialGroupStore.apply})
- * as an admission gate, so the tables are a node-local cache of the admitted
- * social action stream, not snapshot-carried consensus state.
+ * <p>Group state is chain-derived: {@code social_group_ops} is an append-only
+ * log of the accepted {@code social.group*} records of confirmed blocks
+ * (keyed by {@code (blockhash, txindex)}, positioned by {@code chainlength}) and
+ * is classified <b>Include, full-state</b> in the A.8 manifest, so the snapshot
+ * root covers it and a reset snapshot carries it. The
+ * {@code social_groups}/{@code social_group_members} tables are the
+ * <b>Derived-recompute</b> projection of that log, and
+ * {@code social_group_projection} is the Node-local rebuild marker.</p>
  *
- * So a reset snapshot neither carries nor restores social group state, and
- * these tests pin that:
- *
- * <ul>
- *   <li>the manifest classification is Node-local/not-in-root and the manifest
- *       column lists still match the live {@link SocialGroupStore} DDL;</li>
- *   <li>the collector reads no social rows even when {@code module:social} is
- *       selected, so the module set and the state root do not depend on the
- *       local social cache;</li>
- *   <li>a snapshot import leaves the local social rows untouched (no wipe, no
- *       overlay from the snapshot).</li>
- * </ul>
- *
- * Note on the last point: plan §5.4 step 5 (A.10) requires an import to
- * <em>reset</em> Node-local caches to a clean state. The import implementation
- * today replaces only Include/Mixed domains (plus the Include/Mixed
- * {@code pos_state} services); Node-local tables such as {@code social_groups}
- * and Node-local services ({@code casper}, {@code duty}, …, and the
- * {@code floor_<C>} terminator seeding, R17/R24) are not touched yet. These
- * tests pin the current behaviour so that adding the reset is a deliberate,
- * visible change.
+ * <p>So every node derives the same group state from the same confirmed blocks,
+ * a node that joins from a reset snapshot rebuilds the same projection from the
+ * log the snapshot carried, and the mempool admission check never moves state.
+ * These tests pin exactly that.</p>
  *
  * PostgreSQL is required; the tests abort (skip) when no local server is
  * reachable, like the other {@code *DbTest} classes.
  */
-class SocialSnapshotNodeLocalDbTest {
+class SocialGroupSnapshotDbTest {
 
     private static final String HOST = System.getenv().getOrDefault("DB_HOSTNAME", "localhost");
     private static final String PORT = System.getenv().getOrDefault("DB_PORT", "5432");
@@ -125,12 +114,15 @@ class SocialSnapshotNodeLocalDbTest {
         final Connection conn;
         final PostgreSQLFullBlockStore store;
         final TestParams params;
+        final SocialGroupStore groups;
 
-        Site(String name, Connection conn, PostgreSQLFullBlockStore store, TestParams params) {
+        Site(String name, Connection conn, PostgreSQLFullBlockStore store, TestParams params,
+                SocialGroupStore groups) {
             this.name = name;
             this.conn = conn;
             this.store = store;
             this.params = params;
+            this.groups = groups;
         }
     }
 
@@ -155,9 +147,10 @@ class SocialSnapshotNodeLocalDbTest {
         params.setSlotsPerEpoch(8L);
         PostgreSQLFullBlockStore store = new PostgreSQLFullBlockStore(params, conn);
         store.create();
-        Site site = new Site(name, conn, store, params);
+        SocialGroupStore groups = socialGroupStore(name);
+        groups.createTables();
+        Site site = new Site(name, conn, store, params, groups);
         sites.add(site);
-        socialGroupStore(name).createTables();
         return site;
     }
 
@@ -199,22 +192,51 @@ class SocialSnapshotNodeLocalDbTest {
         return Sha256Hash.wrap(out);
     }
 
-    /** Two groups and four member rows in the local social cache. */
-    private static void seedSocialCache(SocialGroupStore groups) throws Exception {
-        assertNull(groups.apply("social.group-create", ALICE, "group-alpha", "group-alpha", "open"),
-                "group-alpha must be created");
-        assertNull(groups.apply("social.group-create", BOB, "group-beta", "group-beta", "approval"),
-                "group-beta must be created");
-        assertNull(groups.apply("social.group-join", CAROL, null, "group-alpha", null),
-                "carol must join the open group");
-        assertNull(groups.apply("social.group-invite", ALICE, DAVE, "group-alpha", null),
-                "dave must be invited to group-alpha");
+    /** A block whose transactions carry the given social.group records, in order. */
+    private static BlockWrap block(TestParams params, Sha256Hash prev, String... records) {
+        Block b = new Block(params);
+        b.setBlockType(BlockType.BLOCKTYPE_TRANSFER);
+        b.setPrevBlockHash(prev);
+        b.setPrevBranchBlockHash(Sha256Hash.ZERO_HASH);
+        for (String record : records) {
+            Transaction tx = new Transaction(params);
+            tx.setDataClassName("SocialRecord");
+            tx.setData(record.getBytes(StandardCharsets.UTF_8));
+            b.addTransaction(tx);
+        }
+        return new BlockWrap(b, BlockEvaluation.buildInitial(b), params);
     }
 
-    /** A deliberately different local cache, to prove it does not move the root. */
-    private static void seedOtherSocialCache(SocialGroupStore groups) throws Exception {
-        assertNull(groups.apply("social.group-create", STALE, "group-stale", "group-stale", "open"),
-                "group-stale must be created");
+    private static String record(String type, String from, String to, String groupId,
+            String policy) {
+        StringBuilder sb = new StringBuilder("{");
+        sb.append("\"type\":\"").append(type).append("\",");
+        sb.append("\"from\":\"").append(from).append("\",");
+        if (to != null) {
+            sb.append("\"to\":\"").append(to).append("\",");
+        }
+        if (groupId != null) {
+            sb.append("\"groupId\":\"").append(groupId).append("\",");
+        }
+        if (policy != null) {
+            sb.append("\"policy\":\"").append(policy).append("\",");
+        }
+        sb.append("\"ts\":1}");
+        return sb.toString();
+    }
+
+    /** Logs two groups, one join and one invite through the confirmed-op path. */
+    private static void seedConfirmedOps(Site site) throws Exception {
+        byte[] b1 = hash(101).getBytes();
+        byte[] b2 = hash(102).getBytes();
+        assertNull(site.groups.applyConfirmed(b1, 0, 10L, "social.group-create", ALICE,
+                "group-alpha", "group-alpha", "open"), "group-alpha must be confirmed");
+        assertNull(site.groups.applyConfirmed(b1, 1, 10L, "social.group-join", CAROL, null,
+                "group-alpha", null), "carol must join group-alpha");
+        assertNull(site.groups.applyConfirmed(b2, 0, 11L, "social.group-create", BOB,
+                "group-beta", "group-beta", "approval"), "group-beta must be confirmed");
+        assertNull(site.groups.applyConfirmed(b2, 1, 11L, "social.group-invite", ALICE, DAVE,
+                "group-alpha", null), "dave must be invited to group-alpha");
     }
 
     private static Map<String, List<String>> socialRows(Connection conn) throws SQLException {
@@ -225,6 +247,12 @@ class SocialSnapshotNodeLocalDbTest {
                 "SELECT group_id, member_hash, member_did, role, status"
                         + " FROM social_group_members ORDER BY group_id, member_hash"));
         return out;
+    }
+
+    private static List<String> opRows(Connection conn) throws SQLException {
+        return rows(conn, "SELECT encode(blockhash,'hex'), txindex, chainlength, op_type, from_did,"
+                + " to_ref, group_id, policy FROM social_group_ops"
+                + " ORDER BY chainlength, txindex, blockhash");
     }
 
     private static List<String> rows(Connection conn, String sql) throws SQLException {
@@ -326,10 +354,16 @@ class SocialSnapshotNodeLocalDbTest {
         }
     }
 
-    /** Minimal chain at the checkpoint: the collector only needs the checkpoint's ancestry. */
+    /**
+     * Minimal chain at the checkpoint: the collector only needs the checkpoint's
+     * ancestry. The two confirmed op blocks (chainlength 10 and 11) are
+     * ancestors of the checkpoint, so their ops are in the root at C.
+     */
     private static void seedChain(Connection conn, Sha256Hash checkpoint, Sha256Hash genesis)
             throws SQLException {
-        insertBlock(conn, checkpoint, 100L, "BLOCKTYPE_BEACON", 0L, genesis);
+        insertBlock(conn, checkpoint, 100L, "BLOCKTYPE_BEACON", 0L, hash(102));
+        insertBlock(conn, hash(102), 11L, "BLOCKTYPE_BEACON", 0L, hash(101));
+        insertBlock(conn, hash(101), 10L, "BLOCKTYPE_BEACON", 0L, genesis);
         insertBlock(conn, genesis, 0L, "BLOCKTYPE_BLOCK", -1L, Sha256Hash.ZERO_HASH);
         insertAnchor(conn, checkpoint);
         insertOutput(conn, hash(23), 0L, checkpoint);
@@ -338,8 +372,10 @@ class SocialSnapshotNodeLocalDbTest {
     private static BlockStoreInterface mockStore(Sha256Hash checkpoint, Sha256Hash genesis)
             throws Exception {
         BlockStoreInterface store = mock(BlockStoreInterface.class);
-        Map<Sha256Hash, Long> cl = Map.of(checkpoint, 100L, genesis, 0L);
-        Map<Sha256Hash, Sha256Hash> prev = Map.of(checkpoint, genesis);
+        Map<Sha256Hash, Long> cl = Map.of(checkpoint, 100L, hash(102), 11L, hash(101), 10L,
+                genesis, 0L);
+        Map<Sha256Hash, Sha256Hash> prev = Map.of(checkpoint, hash(102), hash(102), hash(101),
+                hash(101), genesis);
         when(store.getRewardChainLength(any())).thenAnswer(
                 inv -> cl.getOrDefault((Sha256Hash) inv.getArgument(0), -1L));
         when(store.getRewardPrevBlockHash(any())).thenAnswer(
@@ -394,48 +430,54 @@ class SocialSnapshotNodeLocalDbTest {
     }
 
     // ------------------------------------------------------------------
-    // Tests
+    // Tests: coverage manifest
     // ------------------------------------------------------------------
 
     /**
-     * The manifest must classify the social tables Node-local / not-in-root.
-     * An Include or Mixed classification would pull the node-local social
-     * cache into the immutable root, so every social node would have to agree
-     * on a cache built from the actions it happened to admit.
+     * The op log must be Include/full-state (it is the snapshot-carried social
+     * state) and the projection must stay out of the root (it is recomputed from
+     * the log, so two nodes with different local projections still agree).
      */
     @Test
-    void socialTablesAreNodeLocalAndNotInTheRoot() {
+    void manifestClassifiesOpsAsIncludeAndProjectionAsDerived() {
         Map<String, CoverageEntry> entries = new LinkedHashMap<>();
         for (CoverageEntry e : CoverageEntries.allEntries()) {
             if ("social".equals(e.module())) {
                 entries.put(e.name(), e);
             }
         }
-        assertEquals(List.of("social_group_members", "social_groups"),
-                new ArrayList<>(entries.keySet()),
-                "the manifest must carry exactly the two social tables");
-        for (CoverageEntry e : entries.values()) {
-            assertEquals(CoverageEntry.KIND_TABLE, e.kind(), e.name());
-            assertEquals(CoverageEntry.CLASS_NODE_LOCAL, e.classCode(),
-                    e.name() + " must stay Node-local (not snapshot-carried state)");
-            assertEquals(CoverageEntry.WINDOW_NOT_IN_ROOT, e.windowPolicy(), e.name());
-            assertEquals("module:social", e.namespace(), e.name());
+        assertEquals(List.of("social_group_members", "social_group_ops", "social_group_projection",
+                "social_groups"), new ArrayList<>(entries.keySet()),
+                "the manifest must carry exactly the four social tables");
+
+        CoverageEntry ops = entries.get("social_group_ops");
+        assertEquals(CoverageEntry.KIND_TABLE, ops.kind());
+        assertEquals(CoverageEntry.CLASS_INCLUDE, ops.classCode(), "the op log is snapshot state");
+        assertEquals(CoverageEntry.WINDOW_FULL_STATE, ops.windowPolicy(),
+                "every op at or below C is carried, so a snapshot node can rebuild the projection");
+        assertEquals("module:social", ops.namespace());
+        assertEquals(List.of("blockhash", "txindex"), ops.keyColumns());
+        assertEquals(List.of("chainlength", "op_type", "from_did", "to_ref", "group_id", "policy"),
+                ops.includedColumns());
+
+        for (String derived : List.of("social_groups", "social_group_members")) {
+            CoverageEntry e = entries.get(derived);
+            assertEquals(CoverageEntry.CLASS_DERIVED, e.classCode(),
+                    derived + " must stay Derived-recompute (rebuilt from the op log)");
+            assertEquals(CoverageEntry.WINDOW_NOT_IN_ROOT, e.windowPolicy(), derived);
         }
-        // The exclusion comes from the classification, not from a missing
-        // module selection: a default collector selects module:social.
+        CoverageEntry marker = entries.get("social_group_projection");
+        assertEquals(CoverageEntry.CLASS_NODE_LOCAL, marker.classCode(), "marker is Node-local");
+        assertEquals(CoverageEntry.WINDOW_NOT_IN_ROOT, marker.windowPolicy());
+
         assertTrue(SnapshotStateCollector.defaultSelectedModules().contains("social"),
                 "module:social is selected by default");
     }
 
-    /**
-     * The manifest column lists for the social tables must still match the live
-     * {@link SocialGroupStore} DDL. The manifest is the coverage contract: a
-     * social column that is neither listed nor deliberately excluded is an
-     * uncovered column, and the fix is a manifest update, not a silent drift.
-     */
+    /** The manifest column lists must match the live social DDL. */
     @Test
-    void manifestSocialColumnsMatchTheSocialSchema() throws Exception {
-        Site site = site("bigtangle_social_node_local_manifest_it");
+    void manifestColumnsMatchTheSocialSchema() throws Exception {
+        Site site = site("bigtangle_social_snapshot_columns_it");
         Map<String, TreeSet<String>> manifest = new LinkedHashMap<>();
         for (CoverageEntry e : CoverageEntries.allEntries()) {
             if (!"social".equals(e.module()) || e.kind() != CoverageEntry.KIND_TABLE) {
@@ -453,9 +495,7 @@ class SocialSnapshotNodeLocalDbTest {
             }
             manifest.put(e.name(), columns);
         }
-        assertEquals(List.of("social_group_members", "social_groups"),
-                new ArrayList<>(manifest.keySet()));
-
+        assertEquals(4, manifest.size());
         for (Map.Entry<String, TreeSet<String>> e : manifest.entrySet()) {
             TreeSet<String> live = new TreeSet<>();
             try (PreparedStatement ps = site.conn.prepareStatement(
@@ -468,113 +508,192 @@ class SocialSnapshotNodeLocalDbTest {
                     }
                 }
             }
-            assertFalse(live.isEmpty(), "social DDL must be present in the scratch database");
+            assertFalse(live.isEmpty(), "social DDL must exist for " + e.getKey());
             assertEquals(live, e.getValue(), "manifest vs live columns for " + e.getKey());
         }
     }
 
-    /**
-     * Even with module:social selected, the collector emits no social leaves
-     * and no social row counts: the local social cache is not snapshot state.
-     */
+    // ------------------------------------------------------------------
+    // Tests: snapshot content
+    // ------------------------------------------------------------------
+
+    /** The snapshot carries the op log and nothing from the derived projection. */
     @Test
-    void collectorReadsNoSocialRows() throws Exception {
+    void collectorCarriesTheOpLogAndNotTheProjection() throws Exception {
         Sha256Hash checkpoint = hash(20);
         Sha256Hash genesis = hash(21);
-        Site src = site("bigtangle_social_node_local_src_it");
+        Site src = site("bigtangle_social_snapshot_collect_it");
         seedChain(src.conn, checkpoint, genesis);
-        seedSocialCache(socialGroupStore(src.name));
+        seedConfirmedOps(src);
         assertEquals(2, socialRows(src.conn).get("social_groups").size(),
-                "the local social cache must be non-empty for this test to mean anything");
+                "the projection must show both groups before collecting");
+        assertEquals(4, opRows(src.conn).size());
 
         SnapshotStateCollector.Result result = collect(src, checkpoint, genesis);
 
         List<StateTree.Leaf> social = result.moduleLeaves().get("social");
-        assertTrue(social == null || social.isEmpty(),
-                "module:social must contribute no leaves, got " + (social == null ? 0 : social.size()));
-        assertNull(result.rowCounts().get("social_groups"), "social_groups must not be read");
-        assertNull(result.rowCounts().get("social_group_members"),
-                "social_group_members must not be read");
-        // The collect itself still worked: the built-in modules are populated.
-        assertFalse(result.moduleLeaves().isEmpty(), "core modules must still be collected");
-        assertTrue(result.rowCounts().getOrDefault("blocks", 0L) > 0L, "blocks are collected");
+        assertNotNull(social, "module:social must be in the snapshot, modules="
+                + result.moduleLeaves().keySet());
+        assertEquals(4, social.size(), "one leaf per confirmed social group op");
+        assertEquals(4L, result.rowCounts().get("social_group_ops"));
+        assertNull(result.rowCounts().get("social_groups"), "the projection is not snapshot state");
+        assertNull(result.rowCounts().get("social_group_members"));
+        assertNull(result.rowCounts().get("social_group_projection"));
+
+        SnapshotStateCollector.Result again = collect(src, checkpoint, genesis);
+        assertSameLeaves(result.moduleLeaves(), again.moduleLeaves(), "social op leaves");
     }
 
     /**
-     * Two social nodes with different local social caches collect byte-identical
-     * leaves and row counts. That is what makes the state root a consensus
-     * value: it does not depend on which social actions a node admitted.
+     * An op from a block that is not on the ancestry at C (a side branch, here
+     * chainlength 12 with no path to the checkpoint) is not part of the snapshot:
+     * the state root is a function of the confirmed chain at C, not of the local
+     * log contents.
      */
     @Test
-    void socialCacheDoesNotChangeTheCollectedState() throws Exception {
-        Sha256Hash checkpoint = hash(30);
-        Sha256Hash genesis = hash(31);
+    void collectorExcludesOpsFromBlocksOffTheAncestry() throws Exception {
+        Sha256Hash checkpoint = hash(20);
+        Sha256Hash genesis = hash(21);
+        Site src = site("bigtangle_social_snapshot_branch_it");
+        seedChain(src.conn, checkpoint, genesis);
+        seedConfirmedOps(src);
+        // A confirmed-but-not-ancestor block (side branch) with its own op.
+        assertNull(src.groups.applyConfirmed(hash(103).getBytes(), 0, 12L, "social.group-create",
+                STALE, "group-stale", "group-stale", "open"));
 
-        Site one = site("bigtangle_social_node_local_one_it");
-        seedChain(one.conn, checkpoint, genesis);
-        seedSocialCache(socialGroupStore(one.name));
-
-        Site two = site("bigtangle_social_node_local_two_it");
-        seedChain(two.conn, checkpoint, genesis);
-        seedOtherSocialCache(socialGroupStore(two.name));
-
-        assertFalse(socialRows(one.conn).equals(socialRows(two.conn)),
-                "the two local caches must differ for this test to mean anything");
-
-        SnapshotStateCollector.Result r1 = collect(one, checkpoint, genesis);
-        SnapshotStateCollector.Result r2 = collect(two, checkpoint, genesis);
-        assertSameLeaves(r1.moduleLeaves(), r2.moduleLeaves(), "social cache independence");
-        assertEquals(r1.rowCounts(), r2.rowCounts(), "row counts must not depend on the cache");
+        SnapshotStateCollector.Result result = collect(src, checkpoint, genesis);
+        assertEquals(4L, result.rowCounts().get("social_group_ops"),
+                "an op from a side-branch block must not enter the snapshot at C");
+        assertEquals(4, result.moduleLeaves().get("social").size());
     }
 
+    // ------------------------------------------------------------------
+    // Tests: import + rebuild
+    // ------------------------------------------------------------------
+
     /**
-     * A snapshot import replaces every Include/Mixed domain it carries and, in
-     * the current implementation, leaves the node-local social cache alone: the
-     * local rows are neither wiped by the empty-domain pass nor overwritten by
-     * the snapshot. The plan (A.10 step 5) wants Node-local caches reset on
-     * import; when that lands this test flips to "the cache is cleared".
+     * A reset snapshot restores the op log and a fresh node rebuilds exactly the
+     * same group state from it, dropping any projection it had locally.
      */
     @Test
-    void snapshotImportLeavesTheSocialCacheUntouched() throws Exception {
+    void snapshotImportRestoresSocialGroupState() throws Exception {
         Sha256Hash checkpoint = hash(40);
         Sha256Hash genesis = hash(41);
 
-        Site src = site("bigtangle_social_node_local_import_src_it");
+        Site src = site("bigtangle_social_snapshot_src_it");
         seedChain(src.conn, checkpoint, genesis);
-        seedSocialCache(socialGroupStore(src.name));
+        seedConfirmedOps(src);
+        Map<String, List<String>> expected = socialRows(src.conn);
+        List<String> expectedOps = opRows(src.conn);
+        assertEquals(4, expectedOps.size());
         SnapshotStateCollector.Result result = collect(src, checkpoint, genesis);
         List<StagedRow> rows = stagedRows(result.moduleLeaves());
-        assertFalse(rows.isEmpty(), "the snapshot must carry state");
-        assertTrue(rows.stream().noneMatch(r -> r.domain.startsWith("social")),
-                "no staged domain may be a social table: "
-                        + rows.stream().map(r -> r.domain).distinct().toList());
+        assertTrue(rows.stream().anyMatch(r -> "social_group_ops".equals(r.domain)),
+                "the op log must be a staged domain");
 
-        Site dst = site("bigtangle_social_node_local_import_dst_it");
-        // A different chain (its own row that the snapshot does not have) and a
-        // different local social cache.
+        Site dst = site("bigtangle_social_snapshot_dst_it");
+        // A joined node: own chain, own (stale) local projection, empty log.
         insertBlock(dst.conn, hash(90), 5L, "BLOCKTYPE_BLOCK", 1L, Sha256Hash.ZERO_HASH);
-        seedOtherSocialCache(socialGroupStore(dst.name));
-        Map<String, List<String>> cacheBefore = socialRows(dst.conn);
-        assertEquals(1, count(dst.conn, "blocks WHERE chainlength = 5"),
-                "the destination chain must have its own block for this test to mean anything");
-        assertEquals(0, count(dst.conn, "blocks WHERE chainlength = 100"));
+        assertNull(dst.groups.apply("social.group-create", STALE, "group-stale", "group-stale",
+                "open"), "stale local group");
+        assertEquals(1, socialRows(dst.conn).get("social_groups").size());
+        assertEquals(0, opRows(dst.conn).size());
 
         PostgreSQLSnapshotImportStore importer = new PostgreSQLSnapshotImportStore(dst.store);
         byte[] snapshotId = hash(77).getBytes();
         importer.stage(snapshotId, rows);
         importer.swapStaged(snapshotId, checkpoint.getBytes(), 100L);
 
-        // The import really ran: the Include domains came from the snapshot...
+        assertEquals(expectedOps, opRows(dst.conn), "the snapshot must carry the op log");
         assertEquals(1, count(dst.conn, "blocks WHERE chainlength = 100"),
                 "the checkpoint block must come from the snapshot");
         assertEquals(0, count(dst.conn, "blocks WHERE chainlength = 5"),
                 "the destination's own block must be replaced by the snapshot state");
-        assertEquals(1L, count(dst.conn, "snapshot_apply_state"),
-                "the applied marker must be written");
-        // ...and the node-local social cache is exactly as it was. (Plan A.10
-        // step 5 wants it reset; today the import does not touch Node-local
-        // tables, so this assertion pins that gap.)
-        assertEquals(cacheBefore, socialRows(dst.conn),
-                "the node-local social cache must survive a snapshot import unchanged");
+
+        // The projection is derived: rebuilding from the imported log must
+        // reproduce the source node's group state exactly (stale group gone).
+        dst.groups.ensureProjection();
+        assertEquals(expected, socialRows(dst.conn),
+                "a snapshot node must derive the same group state as the source node");
+    }
+
+    // ------------------------------------------------------------------
+    // Tests: confirmation path
+    // ------------------------------------------------------------------
+
+    /**
+     * Confirmed blocks move the state, the same block re-confirmed is a no-op,
+     * an unconfirmed block unwinds, and two nodes given the same blocks in
+     * chainlength order end up with identical state and identical op logs.
+     */
+    @Test
+    void confirmationAppliesIdempotentlyUnwindsAndIsDeterministic() throws Exception {
+        TestParams params = new TestParams();
+        Site one = site("bigtangle_social_confirm_one_it");
+        Site two = site("bigtangle_social_confirm_two_it");
+        SocialGroupConfirmation extOne = new SocialGroupConfirmation(one.groups);
+        SocialGroupConfirmation extTwo = new SocialGroupConfirmation(two.groups);
+
+        BlockWrap b1 = block(params, hash(200),
+                record("social.group-create", ALICE, "group-alpha", "group-alpha", "open"),
+                record("social.group-join", CAROL, null, "group-alpha", null));
+        BlockWrap b2 = block(params, hash(201),
+                record("social.group-invite", ALICE, DAVE, "group-alpha", null));
+
+        assertTrue(extOne.checkPreConfirm(null, b1, 10L, null), "b1 ops are valid");
+        // Confirmation order is chainlength order on every node.
+        extOne.confirmBlock(null, b1, true, 10L, null);
+        extTwo.confirmBlock(null, b1, true, 10L, null);
+        extOne.confirmBlock(null, b1, true, 10L, null); // re-confirm: must be a no-op
+        assertEquals(2, opRows(one.conn).size(), "re-confirming a block must not re-log its ops");
+        extOne.confirmBlock(null, b2, true, 11L, null);
+        extTwo.confirmBlock(null, b2, true, 11L, null);
+
+        Map<String, List<String>> stateOne = socialRows(one.conn);
+        assertEquals(stateOne, socialRows(two.conn),
+                "both nodes must derive the same group state from the same blocks");
+        assertEquals(opRows(one.conn), opRows(two.conn), "identical op logs");
+
+        // Unconfirming unwinds highest-first (children before parents), which is
+        // the order the log replay depends on.
+        extOne.confirmBlock(null, b2, false, 11L, null);
+        extOne.confirmBlock(null, b1, false, 10L, null);
+        assertEquals(List.of(), opRows(one.conn), "the unwound blocks' ops are dropped");
+        assertEquals(List.of(), socialRows(one.conn).get("social_groups"),
+                "the projection is rebuilt from the remaining log");
+
+        // And the invalid op is refused before it can move anything.
+        extOne.confirmBlock(null, b1, true, 10L, null);
+        BlockWrap bad = block(params, hash(202),
+                record("social.group-kick", CAROL, ALICE, "group-alpha", null));
+        assertFalse(extOne.checkPreConfirm(null, bad, 12L, null),
+                "a non-admin kick must veto the block");
+        assertEquals(2, opRows(one.conn).size(), "a vetoed block logs nothing");
+    }
+
+    /** The mempool admission check reads state and never moves it. */
+    @Test
+    void admissionValidationDoesNotMoveState() throws Exception {
+        Site site = site("bigtangle_social_admission_it");
+        assertNull(site.groups.validate("social.group-create", ALICE, "group-alpha", "group-alpha",
+                "open"), "a fresh group-create is acceptable");
+        assertEquals(0, opRows(site.conn).size(), "admission must not log an op");
+        assertEquals(List.of(), socialRows(site.conn).get("social_groups"),
+                "admission must not move the projection");
+
+        // A real confirmed op, then the same admission check must reject a repeat.
+        assertNull(site.groups.applyConfirmed(hash(301).getBytes(), 0, 10L, "social.group-create",
+                ALICE, "group-alpha", "group-alpha", "open"));
+        assertEquals("group already exists",
+                site.groups.validate("social.group-create", ALICE, "group-alpha", "group-alpha",
+                        "open"));
+        assertEquals("group already exists",
+                site.groups.validateBlock(List.of(
+                        new SocialGroupStore.Op(0, "social.group-create", ALICE, "group-2",
+                                "group-2", "open"),
+                        new SocialGroupStore.Op(1, "social.group-create", ALICE, "group-2",
+                                "group-2", "open"))),
+                "later ops in a block see the effect of earlier ones");
+        assertEquals(1, opRows(site.conn).size());
     }
 }

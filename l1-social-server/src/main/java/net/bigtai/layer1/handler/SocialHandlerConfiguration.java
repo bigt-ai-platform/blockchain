@@ -18,6 +18,7 @@ import net.bigtai.core.BlockType;
 import net.bigtai.params.NetworkParameters;
 import net.bigtai.server.config.BlockTypeHandlerRegistryConfiguration;
 import net.bigtai.server.service.base.ServiceBase;
+import net.bigtai.server.service.base.handler.BlockConfirmationExtensionRegistry;
 import net.bigtai.server.service.base.handler.BlockTypeHandler;
 import net.bigtai.server.service.base.handler.BlockTypeHandlerRegistry;
 
@@ -40,8 +41,15 @@ public class SocialHandlerConfiguration {
     @Autowired
     private BridgeConfiguration bridgeConfiguration;
 
+    @Autowired
+    private net.bigtai.l1.social.SocialGroupStore socialGroupStore;
+
     @PostConstruct
     public void registerHandlers() throws Exception {
+        // Group state is derived from confirmed blocks (the records ride in
+        // ordinary TRANSFER blocks, so there is no block type to hang it off).
+        BlockConfirmationExtensionRegistry.register(
+                new net.bigtai.l1.social.SocialGroupConfirmation(socialGroupStore));
         // Main chains validate against the key shipped with the build; a TEST
         // chain takes the configured bridge key instead (see ChainIssuanceKey).
         String issuancePubKeyHex = ChainIssuanceKey.resolve(networkParameters,

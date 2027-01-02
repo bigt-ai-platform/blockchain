@@ -765,7 +765,8 @@ final class SnapshotTableDomainWriter {
             case "txreward" -> rules.put("confirmed", ExcludedRule.constant(true));
             // Tables with no excluded physical columns.
             case "multisign", "outputsmulti", "paymultisign", "security_entitlement",
-                    "spend_index", "stake_bond_burns", "stake_bonds", "vault" -> {
+                    "social_group_ops", "spend_index", "stake_bond_burns", "stake_bonds",
+                    "vault" -> {
             }
             default -> throw new BlockStoreException(
                     "no excluded-column rules for table domain " + table);

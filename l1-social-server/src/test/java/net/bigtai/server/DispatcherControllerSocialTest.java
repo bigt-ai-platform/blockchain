@@ -27,8 +27,9 @@ import net.bigtai.utils.Json;
  * Layer-specific ingestion gate of the L1-SOCIAL DispatcherController:
  * promoteSocialRecord must accept typed SocialRecord payloads and legacy
  * social.v1 MemoInfo memos, promote them to the typed data-class form, and
- * delegate group ops to the SocialGroupStore state machine (rejections here
- * never reach the mempool).
+ * check group ops against the confirmed SocialGroupStore state (rejections
+ * here never reach the mempool). The check is read-only: the state moves when
+ * the block carrying the record is confirmed (SocialGroupConfirmation).
  */
 public class DispatcherControllerSocialTest {
 
@@ -66,6 +67,19 @@ public class DispatcherControllerSocialTest {
         Field f = Transaction.class.getDeclaredField("memo");
         f.setAccessible(true);
         f.set(tx, memo);
+    }
+
+    private int opSeq = 0;
+
+    /** Confirms one group op through the chain-derived store (block + position). */
+    private void confirm(String type, String from, String to, String groupId, String policy)
+            throws Exception {
+        opSeq++;
+        // unique per op: the (blockhash, txindex) key is the op identity, and the
+        // H2 database is shared by every test in this class
+        byte[] blockhash = java.security.MessageDigest.getInstance("SHA-256").digest(
+                (UUID.randomUUID() + ":" + opSeq).getBytes(StandardCharsets.UTF_8));
+        assertNull(groupStore.applyConfirmed(blockhash, 0, opSeq, type, from, to, groupId, policy));
     }
 
     private void promote(Transaction tx) throws Exception {
@@ -187,7 +201,7 @@ public class DispatcherControllerSocialTest {
     // ── group ops delegated to the consensus store ──────────────────────────
 
     @Test
-    public void testGroupCreateAppliedThroughController() throws Exception {
+    public void testGroupCreateIsCheckedAtAdmissionButAppliedAtConfirmation() throws Exception {
         String g = gid();
         Transaction tx = tx();
         tx.setDataClassName("SocialRecord");
@@ -195,17 +209,22 @@ public class DispatcherControllerSocialTest {
                 .getBytes(StandardCharsets.UTF_8));
         promote(tx);
 
-        // the state machine saw the create: bob can join, nobody re-creates
-        assertNull(groupStore.apply("social.group-join", "did:bob", g, g, null));
+        // admission only checks: the create is not in the confirmed state yet,
+        // so a join still sees an unknown group
+        assertEquals("unknown group", groupStore.validate("social.group-join", "did:bob", g, g, null));
+
+        // the confirmed block applies it; then bob can join, nobody re-creates
+        confirm("social.group-create", "did:alice", g, null, "open");
+        assertNull(groupStore.validate("social.group-join", "did:bob", g, g, null));
         assertEquals("group already exists",
-                groupStore.apply("social.group-create", "did:alice", g, null, "open"));
+                groupStore.validate("social.group-create", "did:alice", g, null, "open"));
     }
 
     @Test
     public void testUnauthorizedGroupOpRejectedBeforeMempool() throws Exception {
         String g = gid();
-        groupStore.apply("social.group-create", "did:alice", g, null, "open");
-        groupStore.apply("social.group-join", "did:bob", g, g, null);
+        confirm("social.group-create", "did:alice", g, null, "open");
+        confirm("social.group-join", "did:bob", g, g, null);
 
         Transaction tx = tx();
         tx.setDataClassName("SocialRecord");
@@ -218,7 +237,7 @@ public class DispatcherControllerSocialTest {
     @Test
     public void testGroupJoinRejectedThroughMemoPath() throws Exception {
         String g = gid();
-        groupStore.apply("social.group-create", "did:alice", g, null, "invite");
+        confirm("social.group-create", "did:alice", g, null, "invite");
 
         String record = json(Map.of("type", "social.group-join", "from", "did:bob", "to", g, "groupId", g));
         Transaction tx = tx();

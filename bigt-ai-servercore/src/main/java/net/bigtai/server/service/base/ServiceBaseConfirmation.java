@@ -73,6 +73,8 @@ import net.bigtai.server.core.ConflictPoint;
 import net.bigtai.server.data.SolidityState;
 import net.bigtai.server.data.TransactionStatus;
 import net.bigtai.server.data.TransactionStatusRecord;
+import net.bigtai.server.service.base.handler.BlockConfirmationExtension;
+import net.bigtai.server.service.base.handler.BlockConfirmationExtensionRegistry;
 import net.bigtai.server.service.base.handler.ContractConnectSupport;
 import net.bigtai.server.service.base.handler.ContractExecutionExtension;
 import net.bigtai.server.service.base.handler.ContractExecutionExtensionRegistry;
@@ -2685,12 +2687,33 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 			}
 		}
 
+		// Block-type-independent confirmation extensions: state that is derived
+		// from the transaction data of an ordinary block (not from a dedicated
+		// block type) is validated here so the veto is consensus-enforced, and
+		// applied/unwound once per block below.
+		if (confirmation) {
+			for (BlockConfirmationExtension extension : BlockConfirmationExtensionRegistry.extensions()) {
+				if (!extension.checkPreConfirm(this, block, chainlength, blockStore)) {
+					applyPreConfirmVeto(block, blockStore, true, effectiveBeacon);
+					return;
+				}
+			}
+		}
+
 		if (confirmation) {
 			confirmBlockTransactionSpentBatch(block.getBlock(), chainlength, effectiveBeacon, blockStore);
 		} else {
 			for (final Transaction tx : block.getBlock().getTransactions()) {
 				confirmTransactionSpent(block.getBlock(), false, tx, blockStore, effectiveBeacon);
 			}
+		}
+		// Apply/unwind the block-type-independent extensions before the type
+		// dispatch: the handler branch below returns, and a module extension must
+		// see every block of the confirmed chain prefix in chainlength order.
+		// Confirmations are batched in chainlength order, so the previous block's
+		// effect is applied before this block's is validated.
+		for (BlockConfirmationExtension extension : BlockConfirmationExtensionRegistry.extensions()) {
+			extension.confirmBlock(this, block, confirmation, chainlength, blockStore);
 		}
 		// Layer strategy: delegate to a registered handler if present.
 		if (handlerFor(block.getBlock().getBlockType()).isPresent()) {

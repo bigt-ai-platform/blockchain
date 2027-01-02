@@ -243,15 +243,19 @@ nothing is verified, and nothing is reported as a mismatch. Verifying SOCIAL's
 L0 history would first need the light client (or another recorded L0 checkpoint
 source) on that chain.
 
-SOCIAL's own group state (`social_groups`, `social_group_members`) is not part
-of this history at all: the A.8 manifest classifies both tables **Node-local,
-not-in-root** (they are the submission-time admission cache written by
-`DispatcherController.promoteSocialRecord -> SocialGroupStore.apply`), so a
-reset snapshot neither carries nor restores them and they never enter the state
-root. The simulator therefore does not simulate them. The classification, the
-root independence from the local cache, and the current import behaviour are
-pinned by `l1-social-server` `SocialSnapshotNodeLocalDbTest` (5 tests, local
-PostgreSQL); plan §5.4 step 5 still owes the Node-local reset on import.
+SOCIAL's own group state is chain-derived (plan R6a, §16.35, 2027-01-02):
+`social_group_ops` is an Include/full-state log of the accepted `social.group*`
+records of confirmed blocks (keyed `(blockhash, txindex)`, positioned by
+`chainlength`), the `social_groups`/`social_group_members` tables are its
+Derived-recompute projection, and the log is written at block confirmation
+(`SocialGroupConfirmation`, a `BlockConfirmationExtension`), never at admission.
+So every node derives the same group state from the same blocks and a reset
+snapshot carries the log and rebuilds the projection from it. The simulator
+still does not simulate group state (it rebuilds the reward chain only);
+`l1-social-server` `SocialGroupSnapshotDbTest` (7 tests, local PostgreSQL) and
+servercore `BlockConfirmationExtensionDispatchTest` (3 tests) pin the
+classification, the collected log, the import + rebuild round trip and the
+confirmation semantics.
 
 **The generation L1 actually tracks (genesis `f404fc2e…`, snapshot
 `/root/backups/layer0-fresh-s2001-20261226T101439Z.sql.gz`, chainlength

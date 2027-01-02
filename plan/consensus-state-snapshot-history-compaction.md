@@ -1,7 +1,7 @@
 # Consensus state snapshots, history compaction and prod-reset integration
 
 **Status: plan only. No code, no running-chain change.**
-Date: 2026-12-23. Revised: 2026-12-27 (second review pass), 2026-12-28 (third through fourteenth review passes), 2026-12-30 (snapshot review C1-C7), 2027-01-02 (R28 snapshot cadence, floor advance and retention; §5.3.1 measured baseline).
+Date: 2026-12-23. Revised: 2026-12-27 (second review pass), 2026-12-28 (third through fourteenth review passes), 2026-12-30 (snapshot review C1-C7), 2027-01-02 (R28 snapshot cadence, floor advance and retention; §5.3.1 measured baseline; R6a and §16.35 L1 SOCIAL group state reclassified from Node-local to chain-derived).
 Review baseline: `plan/consensus-state-snapshot-history-compaction-review.md` inspected
 `3dfe81826` (2026-12-23). This revision was fact-checked against
 `bfa404d11` (2026-12-27) and re-checked in the tree at plan revision commit
@@ -33,7 +33,8 @@ could conflict, this table wins. Each rule has exactly one statement here.
 | R3 | **Anchor validity, freshness and scope.** The anchor is **operator-trusted as finalized** (it carries no verifiable finality certificate in Phase 3c; a fresh node has no chain to check it against). A fresh node MUST recompute `validatorSetRoot` from the pinned `validatorSet` entries using the exact R16/Appendix A.5 validator-module leaf encoding and require equality with the anchor field and, for `C == A`, `modules["validator"].root`; the validator set must be sorted by raw pubkey bytes, have no duplicates, and contain 1..`MAX_ACTIVE_VALIDATORS` (1024) entries for an anchor/QC. Valid iff `version`, `schemaVersion`, `ruleVersion`, `chainId`, `eraId`, `genesisHash`, `parametersDigest` match; the snapshot checkpoint is exactly the anchor checkpoint (`C == A`: equal `checkpointHash`, `checkpointChainlength`, `checkpointSlot`, `checkpointEpoch`, `validatorSetRoot`); and `0 <= currentSlot - anchor.checkpointSlot <= WITHDRAWAL_DELAY_SLOTS` (8192 slots, `StakeService.java:69`, equal to `WITHDRAWAL_DELAY_SLOTS / slotsPerEpoch` = **1024 epochs** at 8 slots/epoch, `MainNetParams.java:67`). **`C > A` and `C < A` are refused.** Phase 3c accepts only `C == A`; a `C > A` path requires a separately specified, versioned `AnchorChain` message and verification algorithm with test vectors and negative tests (not prose) and is not part of Phase 3c. A missing, stale, malformed or mismatched anchor refuses snapshot sync and falls back to full sync. |
 | R4 | **Checkpoint selector.** At a beacon `B` with chain epoch `e = chainlength / slotsPerEpoch`, epoch-start is decided only from the retained `blocks.slot` header (or the already-validated `SlotData.getSlot()` for a new beacon): `beaconSlot % slotsPerEpoch == 0`. The selector MUST NOT call `SlotService.isEpochStartBeacon` (`SlotService.java:679-696`), which decodes the body through `SlotDataCodec.decode` and returns `false` on every exception (including `PubkeyLookupException` from a missing `ValidatorPubkeyIndex`, `SlotDataCodec.java:429-438`) and on a blanked body; that would make a node missing state compute `NONE`/`ZERO_HASH`. The committed checkpoint `C` is the latest finalized checkpoint **strictly below `e`** (`C.epoch < e`) on `B`'s own reward ancestry. Compute it with `CasperService.finalityOnAncestry(B.hash, chainlength, store, slotsPerEpoch, e - 1)` (or `finalizedAnchorOnAncestryBelow(..., maxExclusiveEpoch = e)` that re-checks `anchor.epoch < e` and derives the boundary with `epochBoundaryHash`), never with the bare `finalizedAnchorOnAncestry` helper's `tipChainlength / slotsPerEpoch` epoch. The candidate and stored-beacon paths MUST use the same single rule and inclusive upper bound `e - 1`; there is no candidate-only exact-boundary `e - 2` special case (`chainlength % slotsPerEpoch == 0` uses `e - 1` like every other chainlength). The candidate ancestry tip is its `rewardParentHash` when present, otherwise its own hash; the stored path uses the same selector with the stored beacon hash. `checkpointSlot` MUST come from a retained source, never from a prunable block body: a new deterministic `blocks.slot` header column populated at admission from the signed SlotData (`SlotDataCodec` is not called on a prunable body; `slotOf` returns `-1` when the body is blanked) or, for the snapshot floor, the verified `snapfloor/floor` metadata record (R24, A.10). `blocks.slot` canonical values are fixed by R27: signed slot for BEACON blocks, exactly `-1` for non-BEACON blocks; a BEACON row with `slot = -1` or a missing/unreadable floor record is **defer** (`TransientCheckException`), never a committed `-1`. Never read the node-local checkpoint map (`getLastFinalizedCheckpoint()`, `CasperService.java:1158`). Before the first finalized epoch the commitment is `ZERO_HASH`. During a finality stall the selector repeats the same `C` and commitment. Incomplete/unreadable ancestry defers the read; missing retained slot/floor metadata and missing pubkey state are defer, never `NONE`. Tests cover a non-multiple `chainlength`, candidate/stored exact-boundary and off-boundary parity (including slots/epoch 8, 32 and 6), a blanked-body selector with retained slot, a non-BEACON block with canonical `slot = -1`, and a missing-pubkey-index path that must defer rather than return `NONE`. |
 | R5 | **Invalid vs defer.** Wrong commitment, wrong `stateRoot`, wrong `checkpointHash`, missing or invalid QC, validator set mismatch, wrong chain/era/genesis/parameters, unknown schema/rule version or `snapshotRuleVersion` is **Invalid or refused with no writes**. Missing or unreadable local state (store error, missing parent header, incomplete ancestry, missing retained checkpoint slot/floor metadata) is **defer/retry**. A wrong root is never deferred. |
-| R6 | **Coverage rule.** Every table created by a store and every `pos_state` service (and every key prefix when a service is split by prefix) is classified exactly once in Appendix A as **Include**, **Derived-recompute**, **Node-local**, **Drop**, or **Mixed (prefix-split)**. Every key must match exactly one listed prefix or class; an unknown table, service, key prefix, column or schema version fails closed. Every table/service/prefix and synthetic module entry also has exactly one namespace, module and domain tag in Appendix A.8/A.2/A.3 (R19); an entry with no namespace/domain tag fails closed. `ancckpt` is Derived-recompute (best-effort cache, debug-skipped at `AncestryCheckpointIndex.java:253-256`, cleared on unwind). Because `AncestryFold.walkFacts` and `finalityOnAncestry` terminate only at an `ancckpt` fold or genesis (`AncestryFold.java:443-449,552-562`; `CasperService.java:3270-3288`), a snapshot import MUST seed a verified floor terminator at `C` from the verified `snapfloor/floor` record (R24/A.10; the deterministic `floor_<C>` record in R17/§5.2, derived from the imported signed lookback state) so `walkFacts`/`finalityOnAncestry` terminate at `C` without pre-floor bodies or pre-window `brfact` rows; readers also accept the verified floor terminator. `blocks` and `txreward` are windowed Include (R20/A.4) with pre-window header history committed by the canonical `lookback` `hdrchain_anchor` entry (R23/A.9); `lookback` module entries are defined in R23/A.9 and included in the root; `brfact` is a windowed Include (R15, Appendix A.4) and `spend_index` is Include. `settings` is Node-local metadata and is validated separately against `schemaVersion`; the planned `snapfloor` service (`floor`, `journal`, `membership`, `mtree_<module>`, `hdranchain_<anchorChainlength>`) is Node-local (R24/A.10), and the planned Node-local tables `snapshot_staging` and `snapshot_apply_state` (A.10) hold staging and applied-marker state in every store implementing the import capability. Each A.8 `Window policy` label equals the A.4 derivation: `partial-window` only for `orders` and `outputs` (unspent always, spent R15-windowed), `R15-windowed` for the other A.4 window rows, `mixed (A.4/A.7)` for mixed-prefix services and the `pos_state` container, `not-in-root` for Node-local/Derived entries, `artifact-metadata` for `manifest:<module>`; a mismatch fails closed. `casper`, `attestation` and `duty` are Node-local (`casper` finality/vote caches, `attestation` gossip receive cache, `duty` validator-local slashing-protection guard including the `snapshot_vote_*` guard, R25); `pos` is Mixed with Node-local `slotsight_`/`usedslot_` prefixes and Include chain-derived bridge prefixes; `randao` is Mixed with Include canonical `fseed`/`fsep` singletons and Derived-recompute `withheld_*` diagnostic rows; `leak` is Mixed with Node-local `pending_<epoch>` and windowed Include leak keys. `slash` (gossip equivocation vote history), `consensusinvalid` (invalid-block verdict cache), the `stake_bonds` service (`seeded_at_epoch` local scan marker) and the `withdraw` `cursor` key are Node-local; `valkey` is Derived-recompute from on-ancestry `stake_deposits`. `attestation_votes`, `social_groups`, `social_group_members` and `subtangle_permission` are Node-local. `ancckpt` and `spend_index` keep their single classes above. Every Include table/service has exactly one state-at-C predicate and root filter/window per R18/R21, R15 and Appendix A.4/A.6/A.7. |
+| R6 | **Coverage rule.** Every table created by a store and every `pos_state` service (and every key prefix when a service is split by prefix) is classified exactly once in Appendix A as **Include**, **Derived-recompute**, **Node-local**, **Drop**, or **Mixed (prefix-split)**. Every key must match exactly one listed prefix or class; an unknown table, service, key prefix, column or schema version fails closed. Every table/service/prefix and synthetic module entry also has exactly one namespace, module and domain tag in Appendix A.8/A.2/A.3 (R19); an entry with no namespace/domain tag fails closed. `ancckpt` is Derived-recompute (best-effort cache, debug-skipped at `AncestryCheckpointIndex.java:253-256`, cleared on unwind). Because `AncestryFold.walkFacts` and `finalityOnAncestry` terminate only at an `ancckpt` fold or genesis (`AncestryFold.java:443-449,552-562`; `CasperService.java:3270-3288`), a snapshot import MUST seed a verified floor terminator at `C` from the verified `snapfloor/floor` record (R24/A.10; the deterministic `floor_<C>` record in R17/§5.2, derived from the imported signed lookback state) so `walkFacts`/`finalityOnAncestry` terminate at `C` without pre-floor bodies or pre-window `brfact` rows; readers also accept the verified floor terminator. `blocks` and `txreward` are windowed Include (R20/A.4) with pre-window header history committed by the canonical `lookback` `hdrchain_anchor` entry (R23/A.9); `lookback` module entries are defined in R23/A.9 and included in the root; `brfact` is a windowed Include (R15, Appendix A.4) and `spend_index` is Include. `settings` is Node-local metadata and is validated separately against `schemaVersion`; the planned `snapfloor` service (`floor`, `journal`, `membership`, `mtree_<module>`, `hdranchain_<anchorChainlength>`) is Node-local (R24/A.10), and the planned Node-local tables `snapshot_staging` and `snapshot_apply_state` (A.10) hold staging and applied-marker state in every store implementing the import capability. Each A.8 `Window policy` label equals the A.4 derivation: `partial-window` only for `orders` and `outputs` (unspent always, spent R15-windowed), `R15-windowed` for the other A.4 window rows, `mixed (A.4/A.7)` for mixed-prefix services and the `pos_state` container, `not-in-root` for Node-local/Derived entries, `artifact-metadata` for `manifest:<module>`; a mismatch fails closed. `casper`, `attestation` and `duty` are Node-local (`casper` finality/vote caches, `attestation` gossip receive cache, `duty` validator-local slashing-protection guard including the `snapshot_vote_*` guard, R25); `pos` is Mixed with Node-local `slotsight_`/`usedslot_` prefixes and Include chain-derived bridge prefixes; `randao` is Mixed with Include canonical `fseed`/`fsep` singletons and Derived-recompute `withheld_*` diagnostic rows; `leak` is Mixed with Node-local `pending_<epoch>` and windowed Include leak keys. `slash` (gossip equivocation vote history), `consensusinvalid` (invalid-block verdict cache), the `stake_bonds` service (`seeded_at_epoch` local scan marker) and the `withdraw` `cursor` key are Node-local; `valkey` is Derived-recompute from on-ancestry `stake_deposits`. `attestation_votes` and `subtangle_permission` are Node-local. L1 SOCIAL group state is chain-derived: `social_group_ops` is Include/full-state (append-only log of the accepted `social.group*` records of confirmed blocks, keyed `(blockhash, txindex)`, positioned by `chainlength`, at-C filtered by the owning block), `social_groups` and `social_group_members` are Derived-recompute projections of that log (not in the root, rebuilt from the log after import, restart or branch unwind), and `social_group_projection` is the Node-local rebuild marker. The mempool admission check reads the projection and never writes it; the log is appended at block confirmation (`SocialGroupConfirmation`). `ancckpt` and `spend_index` keep their single classes above. Every Include table/service has exactly one state-at-C predicate and root filter/window per R18/R21, R15 and Appendix A.4/A.6/A.7. |
+| R6a | **Chain-derived module state.** A module whose writes would otherwise be node-local (gossip/optimistic/HTTP) must derive its consensus-visible state from confirmed block data: an Include, append-only, position-keyed log table plus a Derived-recompute projection, applied once per confirmed block through `BlockConfirmationExtensionRegistry` (a block-type-independent confirmation seam, because the record rides in the transaction data of an ordinary TRANSFER block and the core switch takes no module arm). A block whose record is rejected by the module's state machine at that point of the chain is vetoed by every node (`checkPreConfirm`), so the rule is consensus-enforced rather than an admission prefilter. Unwind walks the same seam highest-first. |
 | R7 | **Cleanup and retention rule.** Every delete or prune path in `BlockStoreService`, `DatabaseFullBlockStore`, `BlockPruneService`, `SlotService`, `CasperService` and `SlashingService` is bounded by the finalized checkpoint (using the R15 window and R18 predicate) or listed as an explicit exception in Appendix B. Deletion uses the same position predicate as the root filter; nodes that lag cleanup keep extra rows that the root computation filters out. No wall-clock deletion of Include rows. Node-local caches (`casper` prefixes, `attestation`, `duty`, `pos` sightings, `attestation_votes`, `slash` vote history, `leak` `pending_*`, `consensusinvalid`/`reject`, `stake_bonds` service marker, `withdraw` `cursor`) are excluded from the root; their cleanup is an explicit Node-local exception (B7a, B8/B8a/B8b/B8c, B14, B18, B19, B20, B21, B22) and may use local floors, but must retain the lookback needed to serve consensus. Block-keyed `leak` `owner_`/`leakburn_` rows use the block header chainlength boundary (B15). The prune floor is persisted no later than the deletions it advertises. `p2p.prunedBelow` is derived dynamically from the persisted floor, not from a static env value. The branch-rollback unwind paths in B10 (`StakeService.clearBranchLedgersForBeacon`, `clearStakeConfirmationsForBeacon`, `clearBranchEffectFactsForBeacon`) are explicit non-time-based exceptions and must refuse to unwind at or below finalized `C`. |
 | R8 | **Option B is deferred and out of scope of this plan.** Option B (consensus era rebase) is kept as a separate design only in `plan/consensus-era-rebase.md`, with explicit entry criteria (A proven, a need beyond history size, separate approved design, explicit operator approval and fresh genesis). No B work starts from this plan. |
 | R9 | **Kafka retention and replay.** The deployed default is **3 days**: `KAFKA_RETENTION_MS="${KAFKA_RETENTION_MS:-259200000}"` (`helper/prod/kafka/prod-kafka.sh:95-97`, applied at `:519` and `:528-532`; `helper/prod/prod.md:155,613,993`). Helper comments still claiming a negative retention or unbounded retention (`helper/prod/l0-reset.md:52`, `helper/prod/prod-order.sh:414,2577,2588`, `helper/prod/prod-social.sh:1535`) are stale documentation, not the deployed configuration. Kafka is a bounded transport, not the archive. DB floor and consumer-group offsets must be aligned, and pre-floor replay is impossible or explicitly suppressed. |
@@ -373,9 +374,11 @@ State namespaces included (classifications in Appendix A):
   `evm_receipt`), security (`security_snapshot`, `security_entitlement`),
   payment (`paymultisign*`, `multisign*`, `userdata`, `outputsmulti`;
   `accountBalance` is Derived-recompute). Each module exports a versioned
-  codec from its own store. `social_groups`, `social_group_members` and
-  `subtangle_permission` are Node-local in the baseline (optimistic
-  admission/HTTP-managed state, not chain-confirmed) and are not in the
+  codec from its own store. `subtangle_permission` is Node-local in the baseline
+  (HTTP-managed local permission); L1 SOCIAL group state is its own module
+  state: `social_group_ops` is Include/full-state and
+  `social_groups`/`social_group_members` are its Derived-recompute projection (R6a), so
+  it is in the root through the log and collapsed to a rebuildable cache; neither is
   immutable root; a social module that wants them carried must first make
   them confirmed chain state with an R18 predicate. `userdata`, `evm_receipt`,
   `security_snapshot`, `anchor` and `stake_bond_burns` are permanently carried
@@ -436,10 +439,10 @@ service `prune`, and unordered/order-by-map artifacts
 (`matchingdaily`/`matchinglast`/`matchinglastday` analytics are recomputed,
 see Appendix A). Node-local tables excluded from the root: `attestation_votes`
 (GHOST LMD vote view written from gossip, `GhostService.java:258-303`),
-`social_groups`/`social_group_members` (optimistic submission-time cache,
-`SocialGroupStore.java:86-190`, not chain-confirmed) and
 `subtangle_permission` (HTTP-managed local permission,
-`BaseDispatcherController.java:777,791`). Node-local services excluded:
+`BaseDispatcherController.java:777,791`). L1 SOCIAL group state is not in this list: it is
+chain-derived from confirmed blocks (`social_group_ops` Include,
+`social_groups`/`social_group_members` Derived-recompute, R6a). Node-local services excluded:
 `casper`, `attestation`, `duty` and `pos` `slotsight_`/`usedslot_` (R6).
 Unconfirmed, orphan/non-chain and side-branch rows at the tip, and all rows
 whose owning block is above `C.cl`, are excluded by R18 even when the local
@@ -864,9 +867,11 @@ Node-local. `pos`, `randao` and `leak` are Mixed (prefix-split): `pos` bridge
 prefixes, `randao` `fseed`/`fsep`, and non-`pending_` `leak` keys are Include;
 `randao` `withheld_*` is Derived-recompute from included boundary attestations
 and never read by consensus; `leak` `pending_<epoch>` is a Node-local deferral
-marker. `attestation_votes`, `social_groups`, `social_group_members`
-and `subtangle_permission` are Node-local because their baseline writers are
-gossip/optimistic/HTTP paths, not confirmed chain state (see Appendix A.2/A.3).
+marker. `attestation_votes` and `subtangle_permission` are Node-local because their
+baseline writers are gossip/HTTP paths, not confirmed chain state; L1 SOCIAL
+group state was reclassified from Node-local to chain-derived (R6a: Include
+`social_group_ops` log plus Derived-recompute `social_groups`/
+`social_group_members`, see Appendix A.2/A.3).
 The first implementation must include bridge/`vault` and the chain-derived
 safety-critical `pos_state` rows (including the `pos` bridge prefixes); a
 minimal snapshot cannot be called safe if it omits either. Every Include
@@ -1072,8 +1077,9 @@ Sync procedure:
    `PREPARED`/`COMMITTED` journal exists or before that completion transaction
    commits; a matching `ACTIVE` marker is cleared by recovery before serving. Reset all Node-local caches to a
    clean state: do not import `casper`, `attestation`, `duty`, `pos`
-   `slotsight_`/`usedslot_`, `attestation_votes`, `social_groups`,
-   `social_group_members` or `subtangle_permission` rows from the snapshot;
+   `slotsight_`/`usedslot_`, `attestation_votes` or `subtangle_permission` rows from the
+   snapshot. L1 SOCIAL group state is imported (the `social_group_ops` log) and its
+   `social_groups`/`social_group_members` projection is rebuilt from it (R6a);
    reset the Node-local snapshot-vote guard (R25/A.12) and record the
    restored-validator requirement. Seed the `floor_<C>` terminator record
    (`V|2`, R17/§5.2) in `ancckpt` from the verified `snapfloor/floor` and the
@@ -1090,13 +1096,20 @@ Sync procedure:
    **Implementation status (2027-01-02).** `PostgreSQLSnapshotImportStore.swapStaged`
    today replaces only the Include/Mixed domains (tables plus Include/Mixed
    `pos_state` services) and writes the applied marker; it does not yet clear
-   Node-local tables or services (`social_groups`/`social_group_members`,
-   `attestation_votes`, `subtangle_permission`, `casper`/`attestation`/`duty`),
-   seed `floor_<C>`, or rebuild the derived `casper` caches. Node-local rows
-   therefore survive an import unchanged. `l1-social-server`
-   `SocialSnapshotNodeLocalDbTest` pins the current behaviour (classification,
-   root independence, untouched cache) so that landing the reset step is a
-   deliberate change that flips that test.
+   Node-local tables or services (`attestation_votes`, `subtangle_permission`,
+   `casper`/`attestation`/`duty`), seed `floor_<C>`, or rebuild the derived
+   `casper` caches. Node-local rows therefore survive an import unchanged.
+
+   L1 SOCIAL is implemented (R6a): `social_group_ops` is an Include domain (so
+   `swapStaged` replaces it), `SocialGroupConfirmation` writes it at block
+   confirmation through `BlockConfirmationExtensionRegistry`, and the
+   `social_groups`/`social_group_members` projection is rebuilt from the log by
+   `SocialGroupStore.ensureProjection` on first use after the import, restart or
+   unwind (no post-import hook needed). `l1-social-server`
+   `SocialGroupSnapshotDbTest` pins the classification, the collected log, the
+   import + rebuild round trip, confirmation idempotency/unwind determinism and
+   the read-only admission check; servercore
+   `BlockConfirmationExtensionDispatchTest` pins the seam.
 5. Remain read-only and accept no validator duty until state is verified and
    the node has caught up to the live tip. Start block sync at
    `checkpointChainlength + 1`; reject peer ranges below the retained floor
@@ -2117,12 +2130,13 @@ Each test is named here and assigned to a phase in §8:
   states, with different `casper` `vote_`/`src_`/`tgt_`/`beacon_`/
   `evotes_`/`eq_`/`ckpt_`/`ceq_`/`jstate_`, `attestation` `att_`, `duty`,
   `pos` `slotsight_`, `attestation_votes`, `social_groups`/`social_group_members`
-  and `subtangle_permission` rows, compute identical `stateRoot`,
+  (the derived projection) and `subtangle_permission` rows, compute identical `stateRoot`,
   `snapshotBodyHash`, `snapshotId` and `snapshotCommitment` at `C`;
   mutating any of those node-local rows leaves the root unchanged;
 - snapshot import resets node-local caches and never imports them; the
   snapshot carries no `casper`, `attestation`, `duty`, `pos` sightings,
-  `attestation_votes`, social or subtangle rows; derived `ckpt_`/`ceq_`/
+  `attestation_votes` or subtangle rows; the social `social_group_ops` log is
+  carried and its derived projection is rebuilt from it; derived `ckpt_`/`ceq_`/
   `jstate_` are rebuilt from canonical `lookback` entries and gossip caches
   start empty; `pos` bridge prefixes (`issuedlock_`/`issuedlockinfo_`/
   `bridgeburn_`) are carried and filtered by R18;
@@ -3393,6 +3407,31 @@ earlier M-series tree); `ValidatorKeyDiagnosticTest` has 4. No-floor,
 no-capability and proven local-floor nodes are unchanged. The V-5 experiment
 was a scratch test (4 tests, 0 failures) and is not in this tree.
 
+### 16.35 L1 SOCIAL group state: from Node-local to chain-derived (2027-01-02)
+
+The operator requirement was that L1 SOCIAL group state be the same on every
+node and survive a reset snapshot. The plan classified `social_groups` /
+`social_group_members` Node-local (R6), which matched the code: the state
+machine ran at submission time (`DispatcherController.promoteSocialRecord ->
+SocialGroupStore.apply`), so two nodes admitted different subsets and no
+snapshot carried the state. The operator chose the chain-derived design; R6a
+records the rule.
+
+| Finding | Status | Plan location | Resolution / artifact |
+|---|---|---|---|
+| 1: L1 SOCIAL group state was node-local and admission-time, so nodes disagreed and a reset-snapshot node started with an empty group table | resolved (code) | R6, R6a, §4, §5.4 step 5, Appendix A.2/A.3, §16.3 | New Include/full-state table `social_group_ops` (append-only log of the accepted `social.group*` records of confirmed blocks, key `(blockhash, txindex)`, position `chainlength`, at-C by owning block); `social_groups`/`social_group_members` reclassified Derived-recompute (rebuilt from the log); `social_group_projection` Node-local rebuild marker. Manifest `CoverageEntries` (51 tables), collector `TABLE_ORDER` + owner predicate, import table-writer rule list, `SnapshotTableDomainWriter` empty-rule case. |
+| 2: There was no block-type-independent confirmation seam, and the records ride in ordinary TRANSFER blocks | resolved (code) | R6a, §5.1 step 4 | New `BlockConfirmationExtension` + `BlockConfirmationExtensionRegistry` (idempotent per class) dispatched from `ServiceBaseConfirmation.confirmBlockTransactionWithType` for every block: `checkPreConfirm` vetoes a block whose op the state machine rejects at that point of the chain, `confirmBlock` applies or unwinds (unwind is highest-first, matching the existing reorder). `l1-social-server` `SocialGroupConfirmation` implements it and is registered in `SocialHandlerConfiguration`; the admission check is now read-only (`SocialGroupStore.validate`). |
+| 3: No test covered L1 SOCIAL data on the reset-snapshot path | resolved (tests) | §16.3 | `l1-social-server` `SocialGroupSnapshotDbTest` (7 tests, local PostgreSQL): manifest classification and manifest-vs-DDL columns, collected op log with no projection leaves, side-branch op excluded at C, import + rebuild round trip, confirmation idempotency/unwind/cross-node determinism, read-only admission. servercore `BlockConfirmationExtensionDispatchTest` (3 tests) pins the seam. `bigt-ai-core` `CoverageManifestTest` table count updated to 51. |
+
+The change is a consensus-state classification change for L1 SOCIAL: it needs
+the fresh genesis (every node the same image) and it changes the state root,
+`stateCoverageDigest` and therefore the snapshot id/commitment for that chain.
+No L0 rule, L0 store, block-acceptance rule or production script is touched.
+`PostgreSQLSnapshotImportStore.swapStaged` still does not clear Node-local
+tables/services or seed `floor_<C>` (§5.4 step 5 status note); the SOCIAL
+projection needs no post-import hook because it rebuilds from the imported log
+on first use.
+
 ## Appendix A. Complete state coverage manifest
 
 Generated from every `CREATE TABLE`/`ALTER TABLE ADD COLUMN` in the store
@@ -3485,8 +3524,10 @@ never in the root (node-local, wall-clock, pending or derived helpers).
 | `settings` | `bigt-ai-servercore/src/main/java/net/bigtai/store/PostgreSQLFullBlockStore.java` | Node-local | core | n/a | n/a | `name` varchar(32) NOT NULL, `settingvalue` BYTEA |  |
 | `snapshot_apply_state` | planned (A.10; created in every store implementing `SnapshotImportStore`) | Node-local | core | n/a | n/a | `store_name` VARCHAR(64) PRIMARY KEY, `applied_snapshot_id` BYTEA NOT NULL, `applied_checkpoint_hash` BYTEA NOT NULL, `applied_checkpoint_chainlength` BIGINT NOT NULL | Store-local applied-floor marker written in the same transaction as `swapStaged(snapshotId)` or a local floor-advance marker update; equals the current `snapfloor/floor` identity (`snapshotId`, checkpoint hash, chainlength; `snapshotId=ZERO_HASH` for a local `floorSource=0` floor), reconciled idempotently to the current floor when no `PREPARED`/`COMMITTED` journal exists (A.10/B24). Node-local, never in root/imported, kept with the floor. |
 | `snapshot_staging` | planned (A.10; created in every store implementing `SnapshotImportStore`) | Node-local | core | n/a | n/a | `snapshot_id` BYTEA NOT NULL, `store_name` VARCHAR(64) NOT NULL, `domain` VARCHAR(64) NOT NULL, `row_ordinal` BIGINT NOT NULL, `leaf_key` BYTEA NOT NULL, `leaf_value` BYTEA NOT NULL, `row_hash` BYTEA NOT NULL, PRIMARY KEY (`snapshot_id`, `store_name`, `domain`, `leaf_key`) | Per-store import staging area `(snapshotId, storeName)` (R24/A.10); `domain` is the A.8 domain tag, `leaf_key` the A.1 key bytes, `leaf_value` the canonical value bytes, `row_hash` the A.10 stage-row hash. Node-local, never in root/imported; orphan rows are enumerated by `snapshot_id` and discarded on recovery/after the completion transaction clears the journal. |
-| `social_group_members` | `l1-social-server/src/main/java/net/bigtai/l1/social/SocialGroupStore.java` | Node-local | module:social | n/a | n/a | `group_id` VARCHAR(64) NOT NULL, `member_hash` VARCHAR(64) NOT NULL, `member_did` TEXT NOT NULL, `role` VARCHAR(8) NOT NULL DEFAULT 'member', `status` VARCHAR(16) NOT NULL DEFAULT 'active' | Optimistic submission-time admission cache (`SocialGroupStore.apply` `:86-190`, "applies at submission"), not block-confirmed; node-local views differ. Reset on import; not in root. |
-| `social_groups` | `l1-social-server/src/main/java/net/bigtai/l1/social/SocialGroupStore.java` | Node-local | module:social | n/a | n/a | `group_id` VARCHAR(64) PRIMARY KEY, `owner_did` TEXT NOT NULL, `policy` VARCHAR(8) NOT NULL DEFAULT 'open' | Optimistic submission-time admission cache (`SocialGroupStore.apply` `:86-190`), not block-confirmed; node-local. Reset on import; not in root. |
+| `social_group_members` | `l1-social-server/src/main/java/net/bigtai/l1/social/SocialGroupStore.java` | Derived-recompute (R6a) | module:social | n/a | n/a | `group_id` VARCHAR(64) NOT NULL, `member_hash` VARCHAR(64) NOT NULL, `member_did` TEXT NOT NULL, `role` VARCHAR(8) NOT NULL DEFAULT 'member', `status` VARCHAR(16) NOT NULL DEFAULT 'active' | Projection of the `social_group_ops` log, rebuilt by `SocialGroupStore.rebuildLocked` (replay in `(chainlength, txindex, blockhash)` order) whenever the log moved: after an import, after a restart (`createTables` recreates the projection empty) or after a branch unwind. Not in the root; never imported. |
+| `social_groups` | `l1-social-server/src/main/java/net/bigtai/l1/social/SocialGroupStore.java` | Derived-recompute (R6a) | module:social | n/a | n/a | `group_id` VARCHAR(64) PRIMARY KEY, `owner_did` TEXT NOT NULL, `policy` VARCHAR(8) NOT NULL DEFAULT 'open' | Projection of the `social_group_ops` log (same rebuild rule as `social_group_members`). Not in the root; never imported. |
+| `social_group_ops` | `l1-social-server/src/main/java/net/bigtai/l1/social/SocialGroupStore.java` | Include | module:social | `blockhash`, `txindex` | `chainlength`, `op_type`, `from_did`, `to_ref`, `group_id`, `policy` | none | Append-only log of the accepted `social.group*` records of **confirmed** blocks, one row per record, written at block confirmation (`SocialGroupConfirmation.confirmBlock`), idempotent per `(blockhash, txindex)`; appended from confirmed block data so every node derives the same rows, at-C filtered by the owning block (R18), full-state (the whole log is carried so a snapshot node can rebuild the projection). Vetoed by `checkPreConfirm` when the state machine rejects an op. |
+| `social_group_projection` | `l1-social-server/src/main/java/net/bigtai/l1/social/SocialGroupStore.java` | Node-local | module:social | n/a | n/a | `id` INTEGER PRIMARY KEY, `ops_count` BIGINT NOT NULL, `ops_chainlength_sum` BIGINT NOT NULL, `ops_txindex_sum` BIGINT NOT NULL | Rebuild marker for the derived projection: the log aggregate (`COUNT(*)`, `SUM(chainlength)`, `SUM(txindex)`) the projection was last built from. Not in the root; not imported; clearing it forces a rebuild. |
 | `spend_index` | `bigt-ai-servercore/src/main/java/net/bigtai/store/PostgreSQLFullBlockStore.java` | Include | core | `hash`, `outputindex`, `blockhash`, `confirmingbeacon` | `spenderblockhash` BYTEA NOT NULL, `confirmedchainlength` bigint NOT NULL | none | Same prune predicate as outputs; proves spent/absence and no resurrection. |
 | `stake_bond_burns` | `bigt-ai-servercore/src/main/java/net/bigtai/store/PostgreSQLFullBlockStore.java` | Include | stake | `blockhash`, `txhash`, `outputindex`, `burned_by` | `burned_at` bigint NOT NULL | none | Permanently carried full-state (R20): no time/chain window; activity-driven growth measured in the Phase 0.5 baseline. |
 | `stake_bonds` | `bigt-ai-servercore/src/main/java/net/bigtai/store/PostgreSQLFullBlockStore.java` | Include | stake | `blockhash`, `txhash`, `outputindex` | `pubkey` BYTEA NOT NULL, `amount` bigint NOT NULL, `activated_epoch` bigint NOT NULL DEFAULT -1, `burned_at` bigint DEFAULT NULL, `burned_by` bytea DEFAULT NULL | none |  |
@@ -3821,8 +3862,10 @@ Every SQL table, every `pos_state` service and every synthetic module/manifest/l
 | table:`settings` | table | Node-local | core | core | `settings` | not-in-root | none | none | A.3 | none |
 | table:`snapshot_apply_state` | table | Node-local | core | core | `snapshot_apply_state` | not-in-root | none | none | A.10/A.3 | none |
 | table:`snapshot_staging` | table | Node-local | core | core | `snapshot_staging` | not-in-root | none | none | A.10/A.3 | none |
-| table:`social_group_members` | table | Node-local | module:social | social | `social_group_members` | not-in-root | none | none | A.3 | none |
-| table:`social_groups` | table | Node-local | module:social | social | `social_groups` | not-in-root | none | none | A.3 | none |
+| table:`social_group_members` | table | Derived-recompute | module:social | social | `social_group_members` | not-in-root | none | none | A.3 | none |
+| table:`social_group_ops` | table | Include | module:social | social | `social_group_ops` | full-state | A.1 | A.1 | A.6 | none |
+| table:`social_group_projection` | table | Node-local | module:social | social | `social_group_projection` | not-in-root | none | none | A.3 | none |
+| table:`social_groups` | table | Derived-recompute | module:social | social | `social_groups` | not-in-root | none | none | A.3 | none |
 | table:`spend_index` | table | Include | core | core | `spend_index` | R15-windowed | A.1 | A.1 | A.6 | none |
 | table:`stake_bond_burns` | table | Include | stake | stake | `stake_bond_burns` | full-state | A.1 | A.1 | A.6 | none |
 | table:`stake_bonds` | table | Include | stake | stake | `stake_bonds` | full-state | A.1 | A.1 | A.6 | none |
