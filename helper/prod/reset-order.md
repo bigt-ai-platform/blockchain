@@ -247,3 +247,64 @@ starts at 0 BIG and is funded from the fresh L0.
       opening traffic.
 - [ ] Legacy carry-over is retired: no carry-over/skip/lock-list staging is
       expected in a fresh coordinated cut. `big-report` is diagnostic only.
+
+## State snapshots on L1 order (verified 2027-01-02)
+
+A coordinated cut re-cuts ORDER from genesis, so the reset does **not** import a
+state snapshot today: `snapshot.enabled` defaults to `false`, `prod-order.sh`
+passes no `snapshot.*` flag, and no order node has ever written a `snapfloor`
+`pos_state` row. The rest of this section is what changes if the cut is meant to
+use one (plan `plan/consensus-state-snapshot-history-compaction.md` §16.36,
+§16.37).
+
+### Enabling the runtime (only if the cut serves or imports a snapshot)
+
+- [ ] Enable on every node identically: `--snapshot.enabled=true`.
+- [ ] Supply the operator artifacts out of band: the trust anchor
+      (`snapshot.serving.trustAnchorPath=<trust anchor file>`), the signed
+      module-selection manifest and the snapshot QC
+      (`snapshot.serving.*`, see `SnapshotRuntimeSettings.Serving`). The module
+      authority private key never goes into node configuration.
+- [ ] Keep `--snapshot.localFloorAdvanceEnabled=false` until the chain is
+      live and the anchor is pinned; the disable-before-cut / re-enable-one-node
+      at a time sequence is in `helper/prod/l0-reset.md`.
+- [ ] The snapshot runtime opens the import store through
+      `L1SharedSnapshotRuntimeStoreProvider` (one store over the shared order
+      database) at `ApplicationReadyEvent`; it needs `snapshot_staging` and
+      `snapshot_apply_state`, which `PostgreSQLFullBlockStore.ensureSnapshotTables()`
+      creates on the first start of the new image.
+
+### Restarting a node that joined from a snapshot
+
+An imported order store is pruned by construction: every imported `blocks` row
+has a blanked body. `ConsensusHistoryPreflight.assertReplayCompatible`, called
+from `OrderMatchBeforeStartup` (`@PostConstruct`, i.e. before the snapshot
+runtime's `ApplicationReadyEvent`), refuses to start on pruned/blanked history
+until one of these is set:
+
+- [ ] `--bigtai.preflight.archiveReport=<path>` with an archive preflight report
+      covering the blocks below the prune floor (generated from an archive
+      node), or
+- [ ] `--bigtai.preflight.pruneDowngrade=true`, the explicit operator-approved
+      reduced audit, recorded in the change ticket.
+
+Without one of them the node stops on its first restart after a successful
+import. This is the intended fail-closed behaviour (R10), not a defect.
+
+### Bridge light client after a reset or an import
+
+`bridge_light_client` / `bridge_certificate` are Node-local caches over the L0
+chain, not chain state: no state snapshot carries them. The startup guard
+(`BridgeLightClientStore.assertStoredBootstrapMatches`) refuses to start when
+stored light-client state conflicts with `BRIDGE_BOOTSTRAP_STATES`, so:
+
+- [ ] A node that keeps its database across the L0 cut must be re-cut or have
+      its `bridge_light_client` rows cleared, then be given the fresh
+      `L0=0:<L0 genesis hash>:<L0 validator set hex>` spec on every node (see the
+      bootstrap section above).
+- [ ] A node that joins from a state snapshot keeps its own light-client rows:
+      the post-import Node-local reset (`SnapshotNodeLocalReset`, registered as
+      the `reset-node-local-state` hook) clears `bridge_light_client`,
+      `bridge_certificate` and the gossip caches, and the light client re-syncs
+      from L0. Give it the same `BRIDGE_BOOTSTRAP_STATES` spec as every other
+      node.

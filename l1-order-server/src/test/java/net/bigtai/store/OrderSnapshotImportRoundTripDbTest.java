@@ -3,6 +3,7 @@ package net.bigtai.store;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
@@ -26,7 +27,9 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import net.bigtai.core.Sha256Hash;
+import net.bigtai.exception.BlockStoreException;
 import net.bigtai.params.TestParams;
+import net.bigtai.server.service.ConsensusHistoryPreflight;
 import net.bigtai.server.service.SnapshotServingSource;
 import net.bigtai.state.SnapshotBody;
 import net.bigtai.state.SnapshotRecords.StagedRow;
@@ -434,6 +437,67 @@ class OrderSnapshotImportRoundTripDbTest {
         assertArrayEquals(srcRoot, dstBody.body().stateRoot(),
                 "the imported order store must compute the same state root");
         assertSameModuleRoots(srcBody, dstBody);
+
+        // The import left the node's own light-client mirror in place; the
+        // post-import Node-local reset clears it and keeps the imported state.
+        dst.store.savePosState("bridge_light_client", "current:L0", new byte[] {1});
+        dst.store.savePosState("bridge_light_client", "bootstrap:L0", new byte[] {2});
+        dst.store.savePosState("bridge_certificate", "cert:L0:9:x", new byte[] {3});
+        dst.store.savePosState("snapfloor", "floor", new byte[] {4});
+        SnapshotNodeLocalReset.Report report = SnapshotNodeLocalReset.reset(dst.store);
+        assertTrue(dst.store.getPosStateKeysByServicePrefix("bridge_light_client", "")
+                .isEmpty(), "the light client is re-synced from L0 after an import");
+        assertTrue(dst.store.getPosStateKeysByServicePrefix("bridge_certificate", "")
+                .isEmpty());
+        assertEquals(Set.of("floor"),
+                dst.store.getPosStateKeysByServicePrefix("snapfloor", ""),
+                "the floor the import wrote is preserved");
+        assertTrue(report.services().contains("bridge_light_client"));
+        assertEquals(2L, count(dst.conn, "orders"), "the imported order rows stay");
+        assertEquals(1L, count(dst.conn, "orderresult"));
+    }
+
+    /**
+     * Finding 9 of §16.37: the imported history is pruned by construction, so the
+     * order startup preflight refuses to start until the operator supplies an
+     * archive report or the explicit downgrade.
+     */
+    @Test
+    void importedStoreRefusesRestartWithoutThePreflightArtifact() throws Exception {
+        Sha256Hash checkpoint = hash(20);
+        Sha256Hash genesis = hash(21);
+
+        Site src = site(SRC_DB);
+        seedChain(src.conn, checkpoint, genesis);
+        seedOrderRows(src.conn, checkpoint);
+        SnapshotStateCollector.Result srcResult = collector(src, checkpoint, genesis)
+                .collect(checkpoint);
+
+        Site dst = site(DST_DB);
+        PostgreSQLSnapshotImportStore importer = new PostgreSQLSnapshotImportStore(dst.store);
+        byte[] snapshotId = hash(77).getBytes();
+        importer.stage(snapshotId, stagedRows(srcResult.moduleLeaves()));
+        importer.swapStaged(snapshotId, checkpoint.getBytes(), 100L);
+
+        // Every imported block has a blanked body, which is exactly what the
+        // replay preflight refuses without an operator artifact.
+        BlockStoreException refused = assertThrows(BlockStoreException.class,
+                () -> ConsensusHistoryPreflight.assertReplayCompatible(dst.store, params));
+        assertTrue(refused.getMessage().contains("pruned/blanked")
+                        || refused.getMessage().contains("INCOMPLETE"),
+                refused.getMessage());
+
+        String previous = System.getProperty(ConsensusHistoryPreflight.PRUNE_DOWNGRADE_PROPERTY);
+        try {
+            System.setProperty(ConsensusHistoryPreflight.PRUNE_DOWNGRADE_PROPERTY, "true");
+            ConsensusHistoryPreflight.assertReplayCompatible(dst.store, params);
+        } finally {
+            if (previous == null) {
+                System.clearProperty(ConsensusHistoryPreflight.PRUNE_DOWNGRADE_PROPERTY);
+            } else {
+                System.setProperty(ConsensusHistoryPreflight.PRUNE_DOWNGRADE_PROPERTY, previous);
+            }
+        }
     }
 
     private static void assertSameModuleRoots(StateSnapshotBuilder.Result expected,

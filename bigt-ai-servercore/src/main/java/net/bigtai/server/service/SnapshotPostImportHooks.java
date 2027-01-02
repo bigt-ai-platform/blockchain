@@ -65,7 +65,26 @@ public final class SnapshotPostImportHooks {
      * the caller as additional hooks.
      */
     public static SnapshotPostImportHooks standard(CacheBlockService cacheBlockService) {
+        return standard(cacheBlockService, null);
+    }
+
+    /**
+     * Standard hooks plus the manifest-driven Node-local reset. {@code storeSource}
+     * is the store the import was applied to; when it is null (unit tests without a
+     * store) the Node-local reset is not registered.
+     */
+    public static SnapshotPostImportHooks standard(CacheBlockService cacheBlockService,
+            SnapshotRuntimeCoordinator.StoreSource storeSource) {
         SnapshotPostImportHooks hooks = new SnapshotPostImportHooks();
+        if (storeSource != null) {
+            hooks.add("reset-node-local-state", outcome -> {
+                net.bigtai.store.BlockStoreInterface store = storeSource.open();
+                if (store == null) {
+                    return;
+                }
+                net.bigtai.store.SnapshotNodeLocalReset.reset(store);
+            });
+        }
         hooks.add("clear-tx-validated-cache", outcome -> {
             if (cacheBlockService != null) {
                 cacheBlockService.clearTxValidated();

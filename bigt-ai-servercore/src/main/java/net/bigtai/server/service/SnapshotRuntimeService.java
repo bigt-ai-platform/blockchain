@@ -75,7 +75,7 @@ public class SnapshotRuntimeService {
         }
         SnapshotPostImportHooks hooks = postImportHooks != null
                 ? postImportHooks
-                : SnapshotPostImportHooks.standard(cacheBlockService);
+                : SnapshotPostImportHooks.standard(cacheBlockService, storeService::getStore);
         SnapshotRuntimeSettings settings = runtimeSettings;
         long eraId = settings != null ? settings.getEraId() : 0L;
         SnapshotRuntimeCoordinator created = new SnapshotRuntimeCoordinator(
