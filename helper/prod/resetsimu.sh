@@ -985,6 +985,16 @@ def simulate(directory, from_epoch=None, to_epoch=None, max_steps=0):
         elif height < 0 and not full_history:
             notes.append("no-header-in-window")
             status = "defer"
+        if ckpt_hash and blocktype and blocktype != "BLOCKTYPE_BEACON":
+            # A data block (TRANSFER/STAKE/CROSSTANGLE/...) became the
+            # epoch-boundary reward block. L0 keeps data blocks off the reward
+            # chain, so this is a rule change worth surfacing: the step is
+            # still recorded, but the checkpoint is not the boundary beacon.
+            notes.append("checkpoint-not-beacon:" + blocktype)
+        if ckpt_hash and full_history and beacon is None:
+            # No confirmed BLOCKTYPE_BEACON at epoch * slots in the export, i.e.
+            # a data block took the boundary chainlength on the reward chain.
+            notes.append("no-boundary-beacon")
 
         # retained slot: slotmap -> body payload -> inserttime formula
         slot = -1

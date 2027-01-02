@@ -109,6 +109,22 @@ Per step:
 Each step is persisted with `ok`/`defer`, `blocks_synced` and its note, so a
 partially retained window is visible rather than silently hatched.
 
+### Data blocks at epoch boundaries
+
+Both chains carry data blocks beside the beacons (2027-01-02: L0 `layer0`
+404,202 BEACON + 162 TRANSFER + 3 STAKE + 2 CROSSTANGLE + 1 INITIAL; L1
+`social` 400,814 BEACON + 96 TRANSFER + 3 STAKE + 2 CROSSTANGLE + 1 INITIAL).
+16 confirmed TRANSFER blocks in each chain sit on an epoch-boundary
+`chainlength % 8 == 0` position. They are **not** in `txreward`, so they never
+enter the reward chain: the step's checkpoint still comes from the reward
+chain (`chain.tsv`), the boundary beacon still comes from `epochs.tsv`
+(`blocktype = 'BLOCKTYPE_BEACON'`), and every step stays `ok` — 0 steps with a
+non-beacon checkpoint in the 50,498-step L0 run and the 50,525-step social run.
+
+If a data block ever became the epoch-boundary reward block, the step notes it
+(`checkpoint-not-beacon:<type>` when the header is in the window,
+`no-boundary-beacon` otherwise) instead of accepting it silently.
+
 ## Comparison with production L1
 
 Prod L1's `bridge_light_client` `pos_state` service stores the L0 consensus
@@ -216,6 +232,16 @@ Running against prod on 2027-01-02 (`s2001.bigt.ai`) produces two results.
   `f404fc2e…`, current epoch 22 checkpoint `8b1df148…`;
 - therefore `generation=MISMATCH`, overlapping epochs reported as
   `generation-mismatch`, `final_result=MISMATCH` (exit 1).
+
+**Which L1 chains record the L0 reference:** only ORDER. Pointing the
+simulation at L1 SOCIAL (`RESETSIMU_L1_DB=social`, 2027-01-02) exports 404,203
+reward blocks and 50,525 epoch beacons, simulates 50,525 steps all `ok`, and
+reads **0** `bridge_light_client` rows: SOCIAL has no bridge light client
+service, so there is no stored L0 checkpoint to compare with. That run ends
+`NO-OVERLAP` (exit 2), `generation=UNKNOWN`, `final_result=UNAVAILABLE` —
+nothing is verified, and nothing is reported as a mismatch. Verifying SOCIAL's
+L0 history would first need the light client (or another recorded L0 checkpoint
+source) on that chain.
 
 **The generation L1 actually tracks (genesis `f404fc2e…`, snapshot
 `/root/backups/layer0-fresh-s2001-20261226T101439Z.sql.gz`, chainlength
