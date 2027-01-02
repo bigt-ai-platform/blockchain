@@ -42,6 +42,8 @@
 #   --window N           L0 header window below the confirmed tip
 #                        (default RESETSIMU_WINDOW=8192 chainlengths)
 #   --slots N            slots per epoch (default RESETSIMU_SLOTS=8)
+#   --slot-ms N          slot interval in ms for the inserttime slot check
+#                        (default RESETSIMU_SLOT_MS=12000)
 #   --no-local-db        keep results in files only (skip the local PostgreSQL load)
 #   --allow-no-overlap   exit 0 when L1 has no epoch in common with the local history
 #   --json               print the summary as JSON
@@ -64,7 +66,8 @@
 #   RESETSIMU_LOCAL_PG_USER   default root
 #   RESETSIMU_WINDOW          default 8192
 #   RESETSIMU_SLOTS           default 8
-#   RESETSIMU_MAX_STEPS       default 0 (all retained checkpoints)
+#   RESETSIMU_MAX_STEPS       default 0 (all epochs)
+#   RESETSIMU_SLOT_MS         default 12000 (slot interval for the slot/time check)
 #
 # Exit codes: 0 ok/all compared steps match; 1 mismatch; 2 no comparable
 # epoch (e.g. L1 tracks another L0 generation); 3 usage/preflight failure.
@@ -89,11 +92,13 @@ RESETSIMU_LOCAL_PG_USER="${RESETSIMU_LOCAL_PG_USER:-root}"
 RESETSIMU_WINDOW="${RESETSIMU_WINDOW:-8192}"
 RESETSIMU_SLOTS="${RESETSIMU_SLOTS:-8}"
 RESETSIMU_MAX_STEPS="${RESETSIMU_MAX_STEPS:-0}"
+RESETSIMU_SLOT_MS="${RESETSIMU_SLOT_MS:-12000}"
 
 FROM_EPOCH=""
 TO_EPOCH=""
 MAX_STEPS="$RESETSIMU_MAX_STEPS"
 SLOTS="$RESETSIMU_SLOTS"
+SLOT_MS="$RESETSIMU_SLOT_MS"
 WINDOW="$RESETSIMU_WINDOW"
 WORK_DIR=""
 USE_LOCAL_DB=1
@@ -159,6 +164,12 @@ CREATE TABLE simu_blocks (
     hash text PRIMARY KEY, height bigint, blocktype text, chainlength bigint,
     prevblockhash text, prevbranchblockhash text, confirmed boolean, solid bigint,
     inserttime bigint, slot bigint);
+CREATE TABLE simu_chain (chainlength bigint PRIMARY KEY, blockhash text, prevblockhash text);
+CREATE TABLE simu_epochs (
+    epoch bigint PRIMARY KEY, chainlength bigint, hash text, height bigint, inserttime bigint);
+CREATE TABLE simu_stake (
+    pubkey text, amount numeric, activated_epoch bigint, slashed boolean,
+    exiting boolean, refund_lock boolean);
 CREATE TABLE simu_pos_state (
     service text, key text, value bytea);
 CREATE TABLE simu_l1_light_client (key text PRIMARY KEY, value bytea);
@@ -167,7 +178,7 @@ CREATE TABLE simu_snapshot_history (
     height bigint, blocktype text, slot bigint, slot_epoch bigint, chain_epoch bigint,
     justified boolean, finalized boolean, validator_count integer,
     validator_total_weight text, validator_set_digest text, prev_step_digest text,
-    step_digest text, status text, note text);
+    step_digest text, blocks_synced integer, status text, note text);
 CREATE TABLE simu_compare (
     epoch bigint PRIMARY KEY, local_checkpoint text, ref_checkpoint text,
     checkpoint_match boolean, validator_match boolean, result text, note text);
@@ -197,6 +208,9 @@ load_export_into_local_db() {
         | local_psql "$RESETSIMU_LOCAL_DB" >/dev/null || die "cannot load l1 meta"
     load_tsv_into simu_blocks "$dir/l0/blocks.tsv" \
         'hash, height, blocktype, chainlength, prevblockhash, prevbranchblockhash, confirmed, solid, inserttime'
+    load_tsv_into simu_chain "$dir/l0/chain.tsv" 'chainlength, blockhash, prevblockhash'
+    load_tsv_into simu_epochs "$dir/l0/epochs.tsv" 'epoch, chainlength, hash, height, inserttime'
+    load_tsv_into simu_stake "$dir/l0/stake.tsv" 'pubkey, amount, activated_epoch, slashed, exiting, refund_lock'
     # pos_state: service, key, \x<hex>
     if [ -s "$dir/l0/pos_state.tsv" ]; then
         { printf 'CREATE INDEX simu_pos_state_service_idx ON simu_pos_state (service);\n'
@@ -213,7 +227,7 @@ load_export_into_local_db() {
     fi
     if [ -s "$dir/history.tsv" ]; then
         # history.tsv header row is skipped; columns match simu_snapshot_history
-        { printf 'COPY simu_snapshot_history (step, epoch, checkpoint_hash, chainlength, height, blocktype, slot, slot_epoch, chain_epoch, justified, finalized, validator_count, validator_total_weight, validator_set_digest, prev_step_digest, step_digest, status, note) FROM STDIN;\n'
+        { printf 'COPY simu_snapshot_history (step, epoch, checkpoint_hash, chainlength, height, blocktype, slot, slot_epoch, chain_epoch, justified, finalized, validator_count, validator_total_weight, validator_set_digest, prev_step_digest, step_digest, blocks_synced, status, note) FROM STDIN;\n'
           sed '1d' "$dir/history.tsv"
           printf '\\.\n'; } \
             | local_psql "$RESETSIMU_LOCAL_DB" >/dev/null || die "cannot load history"
@@ -247,6 +261,7 @@ SQL
         awk -F'\t' '{print $1"\t"$2}' "$WORK_DIR/l0/meta_raw.tsv"
         printf 'window_start\t%s\n' "$window_start"
         printf 'slots_per_epoch\t%s\n' "$SLOTS"
+        printf 'slot_interval_ms\t%s\n' "$SLOT_MS"
         printf 'source_l0\t%s %s/%s\n' "$RESETSIMU_L0_HOST" "$RESETSIMU_L0_PG" "$RESETSIMU_L0_DB"
         printf 'exported_at\t%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
     } > "$WORK_DIR/l0/meta.tsv"
@@ -290,6 +305,35 @@ where b.block is not null and length(b.block) > 0
 order by b.chainlength;
 SQL
 
+    # 4b. Full confirmed reward chain (block sync order) and the per-epoch
+    #     boundary beacons. The reward chain drives the step-by-step block
+    #     sync; the boundary beacons give height/inserttime for the epoch
+    #     checkpoint so the production-interval history can be rebuilt for
+    #     every epoch (not only the retained casper/ckpt rows).
+    log "export: L0 confirmed reward chain and epoch-boundary beacons (full history)"
+    remote_psql "$RESETSIMU_L0_HOST" "$RESETSIMU_L0_PG" "$RESETSIMU_L0_DB" > "$WORK_DIR/l0/chain.tsv" <<'SQL' || die "L0 reward chain export failed"
+select chainlength || chr(9) || encode(blockhash, 'hex') || chr(9) || encode(prevblockhash, 'hex')
+from txreward
+where confirmed and chainlength > 0
+order by chainlength;
+SQL
+    [ -s "$WORK_DIR/l0/chain.tsv" ] || die "empty L0 reward chain export"
+    remote_psql "$RESETSIMU_L0_HOST" "$RESETSIMU_L0_PG" "$RESETSIMU_L0_DB" > "$WORK_DIR/l0/epochs.tsv" <<SQL || die "L0 epoch beacon export failed"
+select (chainlength / ${SLOTS})::text || chr(9) || chainlength || chr(9) || encode(hash, 'hex')
+       || chr(9) || height || chr(9) || inserttime
+from blocks
+where blocktype = 'BLOCKTYPE_BEACON' and chainlength > 0 and chainlength % ${SLOTS} = 0 and confirmed
+order by chainlength;
+SQL
+    [ -s "$WORK_DIR/l0/epochs.tsv" ] || die "empty L0 epoch beacon export"
+    log "export: L0 stake deposits (active validator set source)"
+    remote_psql "$RESETSIMU_L0_HOST" "$RESETSIMU_L0_PG" "$RESETSIMU_L0_DB" > "$WORK_DIR/l0/stake.tsv" <<'SQL' || die "L0 stake export failed"
+select encode(pubkey, 'hex') || chr(9) || amount::text || chr(9) || activated_epoch
+       || chr(9) || slashed || chr(9) || exiting || chr(9) || refund_lock
+from stake_deposits
+order by id;
+SQL
+
     # 5. L1 (ORDER) reference: its recorded L0 consensus checkpoint history.
     log "export: prod L1 ${RESETSIMU_L1_HOST} ${RESETSIMU_L1_PG}/${RESETSIMU_L1_DB} light-client history (read-only)"
     remote_preflight "$RESETSIMU_L1_HOST" "$RESETSIMU_L1_PG" "$RESETSIMU_L1_DB"
@@ -310,13 +354,14 @@ SQL
 
     ( cd "$WORK_DIR" && find l0 l1 -type f | sort | xargs sha256sum > MANIFEST.sha256 ) \
         || die "cannot write MANIFEST.sha256"
-    log "export: wrote ${WORK_DIR} ($(wc -l < "$WORK_DIR/l0/blocks.tsv") L0 headers, $(wc -l < "$WORK_DIR/l0/pos_state.tsv") pos_state rows, $(wc -l < "$WORK_DIR/l1/light_client.tsv") L1 light-client rows)"
+    log "export: wrote ${WORK_DIR} ($(wc -l < "$WORK_DIR/l0/chain.tsv") reward blocks, $(wc -l < "$WORK_DIR/l0/epochs.tsv") epoch beacons, $(wc -l < "$WORK_DIR/l0/blocks.tsv") window headers, $(wc -l < "$WORK_DIR/l0/pos_state.tsv") pos_state rows, $(wc -l < "$WORK_DIR/l1/light_client.tsv") L1 light-client rows)"
 }
 
 # ── simulate + compare (embedded python) ──────────────────────────────────
 run_python() { # MODE DIR [extra...]
     python3 - "$@" <<'PY'
 import base64
+import bisect
 import hashlib
 import json
 import os
@@ -325,8 +370,10 @@ import sys
 
 DOMAIN = b"bigtai/validator-set/v1"
 MAX_EFFECTIVE_BALANCE = 32_000_000 * 1_000_000
+MIN_STAKE = 1_000_000 * 1_000_000
 MAX_VALIDATORS = 1024
 ZERO32 = b"\x00" * 32
+SLOT_GENESIS_MS = 1532896109000
 
 
 def sha256(b):
@@ -510,10 +557,18 @@ def load_rows(path):
     return rows
 
 
-def simulate(directory, from_epoch=None, to_epoch=None, max_steps=0):
+def slot_from_time(inserttime, slot_ms):
+    if slot_ms <= 0 or inserttime <= 0:
+        return -1
+    slot = (inserttime - SLOT_GENESIS_MS) // slot_ms
+    return slot if slot >= 0 else -1
+
+
+def load_export(directory):
     l0 = os.path.join(directory, "l0")
     meta = load_kv(os.path.join(l0, "meta.tsv"))
     slots = int(meta.get("slots_per_epoch", "8"))
+    slot_ms = int(meta.get("slot_interval_ms", "12000"))
     if slots <= 0:
         raise ValueError("invalid slots_per_epoch")
     genesis = meta.get("genesis_hash", "").lower()
@@ -527,10 +582,6 @@ def simulate(directory, from_epoch=None, to_epoch=None, max_steps=0):
             "height": int(r[1]),
             "blocktype": r[2],
             "chainlength": int(r[3]),
-            "prevblockhash": r[4].lower(),
-            "prevbranchblockhash": r[5].lower(),
-            "confirmed": r[6] == "t" or r[6].lower() == "true",
-            "solid": int(r[7]),
             "inserttime": int(r[8]),
         }
 
@@ -556,7 +607,6 @@ def simulate(directory, from_epoch=None, to_epoch=None, max_steps=0):
         if len(r) >= 2:
             bodies[r[0].lower()] = r[1]
 
-    # Checkpoint rows: casper/ckpt_<epoch> -> (hash, justified, finalized)
     ckpts = {}
     for (svc, key), val in pos.items():
         if svc == "casper" and key.startswith("ckpt_"):
@@ -565,7 +615,171 @@ def simulate(directory, from_epoch=None, to_epoch=None, max_steps=0):
                 ckpts[epoch] = parse_ckpt(val)
             except (ValueError, UnicodeDecodeError):
                 pass
-    epochs = sorted(ckpts)
+
+    # full reward chain (confirmed txreward rows, chainlength -> hash/prev)
+    chain = []
+    for r in load_rows(os.path.join(l0, "chain.tsv")):
+        if len(r) < 3:
+            continue
+        try:
+            chain.append((int(r[0]), r[1].lower(), r[2].lower()))
+        except ValueError:
+            pass
+    chain.sort(key=lambda x: x[0])
+
+    # confirmed epoch-boundary beacons (chainlength % slots == 0)
+    epoch_beacons = {}
+    for r in load_rows(os.path.join(l0, "epochs.tsv")):
+        if len(r) < 5:
+            continue
+        try:
+            epoch_beacons[int(r[0])] = {
+                "epoch": int(r[0]),
+                "chainlength": int(r[1]),
+                "hash": r[2].lower(),
+                "height": int(r[3]),
+                "inserttime": int(r[4]),
+            }
+        except ValueError:
+            pass
+
+    stake = []
+    for r in load_rows(os.path.join(l0, "stake.tsv")):
+        if len(r) < 6:
+            continue
+        try:
+            stake.append({
+                "pubkey": r[0].strip().lower(),
+                "amount": int(r[1]),
+                "activated_epoch": int(r[2]),
+                "slashed": r[3] in ("t", "true"),
+                "exiting": r[4] in ("t", "true"),
+                "refund_lock": r[5] in ("t", "true"),
+            })
+        except ValueError:
+            pass
+
+    return {
+        "l0": l0,
+        "meta": meta,
+        "slots": slots,
+        "slot_ms": slot_ms,
+        "genesis": genesis,
+        "blocks": blocks,
+        "pos": pos,
+        "slot_by_hash": slot_by_hash,
+        "bodies": bodies,
+        "ckpts": ckpts,
+        "chain": chain,
+        "epoch_beacons": epoch_beacons,
+        "stake": stake,
+    }
+
+
+def active_stake_entries(stake, epoch):
+    """Canonical active set from stake_deposits (BridgeValidatorSetCommitment
+    .fromStakeRecords rules: positive balance, not slashed/exiting/refund-lock,
+    activated by the epoch; weight = capped effective balance)."""
+    entries = []
+    for s in stake:
+        if s["slashed"] or s["exiting"] or s["refund_lock"]:
+            continue
+        if s["activated_epoch"] < 0 or s["activated_epoch"] > epoch:
+            continue
+        if effective_balance(s["amount"]) <= 0:
+            continue
+        entries.append((s["pubkey"], s["amount"]))
+    return entries
+
+
+def make_step(idx, epoch, ckpt_hash, chainlength, height, blocktype, slot, slot_source,
+              entries, set_source, justified, finalized, notes, status, blocks_synced,
+              prev_digest):
+    set_bytes = b""
+    if entries:
+        try:
+            set_bytes = encode_validator_set(entries)
+        except ValueError as e:
+            notes.append("validator-set-error:" + str(e))
+            status = "defer"
+            set_bytes = b""
+    else:
+        notes.append("no-validator-set")
+        if status == "ok":
+            status = "defer"
+    set_digest = sha256(set_bytes).hex() if set_bytes else ""
+    total_weight = sum(effective_balance(w) for _, w in entries) if entries else 0
+    canonical = "\t".join([
+        str(idx), str(epoch), ckpt_hash, str(chainlength), str(slot),
+        "1" if justified else "0", "1" if finalized else "0",
+        str(len(entries)), str(total_weight), set_digest,
+    ]).encode("utf-8")
+    step_digest = sha256(b"BIGT-RESETSIMU-STEP-V1" + prev_digest + canonical)
+    return {
+        "step": idx,
+        "epoch": epoch,
+        "checkpoint_hash": ckpt_hash,
+        "chainlength": chainlength,
+        "height": height,
+        "blocktype": blocktype,
+        "slot": slot,
+        "slot_epoch": -1,
+        "chain_epoch": -1,
+        "justified": justified,
+        "finalized": finalized,
+        "validator_count": len(entries),
+        "validator_total_weight": str(total_weight),
+        "validator_set_digest": set_digest,
+        "validator_set_bytes": set_bytes,
+        "validator_set_source": set_source,
+        "slot_source": slot_source,
+        "blocks_synced": blocks_synced,
+        "prev_step_digest": prev_digest.hex(),
+        "step_digest": step_digest.hex(),
+        "status": status,
+        "note": ";".join(notes),
+    }
+
+
+def read_validator_set(st, ckpt_hash, slot_epoch):
+    """Retained posvalidators row first, else derived from stake_deposits."""
+    if slot_epoch >= 0:
+        for key in ("validators_%d_%s_chain" % (slot_epoch, ckpt_hash),
+                    "validators_%d" % slot_epoch):
+            raw = st["pos"].get(("posvalidators", key))
+            if raw:
+                try:
+                    entries = parse_validator_snapshot(raw)
+                except (ValueError, UnicodeDecodeError):
+                    entries = []
+                if entries:
+                    return entries, "retained:" + key
+    if st["stake"]:
+        entries = active_stake_entries(st["stake"], slot_epoch)
+        if entries:
+            return entries, "derived:stake_deposits"
+    return [], ""
+
+
+def simulate(directory, from_epoch=None, to_epoch=None, max_steps=0):
+    st = load_export(directory)
+    slots = st["slots"]
+    slot_ms = st["slot_ms"]
+    ckpts = st["ckpts"]
+    chain = st["chain"]
+    epoch_beacons = st["epoch_beacons"]
+
+    full_history = bool(chain and epoch_beacons)
+    highest_finalized = -1
+    for epoch, (_h, _j, finalized) in ckpts.items():
+        if finalized:
+            highest_finalized = max(highest_finalized, epoch)
+
+    if full_history:
+        chain_cl = [c[0] for c in chain]
+        epochs = sorted(epoch_beacons)
+    else:
+        epochs = sorted(ckpts)
     if from_epoch is not None:
         epochs = [e for e in epochs if e >= from_epoch]
     if to_epoch is not None:
@@ -576,27 +790,71 @@ def simulate(directory, from_epoch=None, to_epoch=None, max_steps=0):
     steps = []
     prev_digest = ZERO32
     for idx, epoch in enumerate(epochs, start=1):
-        ckpt_hash, justified, finalized = ckpts[epoch]
-        header = blocks.get(ckpt_hash)
         notes = []
         status = "ok"
-        if header is None:
-            chainlength = -1
-            height = -1
-            blocktype = ""
-            status = "defer"
-            notes.append("no-header-in-window")
+        blocks_synced = 0
+        boundary = epoch * slots
+        if full_history:
+            pos_idx = bisect.bisect_right(chain_cl, boundary) - 1
+            if pos_idx < 0:
+                ckpt_hash = ""
+                chainlength = -1
+                blocks_synced = 0
+                notes.append("no-checkpoint-block")
+                status = "defer"
+            else:
+                chainlength, ckpt_hash, _prev = chain[pos_idx]
+                blocks_synced = pos_idx + 1
         else:
+            # retained-window mode: the casper checkpoint row is authoritative
+            if epoch not in ckpts:
+                continue
+            ckpt_hash = ckpts[epoch][0]
+            chainlength = -1
+            blocks_synced = 0
+
+        # header / beacon metadata
+        beacon = epoch_beacons.get(epoch)
+        header = st["blocks"].get(ckpt_hash)
+        if beacon is not None and beacon["hash"] != ckpt_hash:
+            notes.append("boundary-beacon-differs")
+        height = -1
+        blocktype = ""
+        inserttime = -1
+        if header is not None:
             chainlength = header["chainlength"]
             height = header["height"]
             blocktype = header["blocktype"]
+            inserttime = header["inserttime"]
+        if beacon is not None and beacon["hash"] == ckpt_hash:
+            height = beacon["height"]
+            blocktype = blocktype or "BLOCKTYPE_BEACON"
+            inserttime = beacon["inserttime"]
+        if not ckpt_hash:
+            height, blocktype = -1, ""
+        elif height < 0 and not full_history:
+            notes.append("no-header-in-window")
+            status = "defer"
 
-        slot = slot_by_hash.get(ckpt_hash, -1)
-        slot_source = "slotmap" if slot >= 0 else ""
-        if slot < 0 and ckpt_hash in bodies:
-            slot, sd_version = slot_from_body(bodies[ckpt_hash])
+        # retained slot: slotmap -> body payload -> inserttime formula
+        slot = -1
+        slot_source = ""
+        if ckpt_hash:
+            slot = st["slot_by_hash"].get(ckpt_hash, -1)
             if slot >= 0:
-                slot_source = "body-v%d" % sd_version
+                slot_source = "slotmap"
+            elif ckpt_hash in st["bodies"]:
+                slot, sd_version = slot_from_body(st["bodies"][ckpt_hash])
+                if slot >= 0:
+                    slot_source = "body-v%d" % sd_version
+            if slot < 0 and inserttime > 0:
+                slot = slot_from_time(inserttime, slot_ms)
+                if slot >= 0:
+                    slot_source = "inserttime"
+            else:
+                derived = slot_from_time(inserttime, slot_ms) if inserttime > 0 else -1
+                if derived >= 0 and slot >= 0 and derived != slot:
+                    notes.append("slot-time-differs")
         if slot < 0:
             notes.append("no-retained-slot")
             if status == "ok":
@@ -605,69 +863,50 @@ def simulate(directory, from_epoch=None, to_epoch=None, max_steps=0):
         chain_epoch = chainlength // slots if chainlength >= 0 else -1
         slot_epoch = slot // slots if slot >= 0 else -1
 
-        set_bytes = b""
-        entries = []
-        set_source = ""
-        if slot_epoch >= 0:
-            for key in ("validators_%d_%s_chain" % (slot_epoch, ckpt_hash),
-                        "validators_%d" % slot_epoch):
-                raw = pos.get(("posvalidators", key))
-                if raw:
-                    entries = parse_validator_snapshot(raw)
-                    set_source = key
-                    break
-        if not entries:
-            notes.append("no-validator-set")
-            if status == "ok":
-                status = "defer"
-        else:
-            try:
-                set_bytes = encode_validator_set(entries)
-            except ValueError as e:
-                notes.append("validator-set-error:" + str(e))
-                status = "defer"
-                set_bytes = b""
-        set_digest = sha256(set_bytes).hex() if set_bytes else ""
-        total_weight = sum(effective_balance(w) for _, w in entries) if entries else 0
+        entries, set_source = ([], "")
+        if ckpt_hash:
+            entries, set_source = read_validator_set(st, ckpt_hash, slot_epoch)
+            if set_source.startswith("derived:"):
+                notes.append("validator-set-derived")
 
-        canonical = "\t".join([
-            str(idx), str(epoch), ckpt_hash, str(chainlength), str(slot),
-            "1" if justified else "0", "1" if finalized else "0",
-            str(len(entries)), str(total_weight), set_digest,
-        ]).encode("utf-8")
-        step_digest = sha256(b"BIGT-RESETSIMU-STEP-V1" + prev_digest + canonical)
-        step = {
-            "step": idx,
-            "epoch": epoch,
-            "checkpoint_hash": ckpt_hash,
-            "chainlength": chainlength,
-            "height": height,
-            "blocktype": blocktype,
-            "slot": slot,
-            "slot_epoch": slot_epoch,
-            "chain_epoch": chain_epoch,
-            "justified": justified,
-            "finalized": finalized,
-            "validator_count": len(entries),
-            "validator_total_weight": str(total_weight),
-            "validator_set_digest": set_digest,
-            "validator_set_bytes": set_bytes,
-            "validator_set_source": set_source,
-            "slot_source": slot_source,
-            "prev_step_digest": prev_digest.hex(),
-            "step_digest": step_digest.hex(),
-            "status": status,
-            "note": ";".join(notes),
-        }
+        # finality flags: retained casper row, else monotone finality below it
+        retained = ckpts.get(epoch)
+        if retained is not None:
+            justified = retained[1]
+            finalized = retained[2]
+            if full_history and retained[0] != ckpt_hash:
+                notes.append("retained-ckpt-differs")
+        else:
+            justified = epoch <= highest_finalized
+            finalized = epoch <= highest_finalized
+            notes.append("finality-derived")
+
+        if ckpt_hash == "":
+            chain_epoch = -1
+            slot_epoch = -1
+            entries, set_source = ([], "")
+
+        step = make_step(idx, epoch, ckpt_hash, chainlength, height, blocktype, slot,
+                         slot_source, entries, set_source, justified, finalized,
+                         notes, status, blocks_synced, prev_digest)
+        # fix the epoch positions computed in make_step (slot/slots, cl/slots)
+        if chainlength >= 0:
+            step["chain_epoch"] = chainlength // slots
+        else:
+            step["chain_epoch"] = -1
+        if slot >= 0:
+            step["slot_epoch"] = slot // slots
+        else:
+            step["slot_epoch"] = -1
         steps.append(step)
-        prev_digest = step_digest
+        prev_digest = bytes.fromhex(step["step_digest"])
 
     os.makedirs(directory, exist_ok=True)
     with open(os.path.join(directory, "history.tsv"), "w") as f:
         f.write("step\tepoch\tcheckpoint_hash\tchainlength\theight\tblocktype\tslot\t"
                 "slot_epoch\tchain_epoch\tjustified\tfinalized\tvalidator_count\t"
                 "validator_total_weight\tvalidator_set_digest\tprev_step_digest\t"
-                "step_digest\tstatus\tnote\n")
+                "step_digest\tblocks_synced\tstatus\tnote\n")
         for s in steps:
             f.write("\t".join([
                 str(s["step"]), str(s["epoch"]), s["checkpoint_hash"],
@@ -676,7 +915,7 @@ def simulate(directory, from_epoch=None, to_epoch=None, max_steps=0):
                 "t" if s["justified"] else "f", "t" if s["finalized"] else "f",
                 str(s["validator_count"]), s["validator_total_weight"],
                 s["validator_set_digest"], s["prev_step_digest"], s["step_digest"],
-                s["status"], s["note"],
+                str(s["blocks_synced"]), s["status"], s["note"],
             ]) + "\n")
     with open(os.path.join(directory, "history.jsonl"), "w") as f:
         for s in steps:
@@ -689,21 +928,22 @@ def simulate(directory, from_epoch=None, to_epoch=None, max_steps=0):
                 s["validator_set_bytes"].hex()))
     return {
         "steps": steps,
-        "genesis": genesis,
-        "meta": meta,
+        "genesis": st["genesis"],
+        "meta": st["meta"],
         "slots": slots,
+        "full_history": full_history,
     }
 
 
 def compare(directory, allow_no_overlap=False):
-    l0 = os.path.join(directory, "l0")
+    st = load_export(directory)
     l1 = os.path.join(directory, "l1")
-    meta = load_kv(os.path.join(l0, "meta.tsv"))
-    genesis = meta.get("genesis_hash", "").lower()
+    genesis = st["genesis"]
 
-    # local history (re-read the step file so `compare` works standalone)
+    # local history (re-read the step files so `compare` works standalone)
     local = {}
     local_by_ckpt = {}
+    local_order = []
     hist = os.path.join(directory, "history.tsv")
     if not os.path.exists(hist):
         raise SystemExit("[resetsimu] no history.tsv in %s; run simulate first" % directory)
@@ -715,7 +955,7 @@ def compare(directory, allow_no_overlap=False):
                 continue
             row = dict(zip(header, line.split("\t")))
             epoch = int(row["epoch"])
-            local[epoch] = {
+            rec = {
                 "epoch": epoch,
                 "checkpoint": row["checkpoint_hash"],
                 "status": row["status"],
@@ -724,8 +964,11 @@ def compare(directory, allow_no_overlap=False):
                 "validator_set_digest": row["validator_set_digest"],
                 "validator_set_bytes": b"",
                 "slot": int(row["slot"]),
+                "step_digest": row["step_digest"],
             }
-            local_by_ckpt[row["checkpoint_hash"]] = local[epoch]
+            local[epoch] = rec
+            local_order.append(epoch)
+            local_by_ckpt[row["checkpoint_hash"]] = rec
     sets = os.path.join(directory, "history_sets.tsv")
     if os.path.exists(sets):
         with open(sets) as f:
@@ -789,7 +1032,7 @@ def compare(directory, allow_no_overlap=False):
                 "checkpoint_match": False,
                 "validator_match": False,
                 "result": "ref-only",
-                "note": "epoch not retained in local L0 data",
+                "note": "epoch not in local history",
             })
             continue
         ckpt_match = loc["checkpoint"] == ref["checkpoint"]
@@ -806,14 +1049,12 @@ def compare(directory, allow_no_overlap=False):
             note = ""
             matched += 1
         else:
-            result = "mismatch"
             diffs = []
             if not ckpt_match:
                 diffs.append("checkpoint")
             if not set_match:
                 diffs.append("validator-set")
-            if loc["epoch"] != epoch:
-                diffs.append("epoch")
+            result = "generation-mismatch" if generation == "MISMATCH" else "mismatch"
             note = ",".join(diffs)
             mismatched += 1
         rows.append({
@@ -862,22 +1103,59 @@ def compare(directory, allow_no_overlap=False):
         code = 0 if allow_no_overlap else 2
         verdict = "NO-OVERLAP"
 
+    # final verification: the last local (ok) step against prod L1 current
+    local_head = None
+    for epoch in reversed(local_order):
+        if local[epoch]["status"] == "ok":
+            local_head = local[epoch]
+            break
+    final_result = "UNAVAILABLE"
+    final_note = ""
+    if local_head is not None and ref_current is not None:
+        try:
+            ref_cur_set = encode_validator_set(decode_validator_set(ref_current["validator_set"]))
+        except ValueError:
+            ref_cur_set = ref_current["validator_set"]
+        head_ckpt = local_head["checkpoint"] == ref_current["checkpoint"]
+        head_epoch = local_head["epoch"] == ref_current["epoch"]
+        head_set = (bool(local_head["validator_set_bytes"])
+                    and local_head["validator_set_bytes"] == ref_cur_set)
+        if head_ckpt and head_epoch and head_set:
+            final_result = "MATCH"
+        else:
+            diffs = []
+            if not head_epoch:
+                diffs.append("epoch")
+            if not head_ckpt:
+                diffs.append("checkpoint")
+            if not head_set:
+                diffs.append("validator-set")
+            final_result = "MISMATCH"
+            final_note = ",".join(diffs)
+
     summary = {
         "verdict": verdict,
         "exit_code": code,
         "l0_genesis": genesis,
         "l1_bootstrap_genesis": ref_genesis,
         "generation": generation,
-        "l0_slots_per_epoch": int(meta.get("slots_per_epoch", "8")),
-        "l0_max_chainlength": int(meta.get("max_chainlength", "0") or 0),
+        "l0_slots_per_epoch": st["slots"],
+        "l0_max_chainlength": int(st["meta"].get("max_chainlength", "0") or 0),
+        "l0_chain_blocks_synced": st["chain"][-1][0] if st["chain"] else 0,
         "local_steps": len(local),
         "local_ok": sum(1 for v in local.values() if v["status"] == "ok"),
         "local_deferred": sum(1 for v in local.values() if v["status"] != "ok"),
+        "local_head_epoch": local_head["epoch"] if local_head else None,
+        "local_head_checkpoint": local_head["checkpoint"] if local_head else None,
+        "local_head_validator_digest": local_head["validator_set_digest"] if local_head else None,
+        "local_history_digest": local_head["step_digest"] if local_head else None,
         "ref_history_rows": len(ref_hist),
         "ref_current_epoch": ref_current["epoch"] if ref_current else None,
         "ref_current_checkpoint": ref_current["checkpoint"] if ref_current else None,
         "ref_bootstrap_epoch": ref_bootstrap["epoch"] if ref_bootstrap else None,
         "ref_bootstrap_checkpoint": ref_genesis,
+        "final_result": final_result,
+        "final_note": final_note,
         "matched": matched,
         "mismatched": mismatched,
         "local_only": local_only,
@@ -898,6 +1176,7 @@ def make_selftest_export(directory, tamper=False):
     os.makedirs(l0, exist_ok=True)
     os.makedirs(l1, exist_ok=True)
     slots = 8
+    slot_ms = 12000
     genesis = sha256(b"genesis").hex()
     pubkeys = [sha256(b"v1").hex(), sha256(b"v2").hex(), sha256(b"v3").hex()]
     amounts = [40_000_000 * 1_000_000, 32_000_000 * 1_000_000, 10_000_000 * 1_000_000]
@@ -910,23 +1189,37 @@ def make_selftest_export(directory, tamper=False):
     pos_rows = []
     bodies = []
     ref_rows = []
+    chain_rows = []
+    epoch_rows = []
+    stake_rows = [(pk, str(amt), "0", "f", "f", "f")
+                  for pk, amt in zip(pubkeys, amounts)]
     meta = [
         ("max_chainlength", str(3 * slots)),
         ("genesis_hash", genesis),
         ("window_start", "0"),
         ("slots_per_epoch", str(slots)),
+        ("slot_interval_ms", str(slot_ms)),
         ("source_l0", "selftest"),
         ("exported_at", "selftest"),
     ]
     blocks.append((genesis, 0, "BLOCKTYPE_INITIAL", 0, "00" * 32, "00" * 32, "t", 0, 0))
+    ckpt_hashes = {e: sha256(("ckpt-%d" % e).encode()).hex() for e in (1, 2, 3)}
+    prev_hash = ""
+    for cl in range(1, 3 * slots + 1):
+        h = ckpt_hashes.get(cl // slots) if cl % slots == 0 else None
+        h = h or sha256(("reward-%d" % cl).encode()).hex()
+        chain_rows.append((cl, h, prev_hash))
+        prev_hash = h
     for epoch in (1, 2, 3):
         cl = epoch * slots
-        h = sha256(("ckpt-%d" % epoch).encode()).hex()
+        h = ckpt_hashes[epoch]
         slot = epoch * 10 * slots  # slot epoch = epoch * 10
+        inserttime = SLOT_GENESIS_MS + slot * slot_ms
         blocks.append((h, cl, "BLOCKTYPE_BEACON", cl,
                        sha256(("prev-%d" % epoch).encode()).hex(),
                        sha256(("branch-%d" % epoch).encode()).hex(),
-                       "t", cl, 1_700_000_000 + cl))
+                       "t", cl, inserttime))
+        epoch_rows.append((epoch, cl, h, cl, inserttime))
         # casper ckpt row (ASCII <hash>,<justified>,<finalized>)
         pos_rows.append(("casper", "ckpt_%d" % epoch,
                          ("%s,true,true" % h).encode().hex()))
@@ -972,6 +1265,15 @@ def make_selftest_export(directory, tamper=False):
     with open(os.path.join(l0, "ckpt_bodies.tsv"), "w") as f:
         for h, b64 in bodies:
             f.write("%s\t%s\n" % (h, b64))
+    with open(os.path.join(l0, "chain.tsv"), "w") as f:
+        for cl, h, prev in chain_rows:
+            f.write("%d\t%s\t%s\n" % (cl, h, prev))
+    with open(os.path.join(l0, "epochs.tsv"), "w") as f:
+        for e, cl, h, height, inserttime in epoch_rows:
+            f.write("%d\t%d\t%s\t%d\t%d\n" % (e, cl, h, height, inserttime))
+    with open(os.path.join(l0, "stake.tsv"), "w") as f:
+        for r in stake_rows:
+            f.write("\t".join(r) + "\n")
     with open(os.path.join(l1, "light_client.tsv"), "w") as f:
         for key, val in ref_rows:
             f.write("%s\t%s\n" % (key, val))
@@ -1016,17 +1318,24 @@ def print_summary(summary, as_json):
     print("[resetsimu] generation: %s (L0 genesis %s, L1 bootstrap %s)" % (
         summary["generation"], summary["l0_genesis"] or "-",
         summary["l1_bootstrap_genesis"] or "-"))
-    print("[resetsimu] local history: %d step(s), %d ok, %d deferred" % (
-        summary["local_steps"], summary["local_ok"], summary["local_deferred"]))
-    print("[resetsimu] prod L1 reference: %d history row(s), current epoch %s, bootstrap epoch %s" % (
+    print("[resetsimu] synced reward chain: %d block(s); local history: %d step(s), %d ok, %d deferred" % (
+        summary["l0_chain_blocks_synced"], summary["local_steps"],
+        summary["local_ok"], summary["local_deferred"]))
+    print("[resetsimu] local head: epoch %s checkpoint %s digest %s" % (
+        summary["local_head_epoch"], summary["local_head_checkpoint"],
+        summary["local_history_digest"]))
+    print("[resetsimu] prod L1: %d history row(s), current epoch %s checkpoint %s, bootstrap epoch %s" % (
         summary["ref_history_rows"], summary["ref_current_epoch"],
-        summary["ref_bootstrap_epoch"]))
+        summary["ref_current_checkpoint"], summary["ref_bootstrap_epoch"]))
     print("[resetsimu] compare: matched=%d mismatched=%d local-only=%d ref-only=%d" % (
         summary["matched"], summary["mismatched"], summary["local_only"],
         summary["ref_only"]))
-    if summary["verdict"] == "NO-OVERLAP" and summary["generation"] == "MISMATCH":
+    print("[resetsimu] final result vs prod L1 current: %s%s" % (
+        summary["final_result"],
+        (" (" + summary["final_note"] + ")") if summary["final_note"] else ""))
+    if summary["generation"] == "MISMATCH":
         print("[resetsimu] NOTE: prod L1 tracks a different L0 generation "
-              "(bootstrap %s, local L0 genesis %s); no epoch is comparable."
+              "(bootstrap %s, local L0 genesis %s); epochs cannot match."
               % (summary["l1_bootstrap_genesis"], summary["l0_genesis"]))
 
 
@@ -1046,8 +1355,9 @@ def main(argv):
     as_json = len(argv) > 7 and argv[7] == "1"
     if mode == "simulate":
         result = simulate(directory, from_epoch, to_epoch, max_steps)
-        print("[resetsimu] simulated %d step(s) into %s" % (
-            len(result["steps"]), os.path.join(directory, "history.tsv")))
+        print("[resetsimu] simulated %d step(s) into %s (mode=%s)" % (
+            len(result["steps"]), os.path.join(directory, "history.tsv"),
+            "full-sync" if result["full_history"] else "retained"))
         return 0
     if mode == "compare":
         summary = compare(directory, allow_no_overlap)
@@ -1158,6 +1468,7 @@ while [ $# -gt 0 ]; do
         --max-steps) MAX_STEPS="${2:-}"; shift 2 ;;
         --window) WINDOW="${2:-}"; shift 2 ;;
         --slots) SLOTS="${2:-}"; shift 2 ;;
+        --slot-ms) SLOT_MS="${2:-}"; shift 2 ;;
         --no-local-db) USE_LOCAL_DB=0; shift ;;
         --allow-no-overlap) ALLOW_NO_OVERLAP=1; shift ;;
         --json) JSON_OUT=1; shift ;;
