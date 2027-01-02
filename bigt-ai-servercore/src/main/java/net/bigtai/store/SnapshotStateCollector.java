@@ -131,6 +131,51 @@ public final class SnapshotStateCollector {
         return Set.copyOf(out);
     }
 
+    /**
+     * The modules a concrete chain actually provisions: a module is selected
+     * when at least one of its A.8 Include/Mixed tables exists in this store.
+     *
+     * <p>L0 ({@code layer0-server}) and the L1 chains each install a different
+     * subset of module schemas (L0 has no contract/EVM/security/social tables,
+     * L1 order has no social table, L1 social has no order/contract table), so
+     * collecting with every manifest module selected would fail closed on a
+     * table that this chain was never meant to carry. A module that is entirely
+     * absent is therefore not selected and its tables are recorded as
+     * {@code absent:} diagnostics (never a signed-module Drop).</p>
+     *
+     * <p>Partial provisioning stays fail closed: if a module has any table in
+     * the store it is selected, so a missing sibling table is reported as
+     * {@code required Include table X is absent} instead of being silently
+     * dropped. {@link #BUILT_IN_MODULES} are always selected for the same
+     * reason.</p>
+     */
+    public static Set<String> provisionedModules(SnapshotStateRowSource rowSource)
+            throws BlockStoreException {
+        if (rowSource == null) {
+            throw new IllegalArgumentException("row source is required");
+        }
+        Set<String> out = new TreeSet<>(BUILT_IN_MODULES);
+        Map<String, Boolean> present = new TreeMap<>();
+        for (CoverageEntry e : INCLUDE_TABLE_ENTRIES.values()) {
+            if (BUILT_IN_MODULES.contains(e.module())) {
+                continue;
+            }
+            // Probe each module's tables until the first one answers present.
+            if (Boolean.TRUE.equals(present.get(e.module()))) {
+                continue;
+            }
+            if (rowSource.tablePresent(e.name())) {
+                present.put(e.module(), Boolean.TRUE);
+            }
+        }
+        for (Map.Entry<String, Boolean> entry : present.entrySet()) {
+            if (Boolean.TRUE.equals(entry.getValue())) {
+                out.add(entry.getKey());
+            }
+        }
+        return Set.copyOf(out);
+    }
+
     private static Map<String, CoverageEntry> includeTableEntries() {
         Map<String, CoverageEntry> out = new TreeMap<>();
         for (CoverageEntry e : CoverageEntries.allEntries()) {
@@ -288,7 +333,7 @@ public final class SnapshotStateCollector {
             }
             done.add(table);
             if (!isModuleSelected(entry.module())) {
-                ctx.missing.add("dropped:" + table + " (module " + entry.module() + " not selected)");
+                noteUnselectedModuleTable(ctx, entry);
                 continue;
             }
             if (table.equals("pos_state")) {
@@ -302,8 +347,7 @@ public final class SnapshotStateCollector {
                 continue;
             }
             if (!isModuleSelected(entry.module())) {
-                ctx.missing.add("dropped:" + entry.name() + " (module " + entry.module()
-                        + " not selected)");
+                noteUnselectedModuleTable(ctx, entry);
                 continue;
             }
             if (entry.name().equals("pos_state")) {
@@ -438,6 +482,25 @@ public final class SnapshotStateCollector {
 
     private boolean isModuleSelected(String module) {
         return BUILT_IN_MODULES.contains(module) || selectedModules.contains(module);
+    }
+
+    /**
+     * Diagnostic for an Include table whose module this chain does not provision:
+     * {@code absent:} when the physical table does not exist (the normal case for
+     * another chain's module, e.g. {@code social_group_ops} on L1 order) and
+     * {@code dropped:} when it does exist but is outside the selected modules.
+     * Neither is a signed-module Drop: the table contributes no leaves either way.
+     */
+    private static void noteUnselectedModuleTable(Context ctx, CoverageEntry entry)
+            throws BlockStoreException {
+        boolean present;
+        try {
+            present = ctx.rowSource.tablePresent(entry.name());
+        } catch (RuntimeException e) {
+            throw new FailClosedException("cannot probe Include table " + entry.name(), e);
+        }
+        ctx.missing.add((present ? "dropped:" : "absent:") + entry.name()
+                + " (module " + entry.module() + " not selected)");
     }
 
     // ------------------------------------------------------------------

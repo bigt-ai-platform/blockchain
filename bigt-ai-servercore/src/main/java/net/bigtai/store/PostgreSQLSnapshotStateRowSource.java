@@ -183,6 +183,36 @@ public final class PostgreSQLSnapshotStateRowSource implements SnapshotStateRowS
     }
 
     /**
+     * Catalogue-only presence probe: {@code SELECT * ... LIMIT 0} resolves the
+     * relation without returning rows, so module selection never materialises
+     * table contents.
+     */
+    @Override
+    public boolean tablePresent(String tableName) throws BlockStoreException {
+        if (tableName == null || tableName.isEmpty()) {
+            throw new RowSourceException("table name is required");
+        }
+        if (!INCLUDE_TABLES.containsKey(tableName)) {
+            throw new RowSourceException("table " + tableName
+                    + " is not an A.8 Include/Mixed table");
+        }
+        Connection connection;
+        try {
+            connection = connectionSupplier.get();
+        } catch (SQLException e) {
+            throw new BlockStoreException("cannot obtain store connection for " + tableName, e);
+        }
+        if (connection == null) {
+            throw new BlockStoreException("store connection is null for " + tableName);
+        }
+        try {
+            return physicalColumns(connection, tableName) != null;
+        } catch (SQLException e) {
+            throw new BlockStoreException("failed to probe Include table " + tableName, e);
+        }
+    }
+
+    /**
      * StateRows.Column uses the manifest spelling. The SQL query already selected
      * columns in manifest order; this helper exists to keep that intent explicit.
      */

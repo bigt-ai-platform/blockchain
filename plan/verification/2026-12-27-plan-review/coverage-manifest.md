@@ -1,5 +1,16 @@
 # Generated coverage manifest (2026-12-27, revised 2026-12-28, fifteenth pass)
 
+> **Superseded counts (2027-01-02).** This artifact is the 2026-12-27/28 snapshot.
+> Since then the manifest gained the L1 SOCIAL chain-derived state
+> (`social_group_ops` Include log + `social_group_projection` Node-local marker,
+> §16.35) and the two Node-local bridge `pos_state` services
+> (`bridge_light_client`, `bridge_certificate`, §16.36). Current totals are
+> **51 tables, 38 services, 8 synthetic entries, 86 kind-4 prefix entries**;
+> the authoritative source is `bigt-ai-core`
+> `net.bigtai.state.CoverageEntries` and plan Appendix A, and the counts are
+> asserted by `CoverageManifestTest`. The per-row detail below is otherwise
+> unchanged for every table and service it lists.
+
 Generated from every `CREATE TABLE` in the store modules and every
 `pos_state` service used in main code. Baseline: plan revision commit
 `8ee328db3`, at the fourth-pass commit `4e6e3dad5`, and re-checked in the

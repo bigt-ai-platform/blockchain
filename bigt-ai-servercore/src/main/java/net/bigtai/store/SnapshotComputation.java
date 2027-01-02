@@ -170,8 +170,12 @@ public final class SnapshotComputation {
                     + " and body builder are required");
         }
         CoverageManifest coverage = defaultCoverage();
+        // A.8 module selection follows the store's provisioned schema: L0 and the
+        // L1 chains install different module table subsets, and collecting with
+        // every manifest module selected would fail closed on a table the chain
+        // never carries (see SnapshotStateCollector.provisionedModules).
         SnapshotStateCollector collector = new SnapshotStateCollector(store, rowSource, params,
-                SnapshotStateCollector.defaultSelectedModules(), eraId);
+                SnapshotStateCollector.provisionedModules(rowSource), eraId);
         SnapshotStateCollector.Result collected = collector.collect(checkpoint,
                 logicalCheckpointEpoch, witness);
         if (collected.hasDeferred()) {

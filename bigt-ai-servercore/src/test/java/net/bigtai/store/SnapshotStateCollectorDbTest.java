@@ -255,6 +255,26 @@ class SnapshotStateCollectorDbTest {
     }
 
     @Test
+    void presenceProbeReadsTheCatalogueWithoutRows() throws Exception {
+        assertTrue(source.tablePresent("blocks"), "core table must probe present");
+        assertTrue(source.tablePresent("pos_state"));
+        // The core store provisioned in this fixture installs no social or
+        // contract module table, so those modules must not be selected and must
+        // not be reported as absent Include tables.
+        assertFalse(source.tablePresent("social_group_ops"));
+        assertFalse(source.tablePresent("contractevent"));
+        Set<String> selected = SnapshotStateCollector.provisionedModules(source);
+        assertTrue(selected.containsAll(SnapshotStateCollector.BUILT_IN_MODULES));
+        assertTrue(selected.contains("orders"), "orders tables are part of the core DDL");
+        assertTrue(selected.contains("payment"));
+        assertFalse(selected.contains("social"));
+        assertFalse(selected.contains("contract"));
+        assertFalse(selected.contains("security"));
+        // A table outside the A.8 Include/Mixed manifest is refused, not guessed.
+        assertThrows(RowSourceException.class, () -> source.tablePresent("settings"));
+    }
+
+    @Test
     void collectorReadsInsertedRowsThroughPostgresSource() throws Exception {
         Sha256Hash c = hash(10);
         Sha256Hash genesis = hash(11);

@@ -160,6 +160,20 @@ public interface SnapshotStateRowSource extends AutoCloseable {
         return readTable(tableName, RowFilter.none());
     }
 
+    /**
+     * Schema-only presence probe: {@code true} when the physical manifest table
+     * exists in this store. Used to decide which A.8 modules a chain provisions
+     * (see {@link SnapshotStateCollector#provisionedModules}).
+     *
+     * <p>The default delegates to {@link #readTable(String, RowFilter)} and reads
+     * no rows; sources that can answer from the catalogue should override it so
+     * the probe stays cheap.</p>
+     */
+    default boolean tablePresent(String tableName) throws BlockStoreException {
+        TableSnapshot snapshot = readTable(tableName, RowFilter.none());
+        return snapshot != null && snapshot.present;
+    }
+
     @Override
     default void close() throws Exception {
     }
