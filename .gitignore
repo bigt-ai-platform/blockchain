@@ -37,3 +37,6 @@ helper/cloudflare/credentials.json
 **/ca.pkcs12
 *.pkcs12
 *.p12
+
+# resetsimu.sh local exports/snapshots (never commit; prod-derived data)
+helper/prod/reset-sim/
