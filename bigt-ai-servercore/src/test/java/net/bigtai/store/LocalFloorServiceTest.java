@@ -16,6 +16,7 @@ import static org.mockito.Mockito.when;
 import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
+import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -35,7 +36,9 @@ import net.bigtai.params.NetworkParameters;
 import net.bigtai.params.TestParams;
 import net.bigtai.server.data.TransientCheckException;
 import net.bigtai.server.service.BranchFacts;
+import net.bigtai.server.service.CasperService;
 import net.bigtai.server.service.HistoryWindowPruner;
+import net.bigtai.server.service.PosTransitionService;
 import net.bigtai.state.CoverageManifest;
 import net.bigtai.state.LookbackCodec;
 import net.bigtai.state.SnapshotConstants;
@@ -227,6 +230,79 @@ class LocalFloorServiceTest {
             assertArrayEquals(cp.getBytes(), marker.appliedCheckpointHash);
             assertEquals(5000L, marker.appliedCheckpointChainlength);
         }
+    }
+
+    @Test
+    void localFloorAdvanceDefersWhileQueuedDepositOrLeakIsAtOrBelowCheckpoint()
+            throws Exception {
+        FakeStore core = new FakeStore("core");
+        LocalFloorService svc = service(core);
+        Sha256Hash cp = checkpoint(10);
+        SnapshotFloorAssembler.Bundle b = localBundle(10, 5000L);
+        byte[] queued = ByteBuffer.allocate(89)
+                .putLong(5000L)
+                .putLong(0L)
+                .putLong(0L)
+                .put(h(11))
+                .put(h(12))
+                .put((byte) 1)
+                .array();
+        core.save(PosTransitionService.SERVICE, "p_queued", queued);
+
+        assertThrows(TransientCheckException.class, () -> svc.advance(cp, b),
+                "queued deposit at the checkpoint must hold the local floor");
+        assertNull(new SnapfloorState(core.proxy()).loadFloor());
+        core.pos.remove(PosTransitionService.SERVICE + "\0p_queued");
+
+        Sha256Hash boundary = checkpoint(13);
+        core.addReward(boundary, 4999L);
+        core.save(CasperService.LEAK_SERVICE, "pending_624", boundary.getBytes());
+        assertThrows(TransientCheckException.class, () -> svc.advance(cp, b),
+                "pending leak below the checkpoint must hold the local floor");
+        assertNull(new SnapfloorState(core.proxy()).loadFloor());
+        core.pos.remove(CasperService.LEAK_SERVICE + "\0pending_624");
+
+        assertNotNull(svc.advance(cp, b), "the floor is built once the queue is empty");
+    }
+
+    @Test
+    void localFloorAdvanceDoesNotHoldForQueuedWorkAboveTheCheckpoint() throws Exception {
+        FakeStore core = new FakeStore("core");
+        LocalFloorService svc = service(core);
+        Sha256Hash cp = checkpoint(10);
+        SnapshotFloorAssembler.Bundle b = localBundle(10, 5000L);
+        byte[] queued = ByteBuffer.allocate(89)
+                .putLong(5001L)
+                .putLong(0L)
+                .putLong(0L)
+                .put(h(11))
+                .put(h(12))
+                .put((byte) 1)
+                .array();
+        core.save(PosTransitionService.SERVICE, "p_above", queued);
+        Sha256Hash boundary = checkpoint(13);
+        core.addReward(boundary, 5001L);
+        core.save(CasperService.LEAK_SERVICE, "pending_625", boundary.getBytes());
+
+        assertNotNull(svc.advance(cp, b));
+    }
+
+    @Test
+    void aa2PendingLeakWithUnresolvedBoundaryHoldsTheFloor() throws Exception {
+        FakeStore core = new FakeStore("core");
+        core.save(CasperService.LEAK_SERVICE, "pending_623", checkpoint(13).getBytes());
+        assertThrows(TransientCheckException.class,
+                () -> service(core).advance(checkpoint(10), localBundle(10, 5000L)));
+    }
+
+    @Test
+    void aa2QueuedTransitionWithUnknownPositionHoldsTheFloor() throws Exception {
+        FakeStore core = new FakeStore("core");
+        core.save(PosTransitionService.SERVICE, "p_unknown", ByteBuffer.allocate(89)
+                .putLong(-1L).putLong(0L).putLong(0L).put(h(11)).put(h(12))
+                .put((byte) 1).array());
+        assertThrows(TransientCheckException.class,
+                () -> service(core).advance(checkpoint(10), localBundle(10, 5000L)));
     }
 
     @Test

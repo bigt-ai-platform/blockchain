@@ -11,11 +11,13 @@ import java.util.Set;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import net.bigtai.core.BlockEvaluation;
 import net.bigtai.core.Sha256Hash;
 import net.bigtai.exception.BlockStoreException;
 import net.bigtai.params.NetworkParameters;
 import net.bigtai.server.service.CanonicalConfirmation;
 import net.bigtai.server.service.CasperService;
+import net.bigtai.server.service.PosTransitionService;
 import net.bigtai.server.data.TransientCheckException;
 import net.bigtai.state.SnapshotFloorVerifier;
 import net.bigtai.state.SnapshotRecords;
@@ -67,6 +69,7 @@ public final class LocalFloorService {
     private static final Logger log = LoggerFactory.getLogger(LocalFloorService.class);
 
     private static final String ANCCKPT_SERVICE = SnapfloorCoreJournal.ANCCKPT_SERVICE;
+    private static final String LEAK_PENDING_PREFIX = "pending_";
 
     private final BlockStoreInterface coreStore;
     private final SnapfloorCoreJournal journal;
@@ -229,6 +232,7 @@ public final class LocalFloorService {
         if (genesisHash == null) {
             throw new IllegalArgumentException("genesisHash is required");
         }
+        requireNoQueuedFloorWorkAtCheckpoint(checkpoint, params.getSlotsPerEpoch());
         SnapshotComputation.Result result = SnapshotComputation.compute(coreStore, rowSource,
                 params, checkpoint, eraId, genesisHash, SnapshotFloor.FLOOR_SOURCE_LOCAL,
                 logicalCheckpointEpoch, witness,
@@ -288,6 +292,7 @@ public final class LocalFloorService {
         if (params == null || genesisHash == null) {
             throw new IllegalArgumentException("params and genesisHash are required");
         }
+        requireNoQueuedFloorWorkAtCheckpoint(checkpoint, params.getSlotsPerEpoch());
         SnapshotComputation.Result result = SnapshotComputation.compute(store, params, checkpoint,
                 eraId, genesisHash, SnapshotFloor.FLOOR_SOURCE_LOCAL, logicalCheckpointEpoch,
                 witness);
@@ -317,6 +322,8 @@ public final class LocalFloorService {
             throw new BlockStoreException(
                     "floor bundle checkpoint disagrees with the requested checkpoint");
         }
+        requireNoQueuedFloorWork(floor.checkpointChainlength,
+                bundle.identity().slotsPerEpoch());
         Long effectiveHighestFinalizedEpoch = expectedHighestFinalizedEpoch != null
                 ? expectedHighestFinalizedEpoch : bundle.expectedHighestFinalizedEpoch();
         Boolean effectiveFinalityComplete = expectedFinalityComplete != null
@@ -360,6 +367,103 @@ public final class LocalFloorService {
         } catch (RuntimeException e) {
             throw new BlockStoreException(
                     "local floor bundle failed verification: " + e.getMessage(), e);
+        }
+    }
+
+    /**
+     * Z-1 part 1: a local floor is not built or advanced while queued PoS
+     * transitions or pending inactivity leaks name a block at or below its
+     * checkpoint. Those rows can still write stake/bond state below a floor
+     * image built first. This changes only when a floor is built; export,
+     * import and block acceptance are unchanged.
+     */
+    private void requireNoQueuedFloorWorkAtCheckpoint(Sha256Hash checkpoint,
+            long slotsPerEpoch)
+            throws BlockStoreException {
+        long checkpointChainlength;
+        try {
+            checkpointChainlength = coreStore.getRewardChainLength(checkpoint);
+        } catch (Exception e) {
+            throw new TransientCheckException(
+                    "checkpoint chain position is unreadable while checking queued floor work", e);
+        }
+        if (checkpointChainlength >= 0L) {
+            requireNoQueuedFloorWork(checkpointChainlength, slotsPerEpoch);
+        }
+    }
+
+    private void requireNoQueuedFloorWork(long checkpointChainlength, long slotsPerEpoch) {
+        if (checkpointChainlength < 0L) {
+            return;
+        }
+        try {
+            Map<String, byte[]> pending = coreStore.getPosStateByServicePrefix(
+                    PosTransitionService.SERVICE, PosTransitionService.PENDING_PREFIX);
+            for (Map.Entry<String, byte[]> entry : pending.entrySet()) {
+                PosTransitionService.PendingTransition row =
+                        PosTransitionService.decodePendingTransition(entry.getValue());
+                if (row == null) {
+                    continue;
+                }
+                long blockChainlength = row.chainlength();
+                if (blockChainlength < 0L || blockChainlength <= checkpointChainlength) {
+                    throw new TransientCheckException(
+                            "local floor advance deferred: queued PoS transition "
+                                    + entry.getKey() + " names block at "
+                                    + blockChainlength + " at or below checkpoint "
+                                    + checkpointChainlength);
+                }
+            }
+            Map<String, byte[]> leaks = coreStore.getPosStateByServicePrefix(
+                    CasperService.LEAK_SERVICE, LEAK_PENDING_PREFIX);
+            for (Map.Entry<String, byte[]> entry : leaks.entrySet()) {
+                long epoch;
+                try {
+                    epoch = Long.parseLong(entry.getKey()
+                            .substring(LEAK_PENDING_PREFIX.length()));
+                } catch (RuntimeException malformedKey) {
+                    continue;
+                }
+                byte[] value = entry.getValue();
+                if (value == null || value.length != 32) {
+                    continue;
+                }
+                Sha256Hash boundary = Sha256Hash.wrap(value);
+                long boundaryChainlength = coreStore.getRewardChainLength(boundary);
+                if (boundaryChainlength < 0L) {
+                    BlockEvaluation evaluation = coreStore.getBlockEvaluationsByhashs(boundary);
+                    if (evaluation != null) {
+                        boundaryChainlength = evaluation.getChainlength();
+                    }
+                }
+                if (boundaryChainlength <= 0L) {
+                    // AA-2: use the same fallback position as drainPendingLeaks.
+                    if (slotsPerEpoch <= 0L) {
+                        throw new TransientCheckException(
+                                "local floor advance deferred: pending inactivity leak "
+                                        + entry.getKey() + " has no resolvable position");
+                    }
+                    try {
+                        boundaryChainlength = Math.multiplyExact(epoch + 1L, slotsPerEpoch);
+                    } catch (ArithmeticException overflow) {
+                        throw new TransientCheckException(
+                                "local floor advance deferred: pending inactivity leak "
+                                        + entry.getKey() + " position overflowed", overflow);
+                    }
+                }
+                if (boundaryChainlength <= checkpointChainlength) {
+                    throw new TransientCheckException(
+                            "local floor advance deferred: pending inactivity leak "
+                                    + entry.getKey() + " names block at "
+                                    + boundaryChainlength + " at or below checkpoint "
+                                    + checkpointChainlength);
+                }
+            }
+        } catch (TransientCheckException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new TransientCheckException(
+                    "queued PoS/leak state is unreadable before local floor advance", e);
         }
     }
 

@@ -135,6 +135,12 @@ public class LocalFloorAdvanceHook {
 
     private byte[] lastAdvancedCheckpoint;
 
+    /** AA-3: floor-hold observability (reason, start epoch and one WARN). */
+    private long floorHoldWarnEpochs = Long.getLong("snapshot.floorHoldWarnEpochs", 8L);
+    private String floorHoldReason;
+    private long floorHoldSinceEpoch = Long.MIN_VALUE;
+    private boolean floorHoldWarned;
+
     /** Explicit wiring seam for tests and non-Spring callers. */
     void configure(SnapshotRuntimeSettings settings, NetworkParameters networkParameters,
             KafkaFloorOffsetTracker floorOffsetTracker, Advancer advancer) {
@@ -164,6 +170,7 @@ public class LocalFloorAdvanceHook {
         this.snapshotRuntimeService = null;
         this.voteCollector = null;
         this.lastAdvancedCheckpoint = null;
+        clearFloorHold();
     }
 
     /** Test seam to wire the real runtime service and/or vote collector. */
@@ -246,12 +253,15 @@ public class LocalFloorAdvanceHook {
             }
             log.info("local floor advanced at finalized epoch {} checkpoint {} (cl {})",
                     finalizedEpoch, checkpoint, floor.checkpointChainlength);
+            clearFloorHold();
             return new Result(Outcome.ADVANCED, floor, servingRegistered, registrationNote);
         } catch (TransientCheckException e) {
+            recordFloorHold(finalizedEpoch, e.getMessage());
             log.info("local floor advance deferred at epoch {} checkpoint {}: {}",
                     finalizedEpoch, checkpoint, e.getMessage());
             return new Result(Outcome.DEFERRED, null, e.getMessage());
         } catch (BlockStoreException e) {
+            recordFloorHold(finalizedEpoch, e.toString());
             log.warn("local floor advance refused at epoch {} checkpoint {}: {}",
                     finalizedEpoch, checkpoint, e.toString());
             return new Result(Outcome.DEFERRED, null, e.toString());
@@ -260,6 +270,42 @@ public class LocalFloorAdvanceHook {
                     finalizedEpoch, checkpoint, e.toString());
             return new Result(Outcome.FAILED, null, e.toString());
         }
+    }
+
+    /** AA-3: remember why/when the floor was first held and warn once. */
+    private void recordFloorHold(long finalizedEpoch, String reason) {
+        if (floorHoldSinceEpoch == Long.MIN_VALUE) {
+            floorHoldSinceEpoch = finalizedEpoch;
+            floorHoldReason = reason;
+            floorHoldWarned = false;
+        } else if (reason != null && !reason.equals(floorHoldReason)) {
+            floorHoldReason = reason;
+        }
+        long elapsed = finalizedEpoch - floorHoldSinceEpoch;
+        if (!floorHoldWarned && floorHoldWarnEpochs > 0L && elapsed >= floorHoldWarnEpochs) {
+            floorHoldWarned = true;
+            log.warn("local floor advance has been held since finalized epoch {} ({} epochs): {}",
+                    floorHoldSinceEpoch, elapsed, floorHoldReason);
+        }
+    }
+
+    private void clearFloorHold() {
+        floorHoldReason = null;
+        floorHoldSinceEpoch = Long.MIN_VALUE;
+        floorHoldWarned = false;
+    }
+
+    /** AA-3 test/operator observability. */
+    String floorHoldReason() {
+        return floorHoldReason;
+    }
+
+    long floorHoldSinceEpoch() {
+        return floorHoldSinceEpoch;
+    }
+
+    boolean floorHoldWarned() {
+        return floorHoldWarned;
     }
 
     private EraAdvancer effectiveEraAdvancer() {

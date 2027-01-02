@@ -1,6 +1,7 @@
 # Consensus reset snapshot history: third follow-up review and fix plan Y-1 to Y-5, 2027-01-01
 
-**Status: open. Nothing in this plan is implemented.**
+**Status: implemented in `237a8f808` (code/tests/helper) and `5779d5874`
+(records/plans). Follow-up 4 records the Z-series.**
 
 Scope: the **uncommitted** X-1 to X-6 work on top of `0491ba17f`, its evidence in
 `plan/verification/2027-01-01-consensus-reset-review-followup2/README.md`, and the

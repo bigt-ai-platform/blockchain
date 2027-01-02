@@ -338,6 +338,18 @@ new chain, then re-enable `snapshot.enabled` and (optionally)
 `snapfloor/floor`, `snapfloor/membership`, `ancckpt/floor_*` or host credential
 file survives.
 
+When `snapshot.localFloorAdvanceEnabled=true`, a local floor advance is held
+while a queued `postx/p_*` transition or `leak/pending_*` row names a block at
+or below the finalized checkpoint. The node keeps the previous floor and logs
+one `WARN` after the hold has lasted `snapshot.floorHoldWarnEpochs` finalized
+epochs (default 8), including the reason and the epoch the hold began. This is
+not a timeout: do not force or hand-write a floor. Recover by letting the
+normal confirmation ticks drain the queue or retry the pending inactivity leak;
+if the hold does not clear, inspect `postx/p_*` and `leak/pending_*` rows on that
+node, resolve the stuck leak/deposit through the normal retry path, and let the
+next epoch tick advance the floor. If snapshot serving is not needed, keep
+both snapshot flags off.
+
 ### Required configuration for the coordinated cut (captured or exported)
 
 Except for `IMAGE_TAG` and the acknowledgement and `*_PREVIOUS_L0_GENESIS`

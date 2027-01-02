@@ -56,11 +56,18 @@ was changed for X-5 or Y-1 step 4.
 
 The store `savePosState` itself has no floor check. Snapshot import replaces the
 whole `stakeconf` service from the verified floor, so those rows belong to the
-new floor, but a surviving pending below-floor leak boundary (or legacy retry)
-is a plausible writer that can add/repair a `stakeconf` row below an existing
-floor. Therefore step 4 **does not conclusively rule out** a repair writer.
-This is reported for the operator's M-7 decision; no production change was made
-and M-7 stays **defer**.
+new floor. Follow-up 4 closed the remaining `stakeconf` question: a late
+inactivity leak does not drop rows silently. It also marks the original bond as
+burned, which no longer matches the floor image, so export refuses with
+`stake_bonds:owner-below-floor-value-mismatch`; queued deposits do not write
+`stakeconf` late. Test `SnapshotSyncDbTest#z6LateLeakBelowTheFloorIsRefusedNotDroppedOnExport`
+covers the simulated late-leak rows. No remaining writer that causes the silent
+zero-validator import was found. Pending leak rows now hold local floor advance
+(Z-1 part 1), so a later leak cannot leave a floor built before it; recovery is
+to let the existing pending-leak retry/drain apply or clear the row before the
+floor advances. M-7 evidence supports the small scope (document the visible
+follower stall and defer); it remains the operator's decision and stays
+**defer**, with no block-acceptance change.
 
 ### Y-2. Builder read failures are spaced and bounded, pre-store
 
@@ -126,10 +133,15 @@ proposeReadProofs=1 buildReadProofs=1
   The first PROPOSE runs the two near-worst live fold walks and the baseline
   verification; the first BUILD on the same tip runs the read proof; both
   cached evaluations are low; both roles reuse their own proof on the extension
-  (about 15-16 ms, read proof once per role across the extension). These
-  numbers are from this fixture's PostgreSQL scratch chain and are not the
-  W-4 production-chain configuration; they show the same order of magnitude
-  cost and the per-role reuse.
+  (about 15-16 ms, read proof once per role across the extension). Follow-up 4
+  corrected the comparison: the first-probe cost here is 6.5-9.3 s and the first
+  BUILD read is 1.9-2.5 s, about 7-8 times slower than the W-4 0.64-0.79 s
+  figure, not the same order of magnitude. The floor check alone was measured
+  at about 1.6-1.9 s on this fixture, dominated by rebuilding the floor hash
+  tree; Z-3 is High for floor nodes and its background-verification and
+  batching fixes await operator approval. The Y-5 per-role proof reuse itself
+  is stable: cached and extension evaluations stay in the 13-27 ms and
+  14-16 ms ranges, with one read proof per role.
 
   The same test inside the full `mvn -B verify` run produced:
   `firstProposeMs=6585.628112 cachedProposeMs=18.913503

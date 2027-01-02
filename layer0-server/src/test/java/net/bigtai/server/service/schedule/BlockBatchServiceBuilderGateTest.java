@@ -9,6 +9,9 @@ import static org.mockito.Mockito.when;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import org.junit.jupiter.api.Test;
 
@@ -48,17 +51,50 @@ class BlockBatchServiceBuilderGateTest {
         Field field = BlockBatchService.class.getDeclaredField("validatorDutyService");
         field.setAccessible(true);
         field.set(service, duty);
-        when(duty.getCurrentSlotPublic()).thenReturn(100L, 101L);
+        when(duty.getCurrentSlotPublic()).thenReturn(100L, 101L, 101L);
+        CountDownLatch inGate = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
         when(duty.currentBlockBuilderGate())
                 .thenReturn(new ValidatorDutyService.BuilderGateDecision(true, false))
+                .thenAnswer(inv -> {
+                    inGate.countDown();
+                    assertTrue(release.await(20, TimeUnit.SECONDS));
+                    return new ValidatorDutyService.BuilderGateDecision(false, false);
+                })
                 .thenReturn(new ValidatorDutyService.BuilderGateDecision(false, false));
 
         Method gate = BlockBatchService.class.getDeclaredMethod("builderGateWithWarmup");
         gate.setAccessible(true);
 
         assertTrue((Boolean) gate.invoke(service), "slot 100 allowed building");
-        assertFalse((Boolean) gate.invoke(service),
-                "Y-3: slot 101 must not reuse slot 100's allow");
-        verify(duty, times(2)).currentBlockBuilderGate();
+        // The slow tick has already moved to slot 101 but has not published a
+        // slot-101 answer yet. A second overlapping tick on the same new slot
+        // must not observe slot 100's allow through the half-updated cache.
+        AtomicBoolean slowTick = new AtomicBoolean();
+        Thread first = new Thread(() -> {
+            try {
+                slowTick.set((Boolean) gate.invoke(service));
+            } catch (Exception ignored) {
+                // assertion below reports the failure
+            }
+        });
+        first.start();
+        assertTrue(inGate.await(20, TimeUnit.SECONDS));
+        AtomicBoolean overlapping = new AtomicBoolean(true);
+        Thread second = new Thread(() -> {
+            try {
+                overlapping.set((Boolean) gate.invoke(service));
+            } catch (Exception ignored) {
+                // assertion below reports the failure
+            }
+        });
+        second.start();
+        second.join(20_000);
+        release.countDown();
+        first.join(20_000);
+        assertFalse(overlapping.get(),
+                "Y-3: an overlapping slot-101 tick must not reuse slot 100's allow");
+        assertFalse(slowTick.get(), "the slow slot-101 answer is also a refusal");
+        verify(duty, times(3)).currentBlockBuilderGate();
     }
 }

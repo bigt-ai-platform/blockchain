@@ -2,6 +2,7 @@ package net.bigtai.server.service;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.ByteArrayOutputStream;
@@ -35,7 +36,11 @@ import net.bigtai.core.UtilGeneseBlock;
 import net.bigtai.params.NetworkParameters;
 import net.bigtai.params.TestParams;
 import net.bigtai.server.core.BlockWrap;
+import net.bigtai.server.data.TransientCheckException;
+import net.bigtai.store.LocalFloorService;
 import net.bigtai.store.PostgreSQLFullBlockStore;
+import net.bigtai.store.PostgreSQLSnapshotImportStore;
+import net.bigtai.store.SnapshotImportStore;
 
 /**
  * Phase 6b churn-replay equivalence: the reference replay must produce the same
@@ -89,6 +94,67 @@ public class ChurnReplayEquivalenceDbTest {
         if (store != null) {
             store.close();
         }
+    }
+
+    @Test
+    public void z1RealQueueHoldsDepositsPastTheFinalityLag() throws Exception {
+        final int joins = Integer.getInteger("z1.joins", 80);
+        long slots = 8L;
+        Block genesis = UtilGeneseBlock.createGenesis(params);
+        put(genesis, 0);
+        Block parent = beacon(genesis, genesis.getHash(), 64L, Set.of());
+        put(parent, 64);
+        List<Block> stakes = new ArrayList<>();
+        List<Sha256Hash> hashes = new ArrayList<>();
+        for (int i = 0; i < joins; i++) {
+            Block stake = stakeBlock(parent, PQKey.createNew(), 65L);
+            stakes.add(stake);
+            hashes.add(stake.getHash());
+        }
+        Block confirming = beacon(parent, parent.getHash(), 65L, new HashSet<>(hashes));
+        put(confirming, 65);
+        store.updateBlockEvaluationConfirmedBatch(hashes,
+                java.util.Collections.nCopies(joins, 65L),
+                java.util.Collections.nCopies(joins, confirming.getHash()));
+        List<BlockWrap> wraps = new ArrayList<>();
+        for (Block b : stakes) {
+            wraps.add(wrap(b));
+        }
+        PosTransitionService.applyConfirmed(stakeService, wraps, 65L / slots, slots, -1L,
+                confirming, store);
+        StringBuilder out = new StringBuilder("Q joins=" + joins + " waiting at beacon +0:" + waiting());
+        int conf = store.getPosStateByServicePrefix(StakeService.STAKE_CONFIRMATION_SERVICE, "").size();
+        LocalFloorService floors = new LocalFloorService(store,
+                List.of(new PostgreSQLSnapshotImportStore(store,
+                        SnapshotImportStore.CORE_STORE_NAME)));
+        TransientCheckException held = assertThrows(TransientCheckException.class,
+                () -> floors.computeAndAdvanceWithResult(store, params, confirming.getHash(), 0L,
+                        genesis.getHash().getBytes()),
+                "a queued deposit at or below the checkpoint holds the local floor");
+        assertTrue(held.getMessage().contains("queued PoS transition"), held.getMessage());
+        Block prev = confirming;
+        long afterLag = -1;
+        for (int i = 1; i <= 24; i++) {
+            Block next = beacon(prev, prev.getHash(), 65L + i, Set.of());
+            put(next, 65L + i);
+            PosTransitionService.applyConfirmed(stakeService, List.of(), (65L + i) / slots, slots, -1L,
+                    next, store);
+            long w = waiting();
+            if (i == 16) {
+                afterLag = w;
+            }
+            out.append(" +" + i + ":" + w);
+            prev = next;
+        }
+        System.out.println(out + " stakeconfRowsAtConfirm=" + conf);
+        assertTrue(afterLag >= 0);
+        assertTrue(afterLag > 0, "the real queue still holds deposits at the finality lag");
+        assertEquals(0L, waiting(), "the queue drains afterwards");
+    }
+
+    private long waiting() throws Exception {
+        return store.getPosStateByServicePrefix(PosTransitionService.SERVICE,
+                "p_").size();
     }
 
     @Test

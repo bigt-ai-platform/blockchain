@@ -3,6 +3,7 @@ package net.bigtai.server.service;
 import java.util.EnumMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.LongSupplier;
 
@@ -166,10 +167,18 @@ public class ValidatorDutyService {
     private PQKey validatorKey;
 
     private long lastDutySlot = -1;
+    /** AA-1: slot whose proposer part finished (proposed or not the proposer). */
+    private long proposerPartDoneSlot = Long.MIN_VALUE;
+    /** AA-1: last allowed PROPOSE decision, for ATTEST failure attribution. */
+    private ImportedFloorValidatorGate.Decision lastProposeDecision;
+    private long lastProposeDecisionSlot = Long.MIN_VALUE;
 
     /** X-3/Y-2: shared per-role bounded retry budget for enforced reads. */
     private final RetryBudget enforcedReadRetries =
             new RetryBudget(ImportedFloorValidatorGate.MAX_PROBES_PER_SLOT);
+
+    /** Z-2: at most one builder-gate evaluation/probe may run at a time. */
+    private final AtomicBoolean builderGateProbeInProgress = new AtomicBoolean();
 
     /** X-3: test hook for deterministic retry spacing. */
     void setClockMillis(LongSupplier clock) {
@@ -897,6 +906,21 @@ public class ValidatorDutyService {
         if (validatorKey == null || !dutyEnabled || !proposeEnabled) {
             return new BuilderGateDecision(false, false);
         }
+        // Z-2: overlapping 100 ms ticks must not each open a store and wait on
+        // probeLock. Only one evaluation owns the probe; other ticks answer a
+        // retryable "no" before opening any store.
+        if (!builderGateProbeInProgress.compareAndSet(false, true)) {
+            return new BuilderGateDecision(false, true);
+        }
+        try {
+            return currentBlockBuilderGateExclusive();
+        } finally {
+            builderGateProbeInProgress.set(false);
+        }
+    }
+
+    /** One builder-gate evaluation at a time; caller owns the in-progress flag. */
+    private BuilderGateDecision currentBlockBuilderGateExclusive() {
         // Y-2: inside the retry gap (or after the slot limit) answer before
         // opening a store or hashing the membership images. This reads the slot
         // only after a BUILD refusal has already been recorded.
@@ -1052,9 +1076,30 @@ public class ValidatorDutyService {
         if (slot == lastDutySlot) {
             return;
         }
+        // Z-4: while this slot's PROPOSE enforced read is inside its retry gap,
+        // return quietly instead of repeating the full probe and clearing the
+        // caches again. A failure in another role has its own budget and does
+        // not block proposing. Nodes without a floor never record attempts, so
+        // their behaviour is unchanged.
+        long minGap = RetryBudget.retryGapMillis(networkParameters);
+        boolean proposerPartDone = proposerPartDoneSlot == slot;
+        RetryBudget.Admission retry = enforcedReadRetries.admit(
+                proposerPartDone ? ImportedFloorValidatorGate.DutyRole.ATTEST
+                        : ImportedFloorValidatorGate.DutyRole.PROPOSE,
+                slot, minGap);
+        if (retry != RetryBudget.Admission.ATTEMPT) {
+            return;
+        }
         long epoch = slotService.getEpochForSlot(slot);
         AtomicReference<ImportedFloorValidatorGate.Decision> gateDecision =
                 new AtomicReference<>();
+        if (proposerPartDone && lastProposeDecision != null
+                && lastProposeDecisionSlot == slot && lastProposeDecision.allowed()) {
+            // AA-1: the schedule read may fail before ATTEST's own gate
+            // evaluation. Keep the last allowed PROPOSE decision so the
+            // failure is still counted and published as an ATTEST refusal.
+            gateDecision.set(lastProposeDecision);
+        }
         ReadPhase readPhase = new ReadPhase();
         try {
             performDutyAtSlot(slot, epoch, gateDecision, readPhase);
@@ -1097,6 +1142,17 @@ public class ValidatorDutyService {
     private void performDutyAtSlot(long slot, long epoch,
             AtomicReference<ImportedFloorValidatorGate.Decision> gateDecision,
             ReadPhase readPhase) throws Exception {
+        if (proposerPartDoneSlot == slot) {
+            // AA-1: proposer part finished earlier in this slot (proposal
+            // attempted or not the proposer). Go straight to attestation with
+            // its own gate evaluation instead of repeating the full PROPOSE
+            // probe after an ATTEST failure cleared the caches.
+            boolean consumed = attest(slot, epoch, gateDecision, readPhase);
+            if (consumed) {
+                lastDutySlot = slot;
+            }
+            return;
+        }
         boolean isProposer = false;
         BlockStoreInterface store = storeService.getStore();
         try {
@@ -1217,6 +1273,12 @@ public class ValidatorDutyService {
             }
         }
 
+        proposerPartDoneSlot = slot;
+        ImportedFloorValidatorGate.Decision proposeDecision = gateDecision.get();
+        if (proposeDecision != null && proposeDecision.allowed()) {
+            lastProposeDecision = proposeDecision;
+            lastProposeDecisionSlot = slot;
+        }
         boolean consumed = attest(slot, epoch, gateDecision, readPhase);
         if (consumed) {
             lastDutySlot = slot;
@@ -1226,6 +1288,14 @@ public class ValidatorDutyService {
     private boolean attest(long slot, long epoch,
             AtomicReference<ImportedFloorValidatorGate.Decision> gateDecision,
             ReadPhase readPhase) throws Exception {
+        // Z-4: the ATTEST retry gap is separate from PROPOSE. While delayed or
+        // exhausted, do not run the schedule/enforced reads again or consume
+        // the slot here; the terminal failure already consumed it.
+        if (enforcedReadRetries.admit(ImportedFloorValidatorGate.DutyRole.ATTEST, slot,
+                RetryBudget.retryGapMillis(networkParameters))
+                != RetryBudget.Admission.ATTEMPT) {
+            return false;
+        }
         BlockStoreInterface store = storeService.getStore();
         try {
             // W-3: the schedule read belongs to ATTEST and may defer; attribute

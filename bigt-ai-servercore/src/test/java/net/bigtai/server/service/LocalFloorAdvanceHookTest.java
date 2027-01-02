@@ -3,6 +3,7 @@ package net.bigtai.server.service;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -189,6 +190,36 @@ class LocalFloorAdvanceHookTest {
     void slotTickCallPointDoesNothingWithoutHook() throws Exception {
         SlotTickService tick = new SlotTickService();
         assertEquals(null, tick.maybeAdvanceLocalFloor(casperService(), mockStore()));
+    }
+
+    @Test
+    void aa3HeldFloorTracksReasonEpochAndWarnsOnceAfterEightEpochs() {
+        SnapshotRuntimeSettings settings = new SnapshotRuntimeSettings();
+        settings.setLocalFloorAdvanceEnabled(true);
+        LocalFloorAdvanceHook hook = new LocalFloorAdvanceHook();
+        hook.configure(settings, null, null, (LocalFloorAdvanceHook.Advancer) null);
+        hook.configureEraAdvancer((store, epoch, cp, eraId) -> {
+            throw new TransientCheckException(
+                    "local floor advance deferred: queued PoS transition p_held");
+        });
+        for (long epoch = 10L; epoch <= 18L; epoch++) {
+            LocalFloorAdvanceHook.Result result = hook.onFinalizedCheckpoint(epoch,
+                    Sha256Hash.of(new byte[] { (byte) epoch }), mockStore());
+            assertEquals(LocalFloorAdvanceHook.Outcome.DEFERRED, result.outcome());
+            assertTrue(hook.floorHoldReason().contains("queued PoS transition"),
+                    hook.floorHoldReason());
+            assertEquals(10L, hook.floorHoldSinceEpoch(),
+                    "the hold start epoch must not move");
+            assertEquals(epoch >= 18L, hook.floorHoldWarned(),
+                    "the WARN threshold is eight finalized epochs");
+        }
+        hook.configureEraAdvancer((store, epoch, cp, eraId) ->
+                LocalFloorAdvanceHook.AdvanceResult.floorOnly(SnapshotFloorFixture.floor()));
+        assertEquals(LocalFloorAdvanceHook.Outcome.ADVANCED, hook.onFinalizedCheckpoint(19L,
+                Sha256Hash.of(new byte[] { 19 }), mockStore()).outcome());
+        assertNull(hook.floorHoldReason());
+        assertTrue(hook.floorHoldSinceEpoch() == Long.MIN_VALUE);
+        assertFalse(hook.floorHoldWarned());
     }
 
     @Test

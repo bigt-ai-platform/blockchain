@@ -1,6 +1,7 @@
 # Consensus reset snapshot history: second follow-up review and fix plan X-1 to X-6, 2027-01-01
 
-**Status: open. Nothing in this plan is implemented.**
+**Status: implemented in `237a8f808` (code/tests/helper) and `5779d5874`
+(records/plans). Y-1 correction: see follow-up 3.**
 
 Scope: the W-1 to W-7 fixes in `d03ab42e7`, their records in `0491ba17f`, and
 the open M-7 decision. Previous plan:

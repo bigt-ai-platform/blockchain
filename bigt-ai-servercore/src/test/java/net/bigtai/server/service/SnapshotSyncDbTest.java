@@ -1241,6 +1241,112 @@ class SnapshotSyncDbTest {
     private static final long TIMING_EXTENSION_TIP_CL = 4721L;
 
     @Test
+    void z6LateLeakBelowTheFloorIsRefusedNotDroppedOnExport() throws Exception {
+        tearDown();
+        includeBelowWindowStakeFixture = true;
+        setUpWithChain(DEFAULT_SLOTS, BELOW_WINDOW_CHAIN_BEACONS,
+                BELOW_WINDOW_CHECKPOINT_CL);
+        seedBelowWindowDeposit();
+        checkpoint = beads.get(BELOW_WINDOW_EARLIER_FLOOR_CL);
+        saveFullFold(sourceStore, chainBlocks, BELOW_WINDOW_EARLIER_FLOOR_CL, 0L, 0L);
+        SnapshotComputation.Result floor = computeSourceSnapshotAt(checkpoint,
+                SnapshotFloor.FLOOR_SOURCE_LOCAL);
+        assertTrue(floor.collected().deferred().isEmpty());
+        new SnapfloorCoreJournal(sourceStore).writeCompletion(floor.floorBundle().completion());
+
+        // The rows applyLeakBondSwap writes, for a boundary at 4696 (leak epoch
+        // 586) that is applied only after the floor at 4704 was built.
+        long boundaryCl = 4696L;
+        long leakEpoch = boundaryCl / SLOTS - 1L;
+        Block boundary = beads.get(boundaryCl);
+        Sha256Hash stake = belowWindowStakeBlock.getHash();
+        Sha256Hash stakeTx = belowWindowStakeBlock.getTransactions().get(0).getHash();
+        sourceStore.markStakeBondBurned(stake, stakeTx, 0, boundaryCl, boundary.getHash());
+        sourceStore.saveStakeBond(new StakeBond(boundary.getHash(),
+                CasperService.leakMintTxHash(leakEpoch, VALIDATOR_KEY.publicKey()),
+                CasperService.LEAK_MINT_OUTPUT_INDEX, VALIDATOR_KEY.publicKey(),
+                StakeService.MIN_STAKE.subtract(BigInteger.ONE), 0L));
+        String key = boundary.getHash() + ":" + boundary.getHash();
+        sourceStore.savePosState(StakeService.STAKE_CONFIRMATION_SERVICE, key,
+                Long.toString(boundaryCl).getBytes(StandardCharsets.UTF_8));
+        sourceStore.savePosState(StakeService.STAKE_ACTIVATION_SERVICE, key,
+                "0".getBytes(StandardCharsets.UTF_8));
+
+        checkpoint = beads.get(BELOW_WINDOW_CHECKPOINT_CL);
+        String outcome;
+        boolean refused;
+        try {
+            sourceResult = computeSourceSnapshotAt(checkpoint, snapshotFloorSource);
+            refused = !sourceResult.collected().deferred().isEmpty();
+            outcome = "deferred=" + sourceResult.collected().deferred() + " mintConfExported="
+                    + exportedPosStateRow(StakeService.STAKE_CONFIRMATION_SERVICE, key);
+        } catch (TransientCheckException e) {
+            refused = true;
+            outcome = "threw " + e.getMessage();
+        }
+        System.out.println("Z-6 " + outcome);
+        assertTrue(refused, outcome);
+    }
+
+    @Test
+    void aa3HeldFloorIsBuiltAfterTheDrainAndKeepsTheCommitment() throws Exception {
+        tearDown();
+        includeBelowWindowStakeFixture = true;
+        setUpWithChain(DEFAULT_SLOTS, BELOW_WINDOW_CHAIN_BEACONS,
+                BELOW_WINDOW_CHECKPOINT_CL);
+        saveFullFold(sourceStore, chainBlocks, BELOW_WINDOW_EARLIER_FLOOR_CL, 0L, 0L);
+        Block beacon = beads.get(BELOW_WINDOW_CONFIRMING_CL);
+        String key = belowWindowStakeBlock.getHash() + ":" + beacon.getHash();
+        sourceStore.savePosState(StakeService.STAKE_CONFIRMATION_SERVICE, key,
+                Long.toString(beacon.getHeight()).getBytes(StandardCharsets.UTF_8));
+        sourceStore.savePosState(StakeService.STAKE_ACTIVATION_SERVICE, key,
+                "0".getBytes(StandardCharsets.UTF_8));
+        String pair = Utils.HEX.encode(beacon.getHash().getBytes()) + "_"
+                + Utils.HEX.encode(belowWindowStakeBlock.getHash().getBytes());
+        sourceStore.savePosState(PosTransitionService.SERVICE, "p_" + pair,
+                java.nio.ByteBuffer.allocate(89).putLong(BELOW_WINDOW_DEPOSIT_CL).putLong(2L)
+                        .putLong(1L).put(belowWindowStakeBlock.getHash().getBytes())
+                        .put(beacon.getHash().getBytes()).put((byte) 1).array());
+        Block at = beads.get(BELOW_WINDOW_EARLIER_FLOOR_CL);
+        net.bigtai.store.LocalFloorService floors =
+                new net.bigtai.store.LocalFloorService(sourceStore,
+                        List.of(new net.bigtai.store.PostgreSQLSnapshotImportStore(sourceStore,
+                                net.bigtai.store.SnapshotImportStore.CORE_STORE_NAME)));
+        try {
+            floors.computeAndAdvanceWithResult(sourceStore, params, at.getHash(), ERA,
+                    genesis.getHash().getBytes());
+            throw new AssertionError("floor was built while queued");
+        } catch (TransientCheckException e) {
+            System.out.println("AA3 queued: " + e.getMessage());
+        }
+        byte[] q0 = computeSourceSnapshotAt(at, SnapshotFloor.FLOOR_SOURCE_LOCAL)
+                .body().body().snapshotCommitment();
+        seedBelowWindowDeposit();
+        sourceStore.deletePosState(PosTransitionService.SERVICE, "p_" + pair);
+        byte[] marker = "BLOCKTYPE_STAKE|2".getBytes(StandardCharsets.UTF_8);
+        sourceStore.savePosState(PosTransitionService.SERVICE,
+                "x_" + belowWindowStakeBlock.getHash(), marker);
+        sourceStore.savePosState(PosTransitionService.SERVICE, "b_" + pair, marker);
+        byte[] q1 = computeSourceSnapshotAt(at, SnapshotFloor.FLOOR_SOURCE_LOCAL)
+                .body().body().snapshotCommitment();
+        System.out.println("AA3 no-floor commitment at floor cl queued/drained "
+                + Utils.HEX.encode(q0).substring(0, 16) + " "
+                + Utils.HEX.encode(q1).substring(0, 16));
+        Block c = beads.get(BELOW_WINDOW_CHECKPOINT_CL);
+        byte[] none = computeSourceSnapshotAt(c, SnapshotFloor.FLOOR_SOURCE_LOCAL)
+                .body().body().snapshotCommitment();
+        floors.computeAndAdvanceWithResult(sourceStore, params, at.getHash(), ERA,
+                genesis.getHash().getBytes());
+        SnapshotComputation.Result with = computeSourceSnapshotAt(c,
+                SnapshotFloor.FLOOR_SOURCE_LOCAL);
+        System.out.println("AA3 none=" + Utils.HEX.encode(none).substring(0, 16)
+                + " with=" + Utils.HEX.encode(with.body().body().snapshotCommitment())
+                        .substring(0, 16)
+                + " deferred=" + with.collected().deferred());
+        assertArrayEquals(none, with.body().body().snapshotCommitment());
+    }
+
+    @Test
     void y5PostgresGateTimingProposeAndBuild() throws Exception {
         tearDown();
         setUpWithChain(DEFAULT_SLOTS, TIMING_EXTENSION_TIP_CL, TIMING_FLOOR_CL,

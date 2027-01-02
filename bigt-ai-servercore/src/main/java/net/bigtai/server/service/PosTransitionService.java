@@ -48,7 +48,7 @@ public final class PosTransitionService {
      * carries the chain facts needed to apply it exactly as the original batch
      * would have: chainlength, chain epoch, block hash and confirming beacon.
      */
-    static final String PENDING_PREFIX = "p_";
+    public static final String PENDING_PREFIX = "p_";
     /**
      * P3 (2026-12-08 review): a retry must reproduce BOTH epochs of the
      * original batch — the transition/deferral epoch and the CONFIRMING
@@ -58,6 +58,49 @@ public final class PosTransitionService {
      */
     private static final int PENDING_PAYLOAD_BYTES = 8 + 8 + 8 + 32 + 32 + 1;
     private static final int LEGACY_PENDING_PAYLOAD_BYTES = 8 + 8 + 32 + 32;
+
+    /** AA-2: decoded pending transition row shared by the drain and floor hold. */
+    public record PendingTransition(long chainlength, long transitionEpoch,
+            long confirmingEpoch, boolean deferred, byte[] blockHash, byte[] beaconHash) {
+    }
+
+    /**
+     * AA-2: one parser for queued transition rows, used by the replay drain and
+     * the local-floor hold. Returns null for a malformed row (the drain ignores
+     * those too).
+     */
+    public static PendingTransition decodePendingTransition(byte[] payload) {
+        if (payload == null) {
+            return null;
+        }
+        boolean legacy = payload.length == LEGACY_PENDING_PAYLOAD_BYTES;
+        if (!legacy && payload.length != PENDING_PAYLOAD_BYTES) {
+            return null;
+        }
+        java.nio.ByteBuffer buffer = java.nio.ByteBuffer.wrap(payload);
+        long chainlength = buffer.getLong();
+        long transitionEpoch = buffer.getLong();
+        long confirmingEpoch;
+        boolean deferred;
+        if (legacy) {
+            // Old rows kept a single epoch and always replayed it as a
+            // deferral. Fresh genesis means these are test/migration only.
+            confirmingEpoch = transitionEpoch;
+            deferred = transitionEpoch >= 0;
+        } else {
+            confirmingEpoch = buffer.getLong();
+            deferred = false; // read after the hashes; the flag is the last byte
+        }
+        byte[] blockBytes = new byte[32];
+        buffer.get(blockBytes);
+        byte[] beaconBytes = new byte[32];
+        buffer.get(beaconBytes);
+        if (!legacy) {
+            deferred = buffer.get() != 0;
+        }
+        return new PendingTransition(chainlength, transitionEpoch, confirmingEpoch,
+                deferred, blockBytes, beaconBytes);
+    }
 
     private PosTransitionService() {
     }
@@ -571,33 +614,17 @@ public final class PosTransitionService {
                     "pending PoS transitions are not readable", e);
         }
         for (Map.Entry<String, byte[]> entry : pending.entrySet()) {
-            byte[] payload = entry.getValue();
-            boolean legacy = payload != null && payload.length == LEGACY_PENDING_PAYLOAD_BYTES;
-            if (payload == null || (!legacy && payload.length != PENDING_PAYLOAD_BYTES)) {
+            PendingTransition decoded = decodePendingTransition(entry.getValue());
+            if (decoded == null) {
                 log.warn("Ignoring malformed pending PoS transition {}", entry.getKey());
                 continue;
             }
-            java.nio.ByteBuffer buffer = java.nio.ByteBuffer.wrap(payload);
-            long chainlength = buffer.getLong();
-            long transitionEpoch = buffer.getLong();
-            long confirmingEpoch;
-            boolean deferred;
-            if (legacy) {
-                // Old rows kept a single epoch and always replayed it as a
-                // deferral. Fresh genesis means these are test/migration only.
-                confirmingEpoch = transitionEpoch;
-                deferred = transitionEpoch >= 0;
-            } else {
-                confirmingEpoch = buffer.getLong();
-                deferred = false; // read after the hashes; the flag is the last byte
-            }
-            byte[] blockBytes = new byte[32];
-            buffer.get(blockBytes);
-            byte[] beaconBytes = new byte[32];
-            buffer.get(beaconBytes);
-            if (!legacy) {
-                deferred = buffer.get() != 0;
-            }
+            long chainlength = decoded.chainlength();
+            long transitionEpoch = decoded.transitionEpoch();
+            long confirmingEpoch = decoded.confirmingEpoch();
+            boolean deferred = decoded.deferred();
+            byte[] blockBytes = decoded.blockHash();
+            byte[] beaconBytes = decoded.beaconHash();
             Block block;
             Block beacon = null;
             try {

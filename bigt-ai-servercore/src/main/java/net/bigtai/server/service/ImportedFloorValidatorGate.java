@@ -1007,6 +1007,14 @@ public final class ImportedFloorValidatorGate {
                     // the ancestry check and re-probes fully.
                     boolean readsProven = proven != null
                             && readMemo.success(new ReadKey(proven.key(), role));
+                    if (!readsProven) {
+                        // Z-5: another role may have advanced the SHARED proven
+                        // tip past this role's own last read proof. The role's
+                        // own proven tip is still an ancestor of the new tip in
+                        // the same floor/epoch context, so reuse that proof.
+                        ProvenFold roleProven = roleProvenFold(role).get();
+                        readsProven = extensionChainlength(store, roleProven, foldKey) >= 0L;
+                    }
                     foldMemo.storeSuccess(foldKey);
                     provenFold.set(new ProvenFold(foldKey, extensionChainlength));
                     if (readsProven) {
