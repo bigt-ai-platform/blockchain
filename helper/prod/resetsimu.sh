@@ -212,7 +212,13 @@ SQL
             | local_psql "$RESETSIMU_L0_SRC_DB" >/dev/null \
             || die "cannot import L0 archive ${file}"
     else
-        grep -v -e '^\\restrict' -e '^\\unrestrict' "$file" \
+        # Plain SQL, optionally gzipped: decompress before filtering so the
+        # `\restrict` filter actually sees text (grepping the gzip bytes
+        # silently imports nothing and the truncate step then fails).
+        local decomp="cat"
+        case "$file" in *.gz) decomp="gzip -dc" ;; esac
+        $decomp "$file" \
+            | grep -v -e '^\\restrict' -e '^\\unrestrict' \
             | local_psql "$RESETSIMU_L0_SRC_DB" >/dev/null \
             || die "cannot import L0 SQL ${file}"
     fi

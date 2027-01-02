@@ -173,7 +173,10 @@ helper/prod/resetsimu.sh run \
 snapshot, or a filtered plain-SQL extract of one, and imports it into the
 local database `resetsimu_l0src` on `test-bigtai-postgres`; L1 stays prod
 read-only. `--l0-max-chainlength N` truncates the imported source at `N` so the
-local head lands on the epoch L1 last recorded.
+local head lands on the epoch L1 last recorded. A gzipped plain-SQL snapshot
+(`.sql.gz`) is decompressed before import: until 2027-01-02 that path
+`grep`-ed the still-gzipped bytes, imported nothing, and failed at the
+truncate step with `relation "blocks" does not exist`.
 
 ## Self-test
 
@@ -254,6 +257,54 @@ source) on that chain.
 
 The numbers grow with the live L0 chain; an earlier run the same day reported
 404,203 blocks / 50,525 steps.
+
+### L1 ORDER run (2027-01-02)
+
+L1 ORDER is the one chain that records an L0 reference, so it is the only L1
+run that can end in a verdict. Two runs on 2027-01-02 bracket the production
+state:
+
+**A. Against the live L0 chain (genesis `6cbfd401…`), default flags.**
+
+| L1 ORDER run, live L0 identity (export `20270102T151801Z`) | Value |
+|---|---|
+| L0 confirmed tip / window start | chainlength 405,673 / 397,481 |
+| exported rows | 405,673 reward blocks, 50,709 epoch beacons, 8,193 window headers, 253 `pos_state` rows, 12 L1 light-client rows |
+| reward blocks synced | 405,674 |
+| simulated steps | 50,709 (`local_ok=50709`, `local_deferred=0`) |
+| local head | epoch 50,709, checkpoint `b772755c…`, validator digest `a0c6fe4d…` |
+| history digest | `6cd85d1a…` |
+| reference rows read from prod `l0-pg/ordermatch` | 5 (`bridge_light_client`), bootstrap `f404fc2e…`, current epoch 22 checkpoint `8b1df148…` |
+| compare | `matched=0 mismatched=5 local-only=50704 ref-only=0` |
+| verdict | `MISMATCH`, `generation=MISMATCH` (exit 1) |
+
+Every simulated step is `ok`, so the simulation itself is healthy; the verdict
+is a **generation** mismatch. Prod ORDER's bridge light client is pinned to the
+previous L0 generation and stopped at its epoch 22, so no epoch number in the
+reference can correspond to an epoch of the live chain.
+
+**B. Against ORDER's own generation (`f404fc2e…`), `--l0-dump`.**
+
+`--l0-dump /root/backups/layer0-fresh-s2001-20261226T101439Z.sql.gz
+--l0-max-chainlength 183 --max-effective-balance 32000000000` (artifacts under
+`helper/prod/reset-sim/f404-gen-20270102T1521Z/20270102T152105Z`):
+
+| L1 ORDER run, reference generation | Value |
+|---|---|
+| exported rows | 183 reward blocks, 22 epoch beacons, 184 window headers, 260,722 `pos_state` rows, 12 L1 light-client rows |
+| simulated steps | 22 (`local_ok=22`, `local_deferred=0`) |
+| local head | epoch 22, checkpoint `8b1df148…`, history digest `a2d7afde…` |
+| compare | `matched=5 mismatched=0 local-only=17 ref-only=0` |
+| verdict | `MATCH`, `generation=MATCH`, `final_result=MATCH` (exit 0) |
+
+The simulator reproduces ORDER's stored L0 history byte-for-byte (checkpoint
+hashes and canonical validator-set bytes for epochs 12/15/20/21/22). So the
+live run's mismatch is a production **state** issue, not a model difference:
+ORDER's light client has not been re-bootstrapped on the current L0
+generation. Closing it is the `helper/prod/reset-order.md` re-cut/re-bootstrap,
+an operator action; the ORDER snapshot path itself (plan §16.36/§16.37: module
+selection, manifest coverage, import round trip, restart preflight gate) is
+verified by `OrderSnapshotStateDbTest` and `OrderSnapshotImportRoundTripDbTest`.
 
 SOCIAL's own group state is chain-derived (plan R6a, §16.35, 2027-01-02):
 `social_group_ops` is an Include/full-state log of the accepted `social.group*`
