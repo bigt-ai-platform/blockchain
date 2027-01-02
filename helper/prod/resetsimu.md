@@ -24,6 +24,10 @@ helper/prod/resetsimu.sh export [--dir DIR] [--window N]
 helper/prod/resetsimu.sh simulate --dir DIR [--from-epoch N] [--to-epoch N] [--max-steps N]
 helper/prod/resetsimu.sh compare  --dir DIR [--allow-no-overlap] [--json]
 
+# Verify the L0 generation that prod L1 actually tracks (see below)
+helper/prod/resetsimu.sh run --l0-dump SNAPSHOT.sql[.gz] --l0-max-chainlength N \
+    --max-effective-balance N --dir DIR
+
 # Synthetic end-to-end self-test (no prod, no docker)
 helper/prod/resetsimu.sh selftest
 
@@ -84,7 +88,15 @@ Per step:
    snapshot was pruned it is derived from `stake_deposits` with the production
    `BridgeValidatorSetCommitment` rules (positive balance, not
    slashed/exiting/refund-lock, activated by the epoch, weight = capped
-   effective balance). Missing set defers (`no-validator-set`).
+   effective balance). The cap (`MAX_EFFECTIVE_BALANCE`) and the minimum
+   weight (`MIN_STAKE`) are **per-generation** parameters: they are recorded
+   in `l0/meta.tsv` from `--max-effective-balance` / `--min-stake` (default
+   32000000000000 / 0, the live L0 values; the pre-reset generations capped at
+   32000000000). When the epoch predates a retained
+   `leak/delta_<epoch>_<pubkey>` row (`v2:<prev>:<new>:<leaked>`), the export's
+   tip balance is rolled back to the balance the validator held at that epoch
+   before the weight is capped, so pruned epochs still reproduce the set they
+   committed. Missing set defers (`no-validator-set`).
 5. **Finality flags** — the retained `casper/ckpt_<epoch>` row when present,
    otherwise monotone finality below the highest retained finalized epoch
    (`finality-derived`).
@@ -122,28 +134,71 @@ When the generation differs, overlapping epochs are reported as
 Exit codes: `0` all overlapping epochs match; `1` mismatch; `2` no epoch in
 common unless `--allow-no-overlap`; `3` usage or preflight failure.
 
+## Verifying the L0 generation that L1 tracks (`--l0-dump`)
+
+L1's bridge light client pins the L0 genesis it was bootstrapped on. When that
+is not the live L0 genesis (a fresh-genesis cut on L0 without a matching L1
+re-bootstrap), the current-chain run cannot match by construction. `--l0-dump`
+runs the same simulation against a **snapshot of the generation L1 tracks**
+instead of live L0, so the L1 reference itself is checked:
+
+```bash
+# import a dump into the local container (read-only w.r.t. prod), export,
+# simulate, compare against prod L1. --l0-max-chainlength 183 keeps epochs
+# 1..22 (prod L1's current epoch); 32000000000 is that generation's stake cap.
+helper/prod/resetsimu.sh run \
+    --l0-dump /path/to/layer0-fresh-<ts>.sql.gz \
+    --l0-max-chainlength 183 \
+    --max-effective-balance 32000000000 \
+    --dir helper/prod/reset-sim/f404-gen --no-local-db
+```
+
+`--l0-dump` accepts a `pg_dump` custom archive (optionally `.gz`), a plain-SQL
+snapshot, or a filtered plain-SQL extract of one, and imports it into the
+local database `resetsimu_l0src` on `test-bigtai-postgres`; L1 stays prod
+read-only. `--l0-max-chainlength N` truncates the imported source at `N` so the
+local head lands on the epoch L1 last recorded.
+
 ## Self-test
 
 `helper/prod/resetsimu.sh selftest` builds a synthetic export and verifies:
-the positive case (3 steps, MATCH), a tampered L1 validator set (MISMATCH,
-exit 1) and a reference from another generation (NO-OVERLAP, exit 2). It needs
-neither prod nor docker and is the regression gate for the script.
+the positive case (3 steps, MATCH, with epoch 3 forced onto the
+stake-derived validator-set path and a post-epoch leak delta that must be
+rolled back), a tampered L1 validator set (MISMATCH, exit 1) and a reference
+from another generation (NO-OVERLAP, exit 2). It needs neither prod nor docker
+and is the regression gate for the script.
 
 ## Current production observation (2027-01-02)
 
-Running against prod on 2027-01-02 (`s2001.bigt.ai`) produces:
+Running against prod on 2027-01-02 (`s2001.bigt.ai`) produces two results.
 
-- full-sync local L0 history: 403,785 reward blocks synced, 50,473 epoch
+**Live L0 chain (genesis `6cbfd401…`, started 2026-12-24):**
+
+- full-sync local L0 history: 403,792 reward blocks synced, 50,474 epoch
   steps, all `ok`, every step with the same canonical validator set
   (3 validators, digest `a0c6fe4d…`, total weight 98,999,997,000), local head
-  epoch 50472/50473;
+  epoch 50474 checkpoint `a7039a9f…`;
 - prod L1 light client: history epochs 12/15/20/21/22, bootstrap L0 genesis
-  `f404fc2e…`, current epoch 22;
-- prod L0 genesis `6cbfd401…` → `generation=MISMATCH`, overlapping epochs
-  reported as `generation-mismatch`, `final_result=MISMATCH` (exit 1).
+  `f404fc2e…`, current epoch 22 checkpoint `8b1df148…`;
+- therefore `generation=MISMATCH`, overlapping epochs reported as
+  `generation-mismatch`, `final_result=MISMATCH` (exit 1).
 
-So the current L1 light client is pinned to a different L0 generation than the
-live L0 chain; its stored L0 checkpoint history cannot be compared with the
-live L0 data until L1 is re-cut/rebootstrapped against the current L0
-generation (see `helper/prod/reset-order.md`). Once L1 records checkpoints of
-this L0 generation, the same run compares them directly.
+**The generation L1 actually tracks (genesis `f404fc2e…`, snapshot
+`/root/backups/layer0-fresh-s2001-20261226T101439Z.sql.gz`, chainlength
+2060):** with `--l0-dump` and `--l0-max-chainlength 183`,
+`--max-effective-balance 32000000000` the same simulation reproduces the L1
+reference exactly:
+
+- 183 reward blocks synced, 22 epoch steps, all `ok`;
+- `generation=MATCH`, epochs 12/15/20/21/22 `matched=5 mismatched=0`
+  (checkpoint hashes and canonical validator-set bytes identical, weights
+  32,000,000,000 each);
+- `final_result=MATCH` against prod L1 `current:L0` (epoch 22, checkpoint
+  `8b1df148…`), exit 0.
+
+So the simulator reproduces prod L1's stored L0 history bit-for-bit for the
+generation L1 pins; the remaining difference is a **production state** issue,
+not a model difference: L1's bridge light client has not been re-bootstrapped
+on the current L0 generation (it also stopped at epoch 22 of a 257-epoch
+chain). Fixing that is an L1 re-cut/re-bootstrap per
+`helper/prod/reset-order.md`, which is an operator action.

@@ -36,6 +36,12 @@
 # Options:
 #   --dir DIR            export/simulation directory (default newest under
 #                        RESETSIMU_WORK, or a fresh timestamped dir for export)
+#   --l0-dump FILE       build the L0 source from a snapshot of an L0 generation
+#                        (pg_dump custom archive, optionally .gz, or plain SQL)
+#                        instead of reading production L0. The snapshot is
+#                        imported into the local container; L1 stays prod.
+#   --l0-max-chainlength N  truncate the imported L0 source at chainlength N
+#                        (e.g. 183 keeps epochs 1..22)
 #   --from-epoch N       first checkpoint epoch to simulate (default: all retained)
 #   --to-epoch N         last checkpoint epoch to simulate (default: all retained)
 #   --max-steps N        simulate only the newest N retained checkpoints
@@ -44,6 +50,11 @@
 #   --slots N            slots per epoch (default RESETSIMU_SLOTS=8)
 #   --slot-ms N          slot interval in ms for the inserttime slot check
 #                        (default RESETSIMU_SLOT_MS=12000)
+#   --max-effective-balance N  StakeWeights.MAX_EFFECTIVE_BALANCE of the L0
+#                        generation under test (default 32000000000000; the
+#                        pre-reset generations used 32000000000)
+#   --min-stake N        StakeWeights.MIN_STAKE of the generation under test
+#                        (default 0: every eligible stake record counts)
 #   --no-local-db        keep results in files only (skip the local PostgreSQL load)
 #   --allow-no-overlap   exit 0 when L1 has no epoch in common with the local history
 #   --json               print the summary as JSON
@@ -63,11 +74,14 @@
 #                             -i $HOME/.ssh/oraclevpc.key"
 #   RESETSIMU_LOCAL_PG        default test-bigtai-postgres (local container)
 #   RESETSIMU_LOCAL_DB        default resetsimu
+#   RESETSIMU_L0_SRC_DB       default resetsimu_l0src (--l0-dump import target)
 #   RESETSIMU_LOCAL_PG_USER   default root
 #   RESETSIMU_WINDOW          default 8192
 #   RESETSIMU_SLOTS           default 8
 #   RESETSIMU_MAX_STEPS       default 0 (all epochs)
 #   RESETSIMU_SLOT_MS         default 12000 (slot interval for the slot/time check)
+#   RESETSIMU_MAX_EFFECTIVE_BALANCE  default 32000000000000
+#   RESETSIMU_MIN_STAKE       default 0
 #
 # Exit codes: 0 ok/all compared steps match; 1 mismatch; 2 no comparable
 # epoch (e.g. L1 tracks another L0 generation); 3 usage/preflight failure.
@@ -88,11 +102,14 @@ RESETSIMU_SSH_USER="${RESETSIMU_SSH_USER:-root}"
 RESETSIMU_SSH_OPTS="${RESETSIMU_SSH_OPTS:--o BatchMode=yes -o ConnectTimeout=10 -i $HOME/.ssh/oraclevpc.key}"
 RESETSIMU_LOCAL_PG="${RESETSIMU_LOCAL_PG:-test-bigtai-postgres}"
 RESETSIMU_LOCAL_DB="${RESETSIMU_LOCAL_DB:-resetsimu}"
+RESETSIMU_L0_SRC_DB="${RESETSIMU_L0_SRC_DB:-resetsimu_l0src}"
 RESETSIMU_LOCAL_PG_USER="${RESETSIMU_LOCAL_PG_USER:-root}"
 RESETSIMU_WINDOW="${RESETSIMU_WINDOW:-8192}"
 RESETSIMU_SLOTS="${RESETSIMU_SLOTS:-8}"
 RESETSIMU_MAX_STEPS="${RESETSIMU_MAX_STEPS:-0}"
 RESETSIMU_SLOT_MS="${RESETSIMU_SLOT_MS:-12000}"
+RESETSIMU_MAX_EFFECTIVE_BALANCE="${RESETSIMU_MAX_EFFECTIVE_BALANCE:-32000000000000}"
+RESETSIMU_MIN_STAKE="${RESETSIMU_MIN_STAKE:-0}"
 
 FROM_EPOCH=""
 TO_EPOCH=""
@@ -100,7 +117,11 @@ MAX_STEPS="$RESETSIMU_MAX_STEPS"
 SLOTS="$RESETSIMU_SLOTS"
 SLOT_MS="$RESETSIMU_SLOT_MS"
 WINDOW="$RESETSIMU_WINDOW"
+MAX_EFFECTIVE_BALANCE="$RESETSIMU_MAX_EFFECTIVE_BALANCE"
+MIN_STAKE="$RESETSIMU_MIN_STAKE"
 WORK_DIR=""
+L0_DUMP=""
+L0_MAX_CHAINLENGTH=0
 USE_LOCAL_DB=1
 ALLOW_NO_OVERLAP=0
 JSON_OUT=0
@@ -116,6 +137,14 @@ usage() { sed -n '2,70p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
 # Every session sets default_transaction_read_only=on before the caller SQL.
 remote_psql() {
     local host="$1" pg="$2" db="$3"
+    if [ "$host" = "local" ]; then
+        # Local source (--l0-dump import) uses the same read-only contract.
+        docker exec -i "$pg" psql -U "$RESETSIMU_DB_USER" -d "$db" -qAt -v ON_ERROR_STOP=1 <<SQL
+SET default_transaction_read_only = on;
+$(cat)
+SQL
+        return $?
+    fi
     ssh $RESETSIMU_SSH_OPTS -o StrictHostKeyChecking=accept-new \
         "${RESETSIMU_SSH_USER}@${host}" "bash -s" <<EOS
 set -e
@@ -149,6 +178,52 @@ local_psql() { # DB  (SQL on stdin)
     local db="$1"
     docker exec -i "$RESETSIMU_LOCAL_PG" psql -U "$RESETSIMU_LOCAL_PG_USER" -d "$db" \
         -v ON_ERROR_STOP=1 -q -At
+}
+
+local_scalar() { # DB SQL
+    docker exec "$RESETSIMU_LOCAL_PG" psql -U "$RESETSIMU_LOCAL_PG_USER" -d "$1" -qAt -c "$2" 2>/dev/null
+}
+
+# l0_dump_import FILE [MAX_CHAINLENGTH]
+# Load a snapshot of some L0 generation (pg_dump custom archive, optionally
+# gzipped, or plain SQL) into the local container so `export` can read it like
+# production. Used to verify the simulation against an L1 reference that still
+# points at an older L0 generation.
+l0_dump_import() {
+    local file="$1" maxcl="${2:-0}"
+    [ -f "$file" ] || die "L0 snapshot not found: ${file}"
+    local_pg_ok || die "--l0-dump needs the local postgres container '${RESETSIMU_LOCAL_PG}'"
+    log "local: importing L0 snapshot ${file} into ${RESETSIMU_L0_SRC_DB} on ${RESETSIMU_LOCAL_PG}"
+    local_psql postgres <<SQL || die "cannot create ${RESETSIMU_L0_SRC_DB}"
+DROP DATABASE IF EXISTS "${RESETSIMU_L0_SRC_DB}" WITH (FORCE);
+CREATE DATABASE "${RESETSIMU_L0_SRC_DB}";
+SQL
+    local is_archive=0
+    case "$file" in
+        *.dump|*.dump.gz|*.pgdump|*.pgdump.gz) is_archive=1 ;;
+        *) [ "$(head -c 5 "$file")" = "PGDMP" ] && is_archive=1 ;;
+    esac
+    if [ "$is_archive" = "1" ]; then
+        local decomp="cat"
+        case "$file" in *.gz) decomp="gzip -dc" ;; esac
+        $decomp "$file" \
+            | docker exec -i "$RESETSIMU_LOCAL_PG" pg_restore --no-owner --no-privileges -f - \
+            | grep -v -e '^\\restrict' -e '^\\unrestrict' \
+            | local_psql "$RESETSIMU_L0_SRC_DB" >/dev/null \
+            || die "cannot import L0 archive ${file}"
+    else
+        grep -v -e '^\\restrict' -e '^\\unrestrict' "$file" \
+            | local_psql "$RESETSIMU_L0_SRC_DB" >/dev/null \
+            || die "cannot import L0 SQL ${file}"
+    fi
+    if [ "${maxcl:-0}" -gt 0 ] 2>/dev/null; then
+        log "local: truncating ${RESETSIMU_L0_SRC_DB} at chainlength ${maxcl}"
+        local_psql "$RESETSIMU_L0_SRC_DB" <<SQL || die "cannot truncate ${RESETSIMU_L0_SRC_DB}"
+delete from blocks where chainlength > ${maxcl};
+delete from txreward where chainlength > ${maxcl};
+SQL
+    fi
+    log "local: source rows blocks=$(local_scalar "$RESETSIMU_L0_SRC_DB" 'select count(*) from blocks') txreward=$(local_scalar "$RESETSIMU_L0_SRC_DB" 'select count(*) from txreward') pos_state=$(local_scalar "$RESETSIMU_L0_SRC_DB" 'select count(*) from pos_state') stake_deposits=$(local_scalar "$RESETSIMU_L0_SRC_DB" 'select count(*) from stake_deposits')"
 }
 
 local_db_create() {
@@ -244,7 +319,15 @@ load_export_into_local_db() {
 cmd_export() {
     [ -n "$WORK_DIR" ] || WORK_DIR="$RESETSIMU_WORK/$(date -u +%Y%m%dT%H%M%SZ)"
     mkdir -p "$WORK_DIR/l0" "$WORK_DIR/l1" || die "cannot create $WORK_DIR"
-    log "export: prod L0 ${RESETSIMU_L0_HOST} ${RESETSIMU_L0_PG}/${RESETSIMU_L0_DB} (read-only)"
+    if [ -n "$L0_DUMP" ]; then
+        l0_dump_import "$L0_DUMP" "$L0_MAX_CHAINLENGTH"
+        RESETSIMU_L0_HOST="local"
+        RESETSIMU_L0_PG="$RESETSIMU_LOCAL_PG"
+        RESETSIMU_L0_DB="$RESETSIMU_L0_SRC_DB"
+        log "export: local L0 snapshot $(basename "$L0_DUMP") via ${RESETSIMU_LOCAL_PG}/${RESETSIMU_L0_SRC_DB}"
+    else
+        log "export: prod L0 ${RESETSIMU_L0_HOST} ${RESETSIMU_L0_PG}/${RESETSIMU_L0_DB} (read-only)"
+    fi
     remote_preflight "$RESETSIMU_L0_HOST" "$RESETSIMU_L0_PG" "$RESETSIMU_L0_DB"
 
     # 1. L0 meta: confirmed tip + genesis hash.
@@ -255,6 +338,11 @@ SQL
     local maxcl window_start
     maxcl="$(awk -F'\t' '$1=="max_chainlength"{print $2}' "$WORK_DIR/l0/meta_raw.tsv")"
     [ -n "$maxcl" ] && [ "$maxcl" -gt 0 ] 2>/dev/null || die "cannot read prod L0 max chainlength"
+    if [ -n "$L0_DUMP" ]; then
+        L0_SOURCE_LABEL="dump:$(basename "$L0_DUMP")"
+    else
+        L0_SOURCE_LABEL="${RESETSIMU_L0_HOST} ${RESETSIMU_L0_PG}/${RESETSIMU_L0_DB}"
+    fi
     window_start=$(( maxcl - WINDOW )); [ "$window_start" -lt 0 ] && window_start=0
     log "export: L0 confirmed tip chainlength=${maxcl}, header window start=${window_start}"
     {
@@ -262,7 +350,9 @@ SQL
         printf 'window_start\t%s\n' "$window_start"
         printf 'slots_per_epoch\t%s\n' "$SLOTS"
         printf 'slot_interval_ms\t%s\n' "$SLOT_MS"
-        printf 'source_l0\t%s %s/%s\n' "$RESETSIMU_L0_HOST" "$RESETSIMU_L0_PG" "$RESETSIMU_L0_DB"
+        printf 'max_effective_balance\t%s\n' "$MAX_EFFECTIVE_BALANCE"
+        printf 'min_stake\t%s\n' "$MIN_STAKE"
+        printf 'source_l0\t%s\n' "$L0_SOURCE_LABEL"
         printf 'exported_at\t%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
     } > "$WORK_DIR/l0/meta.tsv"
     rm -f "$WORK_DIR/l0/meta_raw.tsv"
@@ -370,7 +460,7 @@ import sys
 
 DOMAIN = b"bigtai/validator-set/v1"
 MAX_EFFECTIVE_BALANCE = 32_000_000 * 1_000_000
-MIN_STAKE = 1_000_000 * 1_000_000
+MIN_STAKE = 0
 MAX_VALIDATORS = 1024
 ZERO32 = b"\x00" * 32
 SLOT_GENESIS_MS = 1532896109000
@@ -565,6 +655,7 @@ def slot_from_time(inserttime, slot_ms):
 
 
 def load_export(directory):
+    global MAX_EFFECTIVE_BALANCE, MIN_STAKE
     l0 = os.path.join(directory, "l0")
     meta = load_kv(os.path.join(l0, "meta.tsv"))
     slots = int(meta.get("slots_per_epoch", "8"))
@@ -572,6 +663,12 @@ def load_export(directory):
     if slots <= 0:
         raise ValueError("invalid slots_per_epoch")
     genesis = meta.get("genesis_hash", "").lower()
+    # Per-generation stake parameters (StakeWeights.MAX_EFFECTIVE_BALANCE /
+    # MIN_STAKE of the chain under test; recorded by the export).
+    if meta.get("max_effective_balance"):
+        MAX_EFFECTIVE_BALANCE = int(meta["max_effective_balance"])
+    if meta.get("min_stake"):
+        MIN_STAKE = int(meta["min_stake"])
 
     blocks = {}
     for r in load_rows(os.path.join(l0, "blocks.tsv")):
@@ -659,6 +756,11 @@ def load_export(directory):
         except ValueError:
             pass
 
+    # leak/delta_<epoch>_<pubkey> = v2:<prev>:<new>:<leaked>: retained per-epoch
+    # balance deltas that let the export's tip stake state be rolled back to
+    # the balance a validator held at an earlier epoch.
+    stake_deltas = stake_deltas_from_pos(pos)
+
     return {
         "l0": l0,
         "meta": meta,
@@ -673,10 +775,56 @@ def load_export(directory):
         "chain": chain,
         "epoch_beacons": epoch_beacons,
         "stake": stake,
+        "stake_deltas": stake_deltas,
     }
 
 
-def active_stake_entries(stake, epoch):
+def stake_deltas_from_pos(pos):
+    """pos_state leak/delta rows -> {pubkey: [(epoch, prev, new, leaked)]}."""
+    out = {}
+    for (svc, key), val in pos.items():
+        if svc != "leak" or not key.startswith("delta_"):
+            continue
+        rest = key[len("delta_"):]
+        cut = rest.find("_")
+        if cut <= 0:
+            continue
+        try:
+            delta_epoch = int(rest[:cut])
+            text = val.decode("utf-8")
+        except (ValueError, UnicodeDecodeError):
+            continue
+        if not text.startswith("v2:"):
+            continue
+        parts = text.split(":")
+        if len(parts) < 4:
+            continue
+        try:
+            prev, new, leaked = int(parts[1]), int(parts[2]), int(parts[3])
+        except ValueError:
+            continue
+        pk = rest[cut + 1:].strip().lower()
+        out.setdefault(pk, []).append((delta_epoch, prev, new, leaked))
+    for pk in out:
+        out[pk].sort()
+    return out
+
+
+def stake_amount_at(record, epoch, deltas):
+    """Balance of a stake record at `epoch`, undoing later leak deltas."""
+    history = deltas.get(record["pubkey"]) if deltas else None
+    amount = record["amount"]
+    if not history:
+        return amount
+    for delta_epoch, prev, _new, _leaked in reversed(history):
+        if delta_epoch > epoch:
+            amount = prev
+        else:
+            break
+    return amount
+
+
+def active_stake_entries(stake, epoch, deltas=None):
     """Canonical active set from stake_deposits (BridgeValidatorSetCommitment
     .fromStakeRecords rules: positive balance, not slashed/exiting/refund-lock,
     activated by the epoch; weight = capped effective balance)."""
@@ -686,9 +834,10 @@ def active_stake_entries(stake, epoch):
             continue
         if s["activated_epoch"] < 0 or s["activated_epoch"] > epoch:
             continue
-        if effective_balance(s["amount"]) <= 0:
+        weight = effective_balance(stake_amount_at(s, epoch, deltas))
+        if weight <= 0 or weight < MIN_STAKE:
             continue
-        entries.append((s["pubkey"], s["amount"]))
+        entries.append((s["pubkey"], weight))
     return entries
 
 
@@ -741,7 +890,7 @@ def make_step(idx, epoch, ckpt_hash, chainlength, height, blocktype, slot, slot_
     }
 
 
-def read_validator_set(st, ckpt_hash, slot_epoch):
+def read_validator_set(st, ckpt_hash, slot_epoch, chain_epoch=-1):
     """Retained posvalidators row first, else derived from stake_deposits."""
     if slot_epoch >= 0:
         for key in ("validators_%d_%s_chain" % (slot_epoch, ckpt_hash),
@@ -755,7 +904,8 @@ def read_validator_set(st, ckpt_hash, slot_epoch):
                 if entries:
                     return entries, "retained:" + key
     if st["stake"]:
-        entries = active_stake_entries(st["stake"], slot_epoch)
+        epoch = chain_epoch if chain_epoch >= 0 else slot_epoch
+        entries = active_stake_entries(st["stake"], epoch, st.get("stake_deltas"))
         if entries:
             return entries, "derived:stake_deposits"
     return [], ""
@@ -865,7 +1015,7 @@ def simulate(directory, from_epoch=None, to_epoch=None, max_steps=0):
 
         entries, set_source = ([], "")
         if ckpt_hash:
-            entries, set_source = read_validator_set(st, ckpt_hash, slot_epoch)
+            entries, set_source = read_validator_set(st, ckpt_hash, slot_epoch, chain_epoch)
             if set_source.startswith("derived:"):
                 notes.append("validator-set-derived")
 
@@ -1179,11 +1329,17 @@ def make_selftest_export(directory, tamper=False):
     slot_ms = 12000
     genesis = sha256(b"genesis").hex()
     pubkeys = [sha256(b"v1").hex(), sha256(b"v2").hex(), sha256(b"v3").hex()]
-    amounts = [40_000_000 * 1_000_000, 32_000_000 * 1_000_000, 10_000_000 * 1_000_000]
+    amounts = [40_000_000_000, 32_000_000_000, 10_000_000_000]
+    # Tip stake state after an inactivity leak at epoch 5 (delta rows below):
+    # v1 leaked 10e9. The active set for epochs 1..3 must still use the
+    # pre-leak balance capped at MAX_EFFECTIVE_BALANCE.
+    tip_amounts = [30_000_000_000, 32_000_000_000, 10_000_000_000]
+    cap = 32_000_000_000
+    expected_weights = [min(a, cap) for a in amounts]
 
     def vset_ascii():
         return ";".join("%s:%d:::%d::%d:1" % (pk, amt, 1, 0)
-                        for pk, amt in zip(pubkeys, amounts))
+                        for pk, amt in zip(pubkeys, expected_weights))
 
     blocks = []
     pos_rows = []
@@ -1192,13 +1348,15 @@ def make_selftest_export(directory, tamper=False):
     chain_rows = []
     epoch_rows = []
     stake_rows = [(pk, str(amt), "0", "f", "f", "f")
-                  for pk, amt in zip(pubkeys, amounts)]
+                  for pk, amt in zip(pubkeys, tip_amounts)]
     meta = [
         ("max_chainlength", str(3 * slots)),
         ("genesis_hash", genesis),
         ("window_start", "0"),
         ("slots_per_epoch", str(slots)),
         ("slot_interval_ms", str(slot_ms)),
+        ("max_effective_balance", str(cap)),
+        ("min_stake", "0"),
         ("source_l0", "selftest"),
         ("exported_at", "selftest"),
     ]
@@ -1227,18 +1385,23 @@ def make_selftest_export(directory, tamper=False):
         pos_rows.append(("chainlen", "cl_%d" % cl, bytes.fromhex(h).hex()))
         # slotmap row beacon_<slot> -> hash
         pos_rows.append(("slotmap", "beacon_%d" % slot, bytes.fromhex(h).hex()))
-        # posvalidators shared row for the slot epoch
-        pos_rows.append(("posvalidators", "validators_%d" % (slot // slots),
-                         vset_ascii().encode().hex()))
+        # posvalidators shared row for the slot epoch (only epochs 1 and 2;
+        # epoch 3 must fall back to the stake derivation + leak rollback)
+        if epoch <= 2:
+            pos_rows.append(("posvalidators", "validators_%d" % (slot // slots),
+                             vset_ascii().encode().hex()))
+        pos_rows.append(("leak", "delta_5_%s" % pubkeys[0],
+                         ("v2:%d:%d:%d" % (amounts[0], tip_amounts[0],
+                                           amounts[0] - tip_amounts[0])).encode().hex()))
         # block body carrying a compact SlotData payload (version 5) with slot
         payload = bytes([5]) + struct.pack(">q", slot) + b"\x00" * 16
         tx = (b"\x01\x00\x00\x00" + b"\x09SlotData2"
               + bytes([len(payload)]) + payload + b"\x00" * 8)
         bodies.append((h, base64.b64encode(tx).decode()))
         # L1 reference state for this epoch (matching checkpoint + validator set)
-        set_bytes = encode_validator_set(list(zip(pubkeys, amounts)))
+        set_bytes = encode_validator_set(list(zip(pubkeys, expected_weights)))
         if tamper and epoch == 3:
-            set_bytes = encode_validator_set(list(zip(pubkeys, [amounts[0], amounts[1], 1])))
+            set_bytes = encode_validator_set(list(zip(pubkeys, [expected_weights[0], expected_weights[1], 1])))
         state = (struct.pack(">i", 1) + struct.pack(">i", 2) + b"L0"
                  + struct.pack(">q", epoch) + bytes.fromhex(h) + bytes.fromhex(h)
                  + struct.pack(">i", len(set_bytes)) + set_bytes)
@@ -1337,6 +1500,10 @@ def print_summary(summary, as_json):
         print("[resetsimu] NOTE: prod L1 tracks a different L0 generation "
               "(bootstrap %s, local L0 genesis %s); epochs cannot match."
               % (summary["l1_bootstrap_genesis"], summary["l0_genesis"]))
+        print("[resetsimu] NOTE: verify the L1 reference against its own generation with "
+              "--l0-dump <snapshot of %s> (helper/prod/resetsimu.md); prod L1 "
+              "needs a re-bootstrap on the current L0 genesis before this run can match."
+              % (summary["l1_bootstrap_genesis"][:16] or "that generation"))
 
 
 def main(argv):
@@ -1433,7 +1600,9 @@ cmd_selftest() {
     rc=$?
     [ "$rc" = "0" ] || die "selftest expected exit 0 (match), got ${rc}"
     grep -q '^verdict=MATCH$' "$tmp/pos/summary.txt" || die "selftest verdict is not MATCH"
-    log "selftest: positive case PASS (3 steps, MATCH)"
+    grep -q 'validator-set-derived' "$tmp/pos/history.tsv" \
+        || die "selftest did not exercise the stake-derived validator set"
+    log "selftest: positive case PASS (3 steps, MATCH, derived set + leak rollback)"
 
     log "selftest: tampered L1 validator set must be detected"
     run_python selftest-make "$tmp/neg" tamper || die "cannot build tampered export"
@@ -1469,7 +1638,11 @@ while [ $# -gt 0 ]; do
         --window) WINDOW="${2:-}"; shift 2 ;;
         --slots) SLOTS="${2:-}"; shift 2 ;;
         --slot-ms) SLOT_MS="${2:-}"; shift 2 ;;
+        --max-effective-balance) MAX_EFFECTIVE_BALANCE="${2:-}"; shift 2 ;;
+        --min-stake) MIN_STAKE="${2:-}"; shift 2 ;;
         --no-local-db) USE_LOCAL_DB=0; shift ;;
+        --l0-dump) L0_DUMP="${2:-}"; shift 2 ;;
+        --l0-max-chainlength) L0_MAX_CHAINLENGTH="${2:-}"; shift 2 ;;
         --allow-no-overlap) ALLOW_NO_OVERLAP=1; shift ;;
         --json) JSON_OUT=1; shift ;;
         -h|--help) CMD="help"; shift ;;
